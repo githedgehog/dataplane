@@ -72,6 +72,7 @@ jobs:
       concurrency: "${{ steps.concurrency.outputs.value }}"
       cross: "${{ steps.cross.outputs.value }}"
       cross_full: "${{ steps.cross-full.outputs.value }}"
+      fuzz: "${{ steps.fuzz.outputs.value }}"
       miri: "${{ steps.miri.outputs.value }}"
       sanitize: "${{ steps.sanitize.outputs.value }}"
       check_each: "${{ steps.check-each.outputs.value }}"
@@ -106,6 +107,20 @@ jobs:
         uses: *gate
         with:
           labels: "sanitize"
+
+      # Fuzzing is nondeterministic. Require the explicit PR label because
+      # ci-gate would also run the campaign on pushes and merge groups.
+      - id: "fuzz"
+        env:
+          LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}"
+        run: |
+          set -euo pipefail
+          value=false
+          if jq -e 'if type == "array" then index("ci:+fuzz/campaign") != null else false end' \
+               <<<"${LABELS:-[]}" >/dev/null; then
+            value=true
+          fi
+          printf 'value=%s\n' "${value}" >>"${GITHUB_OUTPUT}"
 
       - id: "cross"
         uses: *gate
@@ -642,6 +657,41 @@ jobs:
           recipe_args: "${{ matrix.sanitizer }}"
       - *tmate
 
+  fuzz:
+    if: "${{ needs.plan.outputs.fuzz == 'true' }}"
+    name: "fuzz"
+    runs-on: "lab"
+    needs:
+      - plan
+      - lint-rust
+    permissions: *test-perms
+    env: *ci-env
+    steps:
+      - *checkout
+      - *nix-setup
+      - name: "fuzz-archive"
+        uses: *just
+        env:
+          # Allow extra time for instrumented VMs to start and shut down.
+          N_VM_OVERHEAD_SCALE: "3"
+        with:
+          recipe: "ci::fuzz"
+
+      # Upload reproducers even when the campaign fails.
+      - name: "upload fuzz findings"
+        if: "${{ always() }}"
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: "fuzz-findings"
+          path: |
+            .fuzz-corpus/**/artifacts/**
+            target/nextest/fuzz/junit.xml
+          if-no-files-found: "ignore"
+          # The upload skips .fuzz-corpus by default.
+          include-hidden-files: true
+          retention-days: 30
+      - *tmate
+
   check_each:
     if: "${{ needs.plan.outputs.check_each == 'true' }}"
     name: "check_each"
@@ -1016,6 +1066,7 @@ jobs:
       - concurrency
       - coverage
       - cross
+      - fuzz
       - lint-repo
       - lint-rust
       - miri

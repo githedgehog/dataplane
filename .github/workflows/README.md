@@ -64,6 +64,9 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 - `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
 - `ci:+fuzz` - Set a four-second Bolero time cap; iteration limits still apply
+- `ci:+fuzz/campaign` - Run a coverage-guided fuzz campaign
+  on this PR. A failure also fails `Summary`. Pushes, the merge queue and
+  `ci:+merge-ready` alone do not trigger this job.
 - `ci:+cross` - Build all cross-platform containers
 - `ci:+cross/full` - Also run the workspace test suite under qemu-user, on the
   two aarch64 musl legs. Gated like every other job, so the merge queue and
