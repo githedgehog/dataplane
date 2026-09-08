@@ -81,6 +81,11 @@ check-each profile="debug":
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
+# The budget applies to each property in the campaign.
+[doc("Run a label-gated libFuzzer campaign over every bolero property")]
+fuzz time="20s" profile="checked":
+    just {{ _lab }} profile={{ profile }} fuzz-archive tests.all {{ time }}
+
 # Optimized fuzz builds let schedule explorers cover more interleavings.
 shuttle profile="checked":
     just {{ if profile == "debug" { _lab } else { _lab-lto } }} profile={{ profile }} features=shuttle test
