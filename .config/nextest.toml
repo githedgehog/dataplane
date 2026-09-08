@@ -164,6 +164,19 @@ global-timeout = "300s"
 fail-fast = false
 final-status-level = "all"
 
+# Allow ten minutes for seed replay and VM startup beyond the default
+# 60-second budget. Keep running other properties after a failure.
+[profile.fuzz]
+slow-timeout = { period = "660s", terminate-after = 1 }
+failure-output = "immediate-final"
+# Leave the gateway VM tests to `just test`. They require a full gateway
+# image and have no fuzz properties.
+default-filter = "not (binary_id(dataplane-init::integration) & test(/^supervise_frr_in_vm::/))"
+
+[profile.fuzz.junit]
+path = "junit.xml"
+report-name = "Hedgehog Dataplane Fuzz Campaign"
+
 [profile.miri]
 slow-timeout = { period = "500s" }
 
