@@ -933,6 +933,7 @@ let
       pkgs.stdenv'.targetPlatform.rust.rustcTarget;
   is-cross-compile = pkgs.stdenv'.buildPlatform.rust.rustcTarget != ctarget;
   cc = if is-cross-compile then "${ctarget}-clang" else "clang";
+  cxx = if is-cross-compile then "${ctarget}-clang++" else "clang++";
   strip = if is-cross-compile then "${ctarget}-strip" else "strip";
   # What rustc links with: the cross or native clang, behind nix/scripts/link-slots.sh, which bounds
   # how many links run at once where a build sets `LINK_SLOTS` (see `test-builder`) and is
@@ -1037,9 +1038,38 @@ let
       profile,
       cargo-nextest,
       hwloc,
+      libfuzzer-rt,
       llvmPackages',
       pkg-config,
     }:
+    let
+      # Bolero supplies libFuzzer for its own targets. Other instrumented test
+      # binaries need compiler-rt's libFuzzer archive for `__sanitizer_cov_*`.
+      #
+      # Nix's RPATH fixup skips binaries inside test archives. Link the C++
+      # runtime statically so nextest can list tests on the host. Keep the
+      # archives in dependency order (libFuzzer, libc++, libc++abi).
+      is-fuzz = builtins.elem "fuzz" instrumentations;
+      libfuzzer-rustflags =
+        if is-fuzz then
+          [
+            "-Clink-arg=${libfuzzer-rt}/lib/linux/libclang_rt.fuzzer_no_main-${platform'.arch}.a"
+            "-Clink-arg=${llvmPackages'.libcxx}/lib/libc++.a"
+            "-Clink-arg=${llvmPackages'.libcxx}/lib/libc++abi.a"
+          ]
+        else
+          [ ];
+      libfuzzer-env =
+        if is-fuzz then
+          {
+            # The Nix compiler wrapper overwrites CXX. The `cc` crate checks the
+            # target-specific setting first. Clear CXXSTDLIB to suppress -lstdc++.
+            "CXX_${rustc-target}" = "${pkgs.pkgsBuildHost.llvmPackages'.libcxxClang}/bin/${cxx}";
+            CXXSTDLIB = "";
+          }
+        else
+          { };
+    in
     (builder (
       {
         inherit
@@ -1098,10 +1128,12 @@ let
                   # must resolve this relative prefix from the workspace root.
                   "--remap-path-prefix==${src-prefix}"
                 ]
+                ++ libfuzzer-rustflags
               )
             else
               "";
-        };
+        }
+        // libfuzzer-env;
       }
       // args
     )).overrideAttrs
