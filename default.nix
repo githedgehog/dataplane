@@ -1503,6 +1503,14 @@ let
               "; echo -n '${src-prefix}' > $out/source-prefix"
             else
               ""
+          )
+          # Plain and fuzz archives share a filename. Mark only fuzz builds
+          # so the runner can identify them without changing other hashes.
+          + (
+            if builtins.elem "fuzz" instrumentations then
+              "; echo -n '${builtins.concatStringsSep "," instrumentations}' > $out/instrumentation"
+            else
+              ""
           );
       };
     };
