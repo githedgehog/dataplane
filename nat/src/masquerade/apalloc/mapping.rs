@@ -20,7 +20,7 @@ use concurrency::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use concurrency::sync::{Arc, Mutex, RwLock};
 use config::external::overlay::vpcpeering::MappingPolicy;
 use flow_entry::flow_table::{Schedule, SideTimer, TimerRef};
-use net::flows::atomic_instant::AtomicInstant;
+use net::flows::nat_state::MappingDeadline;
 #[cfg(not(miri))]
 use shuttle_dashmap::DashMap;
 use smallvec::SmallVec;
@@ -115,8 +115,9 @@ impl<I: NatIpWithBitmap> MappingKey<I> {
 #[derive(Debug)]
 pub struct Mapping<I: NatIpWithBitmap> {
     allocation: AllocatedPort<I>,
-    expires_at: AtomicInstant,
-    idle_timeout: Duration,
+    /// Shared with the flows holding this mapping, which refresh it on outbound traffic without
+    /// reaching the mapping itself.
+    deadline: MappingDeadline,
     /// How long, at most, the mapping is kept once the last flow on it is gone, if not for the
     /// rest of its idle timeout (see [`FlowMapping`]). It depends on the protocol only, as the pool
     /// the mapping comes from does.
@@ -129,17 +130,13 @@ pub struct Mapping<I: NatIpWithBitmap> {
 
 impl<I: NatIpWithBitmap> Mapping<I> {
     fn new(allocation: AllocatedPort<I>, idle_timeout: Duration, hold: Option<Duration>) -> Self {
-        // An AtomicInstant cannot go below the instant it starts from: an earlier one is stored as
-        // that instant. The last flow going brings the deadline forward, so start from now. Nor
-        // can it go more than usize::MAX nanoseconds (some 584 years) past it, where it panics:
-        // the pool caps the idle timeout well short of that (see MAX_IDLE_TIMEOUT).
+        // A deadline cannot go more than usize::MAX nanoseconds (some 584 years) past the instant
+        // it starts from, where it panics: the pool caps the idle timeout well short of that (see
+        // MAX_IDLE_TIMEOUT).
         debug_assert!(idle_timeout <= super::alloc::MAX_IDLE_TIMEOUT);
-        let expires_at = AtomicInstant::new(clock::now());
-        expires_at.store(clock::deadline(idle_timeout), Ordering::Relaxed);
         Self {
             allocation,
-            expires_at,
-            idle_timeout,
+            deadline: MappingDeadline::new(idle_timeout),
             hold,
             timer: Mutex::new(None),
             flows: AtomicUsize::new(0),
@@ -175,19 +172,16 @@ impl<I: NatIpWithBitmap> Mapping<I> {
     }
 
     pub(crate) fn expires_at(&self) -> Instant {
-        self.expires_at.load(Ordering::Relaxed)
+        self.deadline.expires_at()
+    }
+
+    /// The deadline, for a flow holding this mapping.
+    pub(crate) fn deadline(&self) -> MappingDeadline {
+        self.deadline.clone()
     }
 
     fn is_expired(&self) -> bool {
         self.expires_at() <= clock::now()
-    }
-
-    // From RFC 4787 REQ-6, any outbound packet on any flow sharing a mapping refreshes it,
-    // independent of that flow's own idle timer. The clock is monotonic, given that several flows
-    // on different cores may refresh concurrently, and we must never make it go backwards.
-    pub(crate) fn refresh(&self) {
-        let new = clock::deadline(self.idle_timeout);
-        self.expires_at.fetch_max(new, Ordering::Relaxed);
     }
 }
 
@@ -211,9 +205,7 @@ impl<I: NatIpWithBitmap> FlowMapping<I> {
         mapping.flows.fetch_add(1, Ordering::SeqCst);
         // Refreshing after counting is what keeps the last flow going concurrently from leaving
         // this one on the hold: see `Drop`.
-        mapping
-            .expires_at
-            .fetch_max(clock::deadline(mapping.idle_timeout), Ordering::SeqCst);
+        mapping.deadline.refresh_ordered(Ordering::SeqCst);
         Self { mapping }
     }
 
@@ -253,9 +245,7 @@ impl<I: NatIpWithBitmap> Drop for FlowMapping<I> {
         // reads the deadline again at least once per revolution of the wheel, which is shorter than
         // any hold worth having.
         loop {
-            mapping
-                .expires_at
-                .fetch_min(clock::deadline(hold), Ordering::SeqCst);
+            mapping.deadline.cap(hold, Ordering::SeqCst);
             // A flow attaching meanwhile counts itself before it refreshes the deadline: either
             // its refresh lands after the line above, or its count is seen here. In the second
             // case, redo the refresh: the one it made may have landed before the line above, which
@@ -263,11 +253,9 @@ impl<I: NatIpWithBitmap> Drop for FlowMapping<I> {
             if mapping.flows.load(Ordering::SeqCst) == 0 {
                 return;
             }
-            // As `Mapping::refresh`, but SeqCst: the reasoning here and in the attach path rests
+            // As `MappingDeadline::refresh`, but SeqCst: the reasoning here and in the attach path rests
             // on one total order of these operations and the count's.
-            mapping
-                .expires_at
-                .fetch_max(clock::deadline(mapping.idle_timeout), Ordering::SeqCst);
+            mapping.deadline.refresh_ordered(Ordering::SeqCst);
             // That flow may have gone in turn, and brought the deadline in, before the refresh
             // above: the refresh then left a mapping without a flow on its whole idle timeout,
             // with nobody left to bring it in. So look again. A flow still counted here brings the
@@ -1076,7 +1064,7 @@ mod tests {
                 &timers,
             )
             .expect("the pool has room");
-        mapping.refresh();
+        mapping.deadline().refresh();
 
         assert!(
             !mapping.is_expired(),
