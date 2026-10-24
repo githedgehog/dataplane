@@ -1698,7 +1698,7 @@ mod std_tests {
 
         // Past the original deadline, but refreshed on the way so the reaper has to go round again
         timers.advance(idle / 2).await;
-        alloc.allocation.refresh();
+        alloc.allocation.deadline().refresh();
         timers.advance(idle).await;
         drop(alloc);
 
@@ -1909,7 +1909,7 @@ mod std_tests {
         // at each step should keep pushing the deadline out from that point.
         for _ in 0..3 {
             tokio::time::advance(idle_timeout / 2).await;
-            alloc.allocation.refresh();
+            alloc.allocation.deadline().refresh();
         }
 
         let still_live = allocator
