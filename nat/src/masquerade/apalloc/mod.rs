@@ -275,14 +275,6 @@ impl Allocation {
             Self::V6(a) => a.port(),
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn expires_at(&self) -> std::time::Instant {
-        match self {
-            Self::V4(a) => a.expires_at(),
-            Self::V6(a) => a.expires_at(),
-        }
-    }
 }
 
 // How long a mapping is kept once the last flow on it is gone, if not for the rest of its idle

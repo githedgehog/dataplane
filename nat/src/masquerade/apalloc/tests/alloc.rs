@@ -1863,6 +1863,8 @@ mod std_tests {
             )
             .unwrap();
         let tuple = (alloc.allocation.ip(), alloc.allocation.port());
+        // A mapping does not expire while a flow holds it.
+        drop(alloc);
 
         tokio::time::advance(idle_timeout + std::time::Duration::from_secs(1)).await;
 
@@ -1911,6 +1913,8 @@ mod std_tests {
             tokio::time::advance(idle_timeout / 2).await;
             alloc.allocation.deadline().refresh();
         }
+        // A mapping does not expire while a flow holds it: let go, so the deadline alone decides.
+        drop(alloc);
 
         let still_live = allocator
             .allocate_typed(

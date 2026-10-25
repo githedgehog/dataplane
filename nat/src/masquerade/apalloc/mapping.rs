@@ -115,8 +115,8 @@ impl<I: NatIpWithBitmap> MappingKey<I> {
 #[derive(Debug)]
 pub struct Mapping<I: NatIpWithBitmap> {
     allocation: AllocatedPort<I>,
-    /// Shared with the flows holding this mapping, which refresh it on outbound traffic without
-    /// reaching the mapping itself.
+    /// Shared with the flows holding this mapping: they keep it from expiring, and publish their
+    /// last outbound deadline to it when they let go.
     deadline: MappingDeadline,
     /// How long, at most, the mapping is kept once the last flow on it is gone, if not for the
     /// rest of its idle timeout (see [`FlowMapping`]). It depends on the protocol only, as the pool
@@ -180,8 +180,14 @@ impl<I: NatIpWithBitmap> Mapping<I> {
         self.deadline.clone()
     }
 
+    fn is_held(&self) -> bool {
+        self.flows.load(Ordering::SeqCst) > 0
+    }
+
+    // Expired once no flow holds it and its deadline has passed. A flow publishes its deadline
+    // before it stops being counted, so once none is, the deadline accounts for every flow.
     fn is_expired(&self) -> bool {
-        self.expires_at() <= clock::now()
+        !self.is_held() && self.expires_at() <= clock::now()
     }
 }
 
@@ -371,6 +377,7 @@ impl<I: NatIpWithBitmap> Subscriber<I> {
         guard.insert(key, mapping.clone());
         drop(guard);
         timers.schedule(Box::new(MappingReaper {
+            recheck: clock::now(),
             subscriber: self.clone(),
             subscriber_ip: src_ip,
             key,
@@ -594,7 +601,15 @@ impl<I: NatIpWithBitmap> Drop for PoolReapers<I> {
 // configuration change handed it to). When the mapping's deadline passes, it re-checks for a
 // concurrent refresh and expires the mapping otherwise, then reaps the owning Subscriber too if
 // it is now empty, so a Paired-pooled address is not pinned forever once nothing uses it any more.
+//
+// While flows hold the mapping, it does not expire, and the reaper looks again every
+// 1/HELD_RECHECKS of an idle timeout: the last flow to let go publishes the deadline the reaper then
+// waits for, and the mapping outlives that deadline by at most one such period.
+const HELD_RECHECKS: u32 = 8;
+
 struct MappingReaper<I: NatIpWithBitmap> {
+    /// When to look again at a mapping that was held the last time.
+    recheck: Instant,
     subscriber: Arc<Subscriber<I>>,
     subscriber_ip: I,
     key: MappingKey<I>,
@@ -605,7 +620,7 @@ struct MappingReaper<I: NatIpWithBitmap> {
 
 impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
     fn deadline(&self) -> Instant {
-        self.mapping.expires_at()
+        self.mapping.expires_at().max(self.recheck)
     }
 
     fn bind(&self, timer: TimerRef) {
@@ -626,16 +641,22 @@ impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
         if self.mapping.expires_at() > now {
             return true;
         }
-        // A refresh can land between that check and the write lock; then the mapping keeps its
-        // entry, and has to keep this reaper too: no other path starts one for an entry already in
-        // the table.
-        !reap_expired_mapping(
-            &self.subscriber,
-            self.subscriber_ip,
-            self.key,
-            &self.mapping,
-            &self.subscribers,
-        )
+        // A refresh or a new flow can land between that check and the write lock; then the mapping
+        // keeps its entry, and has to keep this reaper too: no other path starts one for an entry
+        // already in the table.
+        let done = !self.mapping.is_held()
+            && reap_expired_mapping(
+                &self.subscriber,
+                self.subscriber_ip,
+                self.key,
+                &self.mapping,
+                &self.subscribers,
+            );
+        if !done {
+            let period = self.mapping.deadline.idle_timeout() / HELD_RECHECKS;
+            self.recheck = clock::saturating_add(now, period);
+        }
+        !done
     }
 }
 
@@ -1040,6 +1061,83 @@ mod tests {
         drop((attached, other, subscriber, pool, worker));
     }
 
+    // A flow's hold keeps its mapping past the mapping's own deadline: the reaper leaves it, and a
+    // new flow from the same private tuple still joins it (EIM).
+    #[tokio::test(start_paused = true)]
+    async fn a_held_mapping_outlives_its_deadline() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let pool = narrow_budget_pool();
+        let flow = a_mapping(&pool, &worker);
+        let mapping = flow.shared();
+
+        tokio::time::advance(pool.idle_timeout() * 2).await;
+        worker.expire_all(clock::now());
+        assert!(!mapping.is_expired(), "a held mapping expired");
+        assert_eq!(worker.timers(), 1, "the reaper of a held mapping is gone");
+        let joined = a_mapping(&pool, &worker);
+        assert!(
+            Arc::ptr_eq(&joined.shared(), &mapping),
+            "a flow from the same private tuple did not join the held mapping"
+        );
+        drop((flow, joined));
+    }
+
+    // Once the last hold goes, the mapping expires at the deadline its flow's outbound traffic gave
+    // it, and the reaper, which last found it held, takes it within 1/HELD_RECHECKS of an idle
+    // timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_mapping_goes_soon_after_its_last_flow_lets_go() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+        use net::flows::nat_state::{MappingHold, Owned};
+
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let pool = narrow_budget_pool().with_closed_hold(None);
+        let idle = pool.idle_timeout();
+        let flow = a_mapping(&pool, &worker);
+        let mapping = flow.shared();
+        let hold = MappingHold::new(flow.deadline(), Owned::new(flow));
+
+        // The flow's last outbound packet, then the flow idles on, past that deadline
+        tokio::time::advance(idle / 2).await;
+        hold.refresh();
+        let last = hold.expires_at();
+        tokio::time::advance(idle * 3 / 2).await;
+        worker.expire_all(clock::now());
+        assert!(
+            !mapping.is_expired(),
+            "sanity: the flow still holds the mapping"
+        );
+
+        drop(hold);
+        assert_eq!(
+            mapping.expires_at(),
+            last,
+            "the flow's deadline was not published"
+        );
+        assert!(
+            mapping.is_expired(),
+            "the mapping outlived its deadline once let go"
+        );
+
+        tokio::time::advance(idle / HELD_RECHECKS).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            0,
+            "the reaper did not take the mapping in time"
+        );
+        let subscriber_ip = Ipv4Addr::from(u32::try_from(BASE).unwrap_or_else(|_| unreachable!()));
+        let key = MappingKey::new(port(1), MappingScope::Independent);
+        assert!(
+            pool.subscribers()
+                .get(subscriber_ip)
+                .is_none_or(|s| s.live_mapping(&key).is_none()),
+            "the mapping is still in its subscriber's table"
+        );
+    }
+
     // A configured idle timeout has no upper bound (see GH 1854), and deadlines are computed as
     // "now + timeout". We use a saturating helper to avoid overflow; make sure it doesn't regress.
     #[test]
@@ -1142,14 +1240,12 @@ mod tests {
             .subscribers()
             .get(subscriber_ip)
             .expect("a subscriber row exists after the first mapping");
+        // A mapping does not expire while a flow holds it.
+        let flow = doomed;
+        let doomed = flow.shared();
+        drop(flow);
         assert!(
-            reap_expired_mapping(
-                &owner,
-                subscriber_ip,
-                key2,
-                &doomed.shared(),
-                expired.subscribers()
-            ),
+            reap_expired_mapping(&owner, subscriber_ip, key2, &doomed, expired.subscribers()),
             "an expired mapping should be reaped, and its reaper told it is done"
         );
         assert!(owner.live_mapping(&key2).is_none());
