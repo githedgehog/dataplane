@@ -167,8 +167,13 @@ impl Debug for Owned {
     }
 }
 
-/// The deadline of a masquerade mapping, shared with the mapping, so that outbound traffic can
-/// refresh it (RFC 4787 REQ-6) without reaching the mapping itself.
+/// The deadline of a masquerade mapping, shared between the mapping and the flows holding it.
+///
+/// The packet path does not touch it. Each flow keeps its own outbound deadline (see
+/// [`MappingHold`]) and publishes it here when it lets go of the mapping, and the mapping does not
+/// expire while any flow holds it (the NAT crate counts them). So outbound traffic still keeps the
+/// mapping alive (RFC 4787 REQ-6), without every packet writing a line of its own, shared with
+/// every flow on the mapping.
 #[derive(Debug, Clone)]
 pub struct MappingDeadline {
     expires_at: Arc<AtomicInstant>,
@@ -189,14 +194,20 @@ impl MappingDeadline {
         }
     }
 
-    /// When the mapping expires.
+    /// When the mapping expires, if no flow holds it by then.
     #[must_use]
     pub fn expires_at(&self) -> std::time::Instant {
         self.expires_at.load(Ordering::Relaxed)
     }
 
-    /// Push the deadline to `idle_timeout` from now. Several flows on several cores may refresh
-    /// the same mapping at once, and the deadline must never go backwards.
+    /// How long the mapping lives once idle.
+    #[must_use]
+    pub fn idle_timeout(&self) -> Duration {
+        self.idle_timeout
+    }
+
+    /// Push the deadline to `idle_timeout` from now (a new flow joining the mapping). Several
+    /// threads may do so at once, and the deadline must never go backwards.
     pub fn refresh(&self) {
         self.refresh_ordered(Ordering::Relaxed);
     }
@@ -214,6 +225,74 @@ impl MappingDeadline {
     }
 }
 
+/// A flow's hold on its masquerade mapping: the mapping itself (owned by the NAT crate, opaque
+/// here), and the flow's own outbound deadline.
+///
+/// Outbound packets push only the flow's deadline, which lives inline in the flow. Letting go of
+/// the hold publishes it to the mapping, before the owner is dropped and the mapping learns that
+/// the flow is gone.
+pub struct MappingHold {
+    deadline: MappingDeadline,
+    outbound: AtomicInstant,
+    owner: Owned,
+}
+
+impl MappingHold {
+    /// Hold the mapping that `deadline` belongs to, kept alive by `owner`, from now.
+    #[must_use]
+    pub fn new(deadline: MappingDeadline, owner: Owned) -> Self {
+        Self {
+            outbound: AtomicInstant::new(clock::deadline(deadline.idle_timeout)),
+            deadline,
+            owner,
+        }
+    }
+
+    /// An outbound packet: the mapping is to live `idle_timeout` from now at least.
+    pub fn refresh(&self) {
+        let new = clock::deadline(self.deadline.idle_timeout);
+        self.outbound.fetch_max(new, Ordering::Relaxed);
+    }
+
+    /// The deadline this flow's outbound traffic gives the mapping.
+    #[must_use]
+    pub fn expires_at(&self) -> std::time::Instant {
+        self.outbound.load(Ordering::Relaxed)
+    }
+
+    /// The mapping, if it is a `T`.
+    #[must_use]
+    pub fn owner<T: Any>(&self) -> Option<&T> {
+        self.owner.get()
+    }
+
+    /// The mapping's deadline.
+    #[must_use]
+    pub fn deadline(&self) -> &MappingDeadline {
+        &self.deadline
+    }
+}
+
+impl Drop for MappingHold {
+    fn drop(&mut self) {
+        // The owner is dropped after this, and with it the flow's count on the mapping: whoever
+        // sees that count drop sees this flow's deadline too.
+        let outbound = self.outbound.load(Ordering::Relaxed);
+        self.deadline
+            .expires_at
+            .fetch_max(outbound, Ordering::Relaxed);
+    }
+}
+
+impl Debug for MappingHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappingHold")
+            .field("deadline", &self.deadline)
+            .field("outbound", &self.outbound)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a masqueraded flow translates to, and for the outbound half, the mapping it holds.
 #[derive(Debug)]
 pub struct MasqueradeFlow {
@@ -221,8 +300,8 @@ pub struct MasqueradeFlow {
     pub use_ip: UnicastIpAddr,
     pub use_port: NatPort,
     pub idle_timeout: Duration,
-    /// The outbound half's mapping: its deadline, and the mapping itself (owned by the NAT crate).
-    pub mapping: Option<(MappingDeadline, Owned)>,
+    /// The outbound half's hold on its mapping.
+    pub mapping: Option<MappingHold>,
 }
 
 /// The NAT state of a flow: which stage created it, and that stage's state.
@@ -282,5 +361,39 @@ impl Display for NatFlowState {
             Self::PortForward(p) => write!(f, "{p}"),
             Self::StaticNat | Self::Tracked => write!(f, " tracked"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Outbound packets write only the flow's own deadline, and the mapping learns it when the flow
+    // lets go.
+    #[test]
+    fn a_hold_publishes_its_deadline_when_dropped() {
+        let deadline = MappingDeadline::new(Duration::from_secs(60));
+        let initial = deadline.expires_at();
+        let hold = MappingHold::new(deadline.clone(), Owned::new(()));
+
+        std::thread::sleep(Duration::from_millis(2));
+        hold.refresh();
+        let outbound = hold.expires_at();
+        assert!(
+            outbound > initial,
+            "an outbound packet did not push the flow's deadline"
+        );
+        assert_eq!(
+            deadline.expires_at(),
+            initial,
+            "an outbound packet wrote the mapping's shared deadline"
+        );
+
+        drop(hold);
+        assert_eq!(
+            deadline.expires_at(),
+            outbound,
+            "the flow's deadline was not published"
+        );
     }
 }
