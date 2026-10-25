@@ -262,7 +262,8 @@ impl Masquerade {
         //# refresh behavior" of "True".
         //
         // Any outbound packet on any flow sharing a mapping refreshes it, independent of that
-        // flow's own idle timer. Not a packet that tears the flow down, though: the flow declines
+        // flow's own idle timer: the packet pushes the flow's hold on the mapping, which the flow
+        // publishes to the mapping when it lets go (see MappingHold). Not a packet that tears the flow down, though: the flow declines
         // to extend its own expiry there, and extending the mapping's would hold the public tuple
         // for a further idle timeout past the close, which is how a pool ends up exhausted by churn
         // rather than by concurrent flows. For TCP, the mapping is cut short once the last flow
