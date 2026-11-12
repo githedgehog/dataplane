@@ -83,6 +83,7 @@ impl RouterConfig {
                 vrf.vni
             })
             .collect::<BTreeSet<Vni>>();
+
         if vnis.len() != num_vnis {
             return Err(RouterError::InvalidConfig("Duplicated vnis"));
         }
@@ -102,6 +103,15 @@ impl RouterConfig {
     #[must_use]
     fn get_vrf(&self, vrfid: VrfId) -> Option<&RouterVrfConfig> {
         self.vrfs.get(&vrfid)
+    }
+
+    /// Get the vrfId of the vrf config with the given name
+    #[must_use]
+    pub fn get_vrfid(&self, name: &str) -> Option<VrfId> {
+        self.vrfs
+            .values()
+            .find(|vrf_cfg| vrf_cfg.name == name)
+            .map(|v| v.vrfid)
     }
 
     //////////////////////////////////////////////////////////////////////////////////

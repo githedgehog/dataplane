@@ -10,6 +10,7 @@ use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
+use interface_manager::Manager;
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
@@ -48,9 +49,9 @@ use tracectl::{TracingRateLimitConfig, get_trace_ctl};
 use tracing::{debug, error, info, warn};
 use traffic_control::ControlPlane;
 
+use net::interface::Interface;
 use net::interface::display::MultiIndexInterfaceMapView;
-use net::interface::{Interface, InterfaceName};
-use routing::{FrrAppliedConfig, RouterCtlSender};
+use routing::{FrrAppliedConfig, RouterConfig, RouterCtlSender};
 
 use stats::VpcMapName;
 use stats::VpcStatsStore;
@@ -514,35 +515,14 @@ impl VpcManager<RequiredInformationBase> {
 
         Ok(())
     }
-
-    /// Get the current set of kernel interfaces of type VRF keyed by name
-    async fn get_kernel_vrfs(&self) -> Result<HashMap<InterfaceName, Interface>, ConfigError> {
-        let obs_rib = self.observe().await.map_err(|_| {
-            ConfigError::InternalFailure("Failed to retrieve kernel interfaces".to_string())
-        })?;
-
-        let vrfs: HashMap<InterfaceName, Interface> = obs_rib
-            .interfaces
-            .iter_by_name()
-            .filter(|intf| intf.is_vrf())
-            .cloned()
-            .map(|intf| (intf.name.clone(), intf))
-            .collect();
-
-        Ok(vrfs)
-    }
 }
 
-/// Build router config and apply it over the router control channel
+/// Apply the router config over the router control channel
 async fn apply_router_config(
-    kernel_vrfs: &HashMap<InterfaceName, Interface>,
-    config: Arc<ValidatedGwConfig>,
+    router_config: RouterConfig,
     router_ctl: &RouterCtlSender,
 ) -> ConfigResult {
-    let genid = config.genid();
-
-    // build the router config
-    let router_config = generate_router_config(kernel_vrfs, config)?;
+    let genid = router_config.genid();
 
     // request router to apply it
     router_ctl
@@ -803,8 +783,14 @@ impl ConfigProcessor {
         /* apply config with VPC manager */
         vpc_mgr.apply_config(internal, genid).await?;
 
-        /* get vrf interfaces from kernel and build a hashmap keyed by name */
-        let kernel_vrfs = vpc_mgr.get_kernel_vrfs().await?;
+        /* snapshot the kernel interfaces, check the configured ones against it and build the
+        router config. Failing to do either rejects the config */
+        let if_manager = Manager::<Interface>::new(vpc_mgr.handle());
+        let kernel_ifaces = if_manager.get_kernel_interfaces().await.map_err(|e| {
+            ConfigError::InternalFailure(format!("Failed to retrieve kernel interfaces: {e}"))
+        })?;
+        /* build router config without applying it */
+        let router_config = generate_router_config(&kernel_ifaces, &config)?;
 
         let overlay = config.external().overlay();
 
@@ -856,7 +842,7 @@ impl ConfigProcessor {
         let _ = update_stats_vpc_mappings(&config, vpcmapw);
 
         /* apply config in router */
-        apply_router_config(&kernel_vrfs, config.clone(), router_ctl).await?;
+        apply_router_config(router_config, router_ctl).await?;
 
         /* update the pipeline generation id, iff config was applied */
         self.proc_params.pipeline_data.set_genid(genid);
