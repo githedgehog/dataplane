@@ -213,7 +213,9 @@ impl RouterConfig {
             RouterError::VerifyFailure(format!("interface {}: no such interface", ifconfig.ifindex))
         })?;
         let ifindex = ifconfig.ifindex;
-        let built = iface.as_config();
+        let mut built = iface.as_config();
+        // oper state is not config: it only sets the initial state, and link events may change it
+        built.oper_state = ifconfig.oper_state;
         if built != *ifconfig {
             error!("Verification of interface {ifindex} failed!");
             error!("Requested config:\n{ifconfig:#?}");
@@ -281,7 +283,7 @@ mod tests {
 
     use crate::RouterError;
     use crate::routingdb::RoutingDb;
-    use crate::interfaces::iftablerw::IfTableWriter;
+    use crate::interfaces::iftablerw::{IfTableWriter, IfUpdateRequest};
     use crate::fib::fibtable::FibTableWriter;
 
 
@@ -486,6 +488,35 @@ mod tests {
         let ifconfig = config.get_interface_mut(idx).expect("Should find config");
         ifconfig.set_attach_cfg(None);
         test_apply_config(&config, &mut db).expect("Should succeed");
+    }
+
+    /// Reapplying a config after a link event changed the oper state of an interface succeeds,
+    /// and keeps the oper state the event set, whatever the oper state in the config.
+    #[test]
+    fn test_config_reapply_after_oper_state_change() {
+        let states = [IfState::Up, IfState::Down, IfState::Unknown];
+        let idx = InterfaceIndex::try_new(10).unwrap();
+        for configured in states {
+            for observed in states {
+                let mut db = create_routing_database();
+                let mut config = build_router_config();
+                let ifconfig = config.get_interface_mut(idx).expect("Should find config");
+                ifconfig.set_oper_state(configured);
+                test_apply_config(&config, &mut db).expect("Should succeed");
+
+                let req = IfUpdateRequest {
+                    oper_state: Some(observed),
+                    ..Default::default()
+                };
+                db.iftw.update_interface(idx, req).expect("Should update");
+
+                config.genid = 2;
+                test_apply_config(&config, &mut db).expect("Reapply should succeed");
+                let iftable = db.iftw.enter().unwrap();
+                let iface = iftable.get_interface(idx).expect("Should find interface");
+                assert_eq!(iface.oper_state, observed, "configured {configured:?}");
+            }
+        }
     }
 
     /// Build a config with two VRFs: 100 and 101, with the given vnis and vtep
