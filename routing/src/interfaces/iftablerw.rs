@@ -6,7 +6,9 @@
 use crate::errors::RouterError;
 use crate::interfaces::iftable::IfTable;
 use crate::interfaces::interface::Interface;
-use crate::interfaces::interface::{IfState, RouterInterfaceConfig};
+use crate::interfaces::interface::{
+    AttachConfig, IfState, IfType, RouterInterfaceConfig, RouterInterfaceSpec,
+};
 use crate::rib::vrf::VrfId;
 use crate::rib::vrftable::VrfTable;
 use left_right::ReadHandleFactory;
@@ -22,32 +24,33 @@ use std::ptr::NonNull;
 
 #[allow(unused)]
 enum IfTableChange {
-    Add(RouterInterfaceConfig),
-    Mod(RouterInterfaceConfig),
+    Add(RouterInterfaceSpec),
     Del(InterfaceIndex),
+    SetDescr((InterfaceIndex, Option<String>)),
     Attach((InterfaceIndex, VrfId)),
     Detach(InterfaceIndex),
     DetachFromVrf(VrfId),
     AddIpAddress((InterfaceIndex, IfAddr)),
     DelIpAddress((InterfaceIndex, IfAddr)),
-    UpdateOpState((InterfaceIndex, IfState)),
-    UpdateAdmState((InterfaceIndex, IfState)),
 }
 impl Absorb<IfTableChange> for IfTable {
     fn absorb_first(&mut self, change: &mut IfTableChange, _: &Self) {
         let apply_result = match change {
-            IfTableChange::Add(ifconfig) => self.add_interface(ifconfig),
-            IfTableChange::Mod(ifconfig) => self.mod_interface(ifconfig),
+            // Add / remove interfaces
+            IfTableChange::Add(spec) => {
+                self.add_interface(spec);
+                Ok(())
+            }
             IfTableChange::Del(ifindex) => self.del_interface(*ifindex),
+
+            IfTableChange::SetDescr((ifindex, description)) => {
+                self.set_description(*ifindex, description.clone())
+            }
             IfTableChange::Attach((ifindex, vrfid)) => self.attach_iface_to_vrf(*ifindex, *vrfid),
             IfTableChange::Detach(ifindex) => self.detach_from_vrf(*ifindex),
             IfTableChange::DetachFromVrf(vrfid) => self.detach_all_from_vrf(*vrfid),
             IfTableChange::AddIpAddress((ifindex, ifaddr)) => self.add_ifaddr(*ifindex, *ifaddr),
             IfTableChange::DelIpAddress((ifindex, ifaddr)) => self.del_ifaddr(*ifindex, *ifaddr),
-            IfTableChange::UpdateOpState((ifindex, state)) => self.set_oper_state(*ifindex, *state),
-            IfTableChange::UpdateAdmState((ifindex, state)) => {
-                self.set_admin_state(*ifindex, *state)
-            }
         };
         if let Err(e) = apply_result {
             error!("Updating the interface table caused error: {e}. This is a bug");
@@ -87,18 +90,20 @@ impl<T: PartialEq + Copy> IfChange<T> {
     }
 }
 
-/// A struct representing the way in which an interface may be updated by the `IfTableWriter`
-/// Optional fields containing a value indicate that such a property was changed and report
+/// A struct representing how an interface may have been updated by the `IfTableWriter`.
+/// Option fields containing some value indicate that such a property was changed and report
 /// the old and the new value in an `IfChange<>`. This struct is part of the `IfTableWriter`
 /// API to report callers if an interface was updated. The distinct methods of `IfTableWriter`
 /// could return a single `IfChange<>` instead of `IfUpdate`. However, new methods may be added
 /// (or the existing be merged) so that multiple changes are handled in one call.
 pub struct IfUpdate {
+    pub created: bool,
     #[allow(dead_code)]
     pub ifindex: InterfaceIndex,
     pub ifname: InterfaceName,
     pub name_change: Option<IfChange<InterfaceName>>,
-    pub mac: Option<IfChange<SourceMac>>,
+    pub iftype: Option<IfChange<IfType>>,
+    pub mac: Option<IfChange<Option<SourceMac>>>,
     pub adm_state: Option<IfChange<IfState>>,
     pub oper_state: Option<IfChange<IfState>>,
     pub mtu: Option<IfChange<Option<Mtu>>>,
@@ -109,12 +114,33 @@ impl IfUpdate {
         Self {
             ifindex,
             ifname: ifname.clone(),
+            created: false,
             name_change: None,
+            iftype: None,
             mac: None,
             adm_state: None,
             oper_state: None,
             mtu: None,
         }
+    }
+
+    /// Mark the `IfUpdate` as reporting the creation of an interface
+    #[must_use]
+    fn set_created(mut self) -> Self {
+        self.created = true;
+        self
+    }
+
+    /// Tell if the `IfUpdate` had no changes at all
+    #[must_use]
+    pub fn unchanged(&self) -> bool {
+        !self.created
+            && self.name_change.is_none()
+            && self.iftype.is_none()
+            && self.mac.is_none()
+            && self.adm_state.is_none()
+            && self.oper_state.is_none()
+            && self.mtu.is_none()
     }
 
     #[must_use]
@@ -124,7 +150,13 @@ impl IfUpdate {
     }
 
     #[must_use]
-    fn check_mac(mut self, old: SourceMac, new: SourceMac) -> Self {
+    fn check_iftype(mut self, old: &IfType, new: &IfType) -> Self {
+        self.iftype = IfChange::cloned(old, new);
+        self
+    }
+
+    #[must_use]
+    fn check_mac(mut self, old: Option<SourceMac>, new: Option<SourceMac>) -> Self {
         self.mac = IfChange::copied(old, new);
         self
     }
@@ -142,8 +174,8 @@ impl IfUpdate {
     }
 
     #[must_use]
-    fn check_mtu(mut self, old: Option<Mtu>, new: Mtu) -> Self {
-        self.mtu = IfChange::copied(old, Some(new));
+    fn check_mtu(mut self, old: Option<Mtu>, new: Option<Mtu>) -> Self {
+        self.mtu = IfChange::copied(old, new);
         self
     }
 }
@@ -155,11 +187,13 @@ impl IfTableWriter {
         let (w, r) = left_right::new_from_empty::<IfTable, IfTableChange>(IfTable::new());
         (IfTableWriter(w), IfTableReader(r))
     }
+
     #[cfg(test)]
     pub fn new_with_data(iftable: IfTable) -> (IfTableWriter, IfTableReader) {
         let (w, r) = left_right::new_from_empty::<IfTable, IfTableChange>(iftable);
         (IfTableWriter(w), IfTableReader(r))
     }
+
     #[must_use]
     pub fn enter(&self) -> Option<ReadGuard<'_, IfTable>> {
         self.0.enter()
@@ -215,6 +249,7 @@ impl IfTableWriter {
         Ok(())
     }
 
+    // check that an interface exists and tell the vrf it is attached to, if any
     fn interface_detach_check(
         &mut self,
         ifindex: InterfaceIndex,
@@ -228,27 +263,76 @@ impl IfTableWriter {
         Ok(attachment)
     }
 
-    pub fn add_interface(&mut self, ifconfig: RouterInterfaceConfig) -> Result<(), RouterError> {
-        let ifindex = ifconfig.ifindex;
-        let name = ifconfig.name.clone();
-        if self.interface_exists(ifindex) {
-            error!("Refused to add interface {name}: an interface with index {ifindex} exists");
-            return Err(RouterError::InterfaceExists(ifindex));
+    /// Add or update an [`Interface`] from the given `spec`. Returns an [`IfUpdate`] reporting
+    /// if it was created or the fields that changed so that these can be recorded as events.
+    pub fn add_interface(&mut self, spec: RouterInterfaceSpec) -> IfUpdate {
+        let ifindex = spec.ifindex;
+
+        // anticipate how an interface would change when being updated with spec
+        let update = self.gen_update_report(&spec);
+
+        // do not publish if there would be no change
+        if update.unchanged() {
+            return update;
         }
-        self.0.append(IfTableChange::Add(ifconfig));
+        #[cfg(debug_assertions)]
+        let check = spec.clone();
+        self.0.append(IfTableChange::Add(spec));
         self.0.publish();
-        debug!("Added new interface {name} with ifindex {ifindex} to the interface table");
-        Ok(())
+
+        // the interface should be such that when re-applying the spec no change would be reported
+        #[cfg(debug_assertions)]
+        assert!(self.gen_update_report(&check).unchanged());
+
+        debug!("Updated interface {} ({ifindex})", update.ifname);
+        update
     }
-    pub fn mod_interface(&mut self, ifconfig: RouterInterfaceConfig) -> Result<(), RouterError> {
-        let ifindex = ifconfig.ifindex;
+
+    /// Configure the interface with index `ifindex` as `config` tells.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the interface does not exist or it cannot be attached as configured
+    pub fn configure_interface(
+        &mut self,
+        ifindex: InterfaceIndex,
+        config: &RouterInterfaceConfig,
+        vrftable: &VrfTable,
+    ) -> Result<(), RouterError> {
+        debug!("Configuring interface {} (ifindex {ifindex})", config.name);
+        self.set_description(ifindex, config.description.clone())?;
+        match config.attach_cfg {
+            Some(AttachConfig::Vrf(vrfid)) => {
+                self.attach_interface_to_vrf(ifindex, vrfid, vrftable)
+            }
+            Some(AttachConfig::BridgeDomain) => todo!(),
+            None => self.detach_interface(ifindex),
+        }
+    }
+
+    /// Remove the configuration of the interface with index `ifindex`. The interface is kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the interface does not exist
+    pub fn unconfigure_interface(&mut self, ifindex: InterfaceIndex) -> Result<(), RouterError> {
+        debug!("Unconfiguring interface with ifindex {ifindex}");
+        self.set_description(ifindex, None)?;
+        self.detach_interface(ifindex)
+    }
+
+    fn set_description(
+        &mut self,
+        ifindex: InterfaceIndex,
+        description: Option<String>,
+    ) -> Result<(), RouterError> {
         if !self.interface_exists(ifindex) {
-            error!("Refused to modify interface with ifindex {ifindex}: no such interface");
+            error!("Can't set description of interface with ifindex {ifindex}: no such interface");
             return Err(RouterError::NoSuchInterface(ifindex));
         }
-        self.0.append(IfTableChange::Mod(ifconfig));
+        self.0
+            .append(IfTableChange::SetDescr((ifindex, description)));
         self.0.publish();
-        debug!("Modified interface with ifindex {ifindex}");
         Ok(())
     }
 
@@ -304,64 +388,6 @@ impl IfTableWriter {
         Ok(())
     }
 
-    /// Set the operational state to `state`. Returns `IfUpdate` indicating the change on success
-    ///
-    /// # Errors
-    ///   Returns `RouterError` if the interface could not be found
-    pub fn set_iface_oper_state(
-        &mut self,
-        ifindex: InterfaceIndex,
-        state: IfState,
-    ) -> Result<IfUpdate, RouterError> {
-        let (ifname, op_state) = self
-            .enter()
-            .unwrap_or_else(|| unreachable!())
-            .get_interface(ifindex)
-            .map(|iface| (iface.name.clone(), iface.oper_state))
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
-        let update = IfUpdate::new(ifindex, &ifname).check_oper_state(op_state, state);
-        if update.oper_state.is_none() {
-            return Ok(update);
-        }
-
-        self.0
-            .append(IfTableChange::UpdateOpState((ifindex, state)));
-        self.0.publish();
-
-        debug!("Updated oper state of interface {ifname} ({ifindex}): {op_state} -> {state}");
-        Ok(update)
-    }
-
-    /// Set the admin state of an interface to `state`. Returns `IfUpdate` indicating the change on success
-    ///
-    /// # Errors
-    ///   Returns `RouterError` if the interface could not be found
-    pub fn set_iface_admin_state(
-        &mut self,
-        ifindex: InterfaceIndex,
-        state: IfState,
-    ) -> Result<IfUpdate, RouterError> {
-        let (ifname, adm_state) = self
-            .enter()
-            .unwrap_or_else(|| unreachable!())
-            .get_interface(ifindex)
-            .map(|iface| (iface.name.clone(), iface.admin_state))
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
-        let update = IfUpdate::new(ifindex, &ifname).check_adm_state(adm_state, state);
-        if update.adm_state.is_none() {
-            return Ok(update);
-        }
-
-        self.0
-            .append(IfTableChange::UpdateAdmState((ifindex, state)));
-        self.0.publish();
-
-        debug!("Updated admin state of interface {ifname} ({ifindex}): {adm_state} -> {state}");
-        Ok(update)
-    }
-
     /// Attach an interface to a vrf
     ///
     /// # Errors
@@ -408,93 +434,38 @@ impl IfTableWriter {
         self.0.publish();
     }
 
-    /// Updates the name of an interface to `new_name`. Returns `IfUpdate` indicating the change on success
+    /// Get the [`RouterInterfaceSpec`] of the interface with index `ifindex`.
     ///
     /// # Errors
-    ///   Returns `RouterError` if the interface could not be found
-    pub fn update_name(
-        &mut self,
+    ///   Returns `RouterError` if the interface could not be found.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn get_interface_spec(
+        &self,
         ifindex: InterfaceIndex,
-        new_name: &InterfaceName,
-    ) -> Result<IfUpdate, RouterError> {
-        let mut ifconfig = self
-            .enter()
+    ) -> Result<RouterInterfaceSpec, RouterError> {
+        self.enter()
             .unwrap_or_else(|| unreachable!())
             .get_interface(ifindex)
-            .map(Interface::as_config)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
-        let old_name = ifconfig.name.clone();
-        let update = IfUpdate::new(ifindex, &old_name).check_ifname(&old_name, new_name);
-        if update.name_change.is_none() {
-            return Ok(update);
-        }
-
-        ifconfig.set_name(new_name);
-        self.0.append(IfTableChange::Mod(ifconfig));
-        self.0.publish();
-
-        debug!("Changed the name of interface {ifindex}: {old_name} -> {new_name}");
-        Ok(update)
+            .map(Interface::as_spec)
+            .ok_or(RouterError::NoSuchInterface(ifindex))
     }
 
-    /// Updates the mac of an interface to `new_mac`. Returns `IfUpdate` indicating the change on success
-    ///
-    /// # Errors
-    ///   Returns `RouterError` if the interface could not be found or it is not supposed to have a mac
-    pub fn update_mac(
-        &mut self,
-        ifindex: InterfaceIndex,
-        new_mac: SourceMac,
-    ) -> Result<IfUpdate, RouterError> {
-        let mut config = self
-            .enter()
-            .unwrap_or_else(|| unreachable!())
-            .get_interface(ifindex)
-            .map(Interface::as_config)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
+    // Tell how an interface would change to match the properties in the `spec`
+    fn gen_update_report(&self, spec: &RouterInterfaceSpec) -> IfUpdate {
+        let ifindex = spec.ifindex;
+        let iftable = self.enter().unwrap_or_else(|| unreachable!());
 
-        let Some(mac) = config.mac else {
-            error!("Can't update mac of interface with index {ifindex}: it has no mac");
-            return Err(RouterError::HasNoMac(ifindex));
-        };
-
-        let update = IfUpdate::new(ifindex, &config.name).check_mac(mac, new_mac);
-        if update.mac.is_none() {
-            return Ok(update);
+        // build update object which will report how an interface was changed
+        match iftable.get_interface(ifindex) {
+            None => IfUpdate::new(ifindex, &spec.name).set_created(),
+            Some(iface) => IfUpdate::new(ifindex, &iface.name)
+                .check_ifname(&iface.name, &spec.name)
+                .check_iftype(&iface.iftype, &spec.iftype)
+                .check_mac(iface.mac, spec.mac)
+                .check_mtu(iface.mtu, spec.mtu)
+                .check_adm_state(iface.admin_state, spec.admin_state)
+                .check_oper_state(iface.oper_state, spec.oper_state),
         }
-
-        let ifname = config.name.clone();
-        config.set_mac(new_mac);
-
-        self.0.append(IfTableChange::Mod(config));
-        self.0.publish();
-
-        debug!("Changed the mac of interface {ifname}: {mac} -> {new_mac}");
-        Ok(update)
-    }
-
-    pub fn set_mtu(
-        &mut self,
-        ifindex: InterfaceIndex,
-        new_mtu: Mtu,
-    ) -> Result<IfUpdate, RouterError> {
-        let mut config = self
-            .enter()
-            .unwrap_or_else(|| unreachable!())
-            .get_interface(ifindex)
-            .map(Interface::as_config)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
-        let update = IfUpdate::new(ifindex, &config.name).check_mtu(config.mtu, new_mtu);
-        if update.mtu.is_none() {
-            return Ok(update);
-        }
-        config.set_mtu(Some(new_mtu));
-        self.0.append(IfTableChange::Mod(config));
-        self.0.publish();
-
-        Ok(update)
     }
 }
 
@@ -573,8 +544,7 @@ mod iftable_properties {
 
     #[derive(Debug, Clone)]
     enum Change {
-        AddInterface { iface: usize, renamed: bool },
-        ModInterface { iface: usize, renamed: bool },
+        LearnInterface { iface: usize, renamed: bool },
         DelInterface { iface: usize },
         AddAddress { iface: usize, address: usize },
         DelAddress { iface: usize, address: usize },
@@ -604,41 +574,37 @@ mod iftable_properties {
             let mut out = Vec::with_capacity(usize::from(len));
             for _ in 0..len {
                 let iface = index(driver, NUM_IFACES)?;
-                let change = match driver.gen_u8(Included(&0), Included(&11))? {
-                    0 => Change::AddInterface {
+                let change = match driver.gen_u8(Included(&0), Included(&10))? {
+                    0 => Change::LearnInterface {
                         iface,
                         renamed: driver.produce::<bool>()?,
                     },
-                    1 => Change::ModInterface {
-                        iface,
-                        renamed: driver.produce::<bool>()?,
-                    },
-                    2 => Change::DelInterface { iface },
-                    3 => Change::AddAddress {
+                    1 => Change::DelInterface { iface },
+                    2 => Change::AddAddress {
                         iface,
                         address: index(driver, NUM_ADDRESSES)?,
                     },
-                    4 => Change::DelAddress {
+                    3 => Change::DelAddress {
                         iface,
                         address: index(driver, NUM_ADDRESSES)?,
                     },
-                    5 => Change::SetOperState {
+                    4 => Change::SetOperState {
                         iface,
                         state: index(driver, NUM_STATES)?,
                     },
-                    6 => Change::SetAdminState {
+                    5 => Change::SetAdminState {
                         iface,
                         state: index(driver, NUM_STATES)?,
                     },
-                    7 => Change::AttachToVrf {
+                    6 => Change::AttachToVrf {
                         iface,
                         vrf: index(driver, NUM_VRFS)?,
                     },
-                    8 => Change::Detach { iface },
-                    9 => Change::DetachVrf {
+                    7 => Change::Detach { iface },
+                    8 => Change::DetachVrf {
                         vrf: index(driver, NUM_VRFS)?,
                     },
-                    10 => Change::AddVrf {
+                    9 => Change::AddVrf {
                         vrf: index(driver, NUM_VRFS)?,
                     },
                     _ => Change::RemoveVrf {
@@ -660,10 +626,16 @@ mod iftable_properties {
         InterfaceName::try_from(name).unwrap()
     }
 
-    fn config_for(iface: usize, renamed: bool) -> RouterInterfaceConfig {
-        let mut config = RouterInterfaceConfig::new(name_of(iface, renamed), ifindexes()[iface]);
-        config.set_iftype(IfType::Unknown);
-        config
+    fn spec_for(iface: usize, renamed: bool) -> RouterInterfaceSpec {
+        RouterInterfaceSpec {
+            ifindex: ifindexes()[iface],
+            name: name_of(iface, renamed),
+            iftype: IfType::Unknown,
+            mac: None,
+            admin_state: IfState::Up,
+            oper_state: IfState::Unknown,
+            mtu: None,
+        }
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -706,34 +678,23 @@ mod iftable_properties {
         }
     }
 
-    fn apply_add(world: &mut World, model: &mut Model, iface: usize, renamed: bool) {
-        let result = world.iftw.add_interface(config_for(iface, renamed));
-        if model.interfaces.contains_key(&iface) {
-            assert!(result.is_err(), "a duplicate interface was accepted");
-            return;
-        }
-        assert!(result.is_ok(), "a new interface was refused: {result:?}");
-        model.interfaces.insert(
-            iface,
-            IfaceState {
-                name: name_of(iface, renamed),
-                admin: IfState::Up,
-                oper: IfState::Unknown,
-                attached: None,
-                addresses: BTreeSet::new(),
-            },
+    fn apply_learn(world: &mut World, model: &mut Model, iface: usize, renamed: bool) {
+        let update = world.iftw.add_interface(spec_for(iface, renamed));
+        assert_eq!(
+            update.created,
+            !model.interfaces.contains_key(&iface),
+            "learning interface {iface}"
         );
-    }
-
-    fn apply_mod(world: &mut World, model: &mut Model, iface: usize, renamed: bool) {
-        let result = world.iftw.mod_interface(config_for(iface, renamed));
-        let Some(state) = model.interfaces.get_mut(&iface) else {
-            assert!(result.is_err(), "an unknown interface was modified");
-            return;
-        };
-        assert!(result.is_ok(), "a known interface was refused: {result:?}");
+        let state = model.interfaces.entry(iface).or_insert_with(|| IfaceState {
+            name: name_of(iface, renamed),
+            admin: IfState::Up,
+            oper: IfState::Unknown,
+            attached: None,
+            addresses: BTreeSet::new(),
+        });
         state.name = name_of(iface, renamed);
         state.admin = IfState::Up;
+        state.oper = IfState::Unknown;
     }
 
     fn apply_attach(world: &mut World, model: &mut Model, iface: usize, vrf: usize) {
@@ -776,8 +737,9 @@ mod iftable_properties {
         let ifaces = ifindexes();
         let vrfs = vrf_ids();
         match change {
-            Change::AddInterface { iface, renamed } => apply_add(world, model, *iface, *renamed),
-            Change::ModInterface { iface, renamed } => apply_mod(world, model, *iface, *renamed),
+            Change::LearnInterface { iface, renamed } => {
+                apply_learn(world, model, *iface, *renamed);
+            }
             Change::AttachToVrf { iface, vrf } => apply_attach(world, model, *iface, *vrf),
             Change::RemoveVrf { vrf } => apply_remove_vrf(world, model, *vrf),
             Change::DelInterface { iface } => {
@@ -801,17 +763,19 @@ mod iftable_properties {
                 }
             }
             Change::SetOperState { iface, state } => {
-                let _ = world
-                    .iftw
-                    .set_iface_oper_state(ifaces[*iface], states()[*state]);
+                if let Ok(mut spec) = world.iftw.get_interface_spec(ifaces[*iface]) {
+                    spec.oper_state = states()[*state];
+                    world.iftw.add_interface(spec);
+                }
                 if let Some(entry) = model.interfaces.get_mut(iface) {
                     entry.oper = states()[*state];
                 }
             }
             Change::SetAdminState { iface, state } => {
-                let _ = world
-                    .iftw
-                    .set_iface_admin_state(ifaces[*iface], states()[*state]);
+                if let Ok(mut spec) = world.iftw.get_interface_spec(ifaces[*iface]) {
+                    spec.admin_state = states()[*state];
+                    world.iftw.add_interface(spec);
+                }
                 if let Some(entry) = model.interfaces.get_mut(iface) {
                     entry.admin = states()[*state];
                 }
