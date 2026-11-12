@@ -7,6 +7,7 @@ use crate::IfState;
 use crate::bmp::bmp_render::BgpNeighEvent;
 use crate::event::EventLog;
 use crate::interfaces::iftablerw::IfChange;
+use crate::interfaces::interface::RouterInterfaceSpec;
 use crate::router::cpi::CpiStatus;
 use common::cliprovider::PrettyDuration;
 use net::eth::mac::SourceMac;
@@ -14,7 +15,6 @@ use net::interface::{InterfaceName, Mtu};
 
 use config::GenId;
 use config::internal::status::BgpNeighborSessionState;
-use interface_manager::monitor::EthEvent;
 use std::cell::RefCell;
 use std::fmt::Display;
 
@@ -35,15 +35,40 @@ pub enum RouterEvent {
     FrrConfigApplySuccess(GenId),
     FrrConfigApplyFailure(GenId),
 
-    IfEvent(EthEvent),
+    IfCreated(RouterInterfaceSpec, Option<u32>, Option<u32>),
+    IfRemoved(InterfaceName),
 
     IfAdmChange(InterfaceName, IfChange<IfState>),
-    IfOperChange(InterfaceName, IfChange<IfState>),
+    IfOperChange(
+        InterfaceName,        // interface
+        IfChange<IfState>,    // oper state change
+        Option<&'static str>, // reason
+        Option<u32>,          // carrier up counts
+        Option<u32>,          // carrier down counts
+    ),
     IfNameChange(InterfaceName, IfChange<InterfaceName>),
-    IfMacChange(InterfaceName, IfChange<SourceMac>),
+    IfMacChange(InterfaceName, IfChange<Option<SourceMac>>),
     IfMtuChange(InterfaceName, IfChange<Option<Mtu>>),
 
     BgpNeighStateChange(BgpNeighEvent),
+}
+
+fn fmt_opt<T: Display>(f: &mut std::fmt::Formatter<'_>, value: Option<T>) -> std::fmt::Result {
+    match value {
+        Some(value) => write!(f, "{value}"),
+        None => write!(f, "--"),
+    }
+}
+
+fn fmt_carrier_counts(
+    f: &mut std::fmt::Formatter<'_>,
+    ups: Option<u32>,
+    downs: Option<u32>,
+) -> std::fmt::Result {
+    if let (Some(up), Some(down)) = (ups, downs) {
+        write!(f, " (carrier up:{up} down:{down})")?;
+    }
+    Ok(())
 }
 
 impl Display for RouterEvent {
@@ -76,11 +101,19 @@ impl Display for RouterEvent {
             RouterEvent::FrrConfigApplyFailure(genid) => {
                 write!(f, "FRR configuration for generation {genid} FAILED")?;
             }
-            RouterEvent::IfEvent(ev) => {
-                write!(f, "ifevent: {ev}")?;
+            RouterEvent::IfCreated(spec, ups, downs) => {
+                write!(f, "{}: was created {spec}", spec.name)?;
+                fmt_carrier_counts(f, *ups, *downs)?;
             }
-            RouterEvent::IfOperChange(ifname, s) => {
+            RouterEvent::IfRemoved(ifname) => {
+                write!(f, "{ifname}: was removed")?;
+            }
+            RouterEvent::IfOperChange(ifname, s, reason, ups, downs) => {
                 write!(f, "{ifname}: oper state changed {} -> {}", s.old, s.new)?;
+                if let Some(reason) = reason {
+                    write!(f, " ({reason})")?;
+                }
+                fmt_carrier_counts(f, *ups, *downs)?;
             }
             RouterEvent::IfAdmChange(ifname, s) => {
                 write!(f, "{ifname}: adm state changed {} -> {}", s.old, s.new)?;
@@ -89,17 +122,16 @@ impl Display for RouterEvent {
                 write!(f, "{ifname}: was renamed {} -> {}", name.old, name.new)?;
             }
             RouterEvent::IfMacChange(ifname, mac) => {
-                write!(f, "{ifname}: Mac changed {} -> {}", mac.old, mac.new)?;
+                write!(f, "{ifname}: MAC changed ")?;
+                fmt_opt(f, mac.old)?;
+                write!(f, " -> ")?;
+                fmt_opt(f, mac.new)?;
             }
             RouterEvent::IfMtuChange(ifname, mtu) => {
-                let show =
-                    |mtu: Option<Mtu>| mtu.map_or_else(|| "--".to_string(), |m| m.to_string());
-                write!(
-                    f,
-                    "{ifname}: Mtu changed {} -> {}",
-                    show(mtu.old),
-                    show(mtu.new)
-                )?;
+                write!(f, "{ifname}: MTU changed ")?;
+                fmt_opt(f, mtu.old)?;
+                write!(f, " -> ")?;
+                fmt_opt(f, mtu.new)?;
             }
             RouterEvent::BgpNeighStateChange(bgp_ev) => {
                 let peer_key = &bgp_ev.peer_key;

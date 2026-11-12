@@ -32,7 +32,7 @@ use crate::rib::vrf::{RouteV4Filter, RouteV6Filter};
 use crate::interfaces::iftable::IfTable;
 use crate::interfaces::interface::Attachment;
 use crate::interfaces::interface::IfDataDot1q;
-use crate::interfaces::interface::{IfState, IfType, Interface};
+use crate::interfaces::interface::{IfState, IfType, Interface, RouterInterfaceSpec};
 
 use crate::evpn::rmac::RmacFilter;
 use crate::evpn::{RmacEntry, RmacStore, Vtep};
@@ -511,25 +511,30 @@ impl Display for IfState {
 }
 impl Display for IfDataDot1q {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "vlanid:{} ", self.vlanid)
+        write!(f, "vlanid:{}", self.vlanid)
     }
-}
-
-fn fmt_iftype_name(f: &mut std::fmt::Formatter<'_>, t: &str) -> std::fmt::Result {
-    write!(f, "{:width$}", t, width = 16)
 }
 
 impl Display for IfType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IfType::Unknown => fmt_iftype_name(f, "Unknown"),
-            IfType::Loopback => fmt_iftype_name(f, "Loopback"),
-            IfType::Ethernet => fmt_iftype_name(f, "Ethernet"),
-            IfType::Dot1q(e) => {
-                fmt_iftype_name(f, "802.1q")?;
-                e.fmt(f)
-            }
+            IfType::Unknown => write!(f, "Unknown"),
+            IfType::Loopback => write!(f, "Loopback"),
+            IfType::Ethernet => write!(f, "Ethernet"),
+            IfType::Dot1q(e) => write!(f, "802.1q {e}"),
         }
+    }
+}
+impl Display for RouterInterfaceSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ifindex:{} type:{}", self.ifindex, self.iftype)?;
+        if let Some(mac) = self.mac {
+            write!(f, " mac:{mac}")?;
+        }
+        if let Some(mtu) = self.mtu {
+            write!(f, " mtu:{mtu}")?;
+        }
+        write!(f, " admin:{} oper:{}", self.admin_state, self.oper_state)
     }
 }
 impl Display for Interface {
@@ -541,7 +546,7 @@ impl Display for Interface {
         };
         let mtu = self.mtu.map_or_else(|| "--".to_string(), |m| m.to_string());
         let iftype = match self.mac {
-            Some(mac) => format!("{}mac:{mac}", self.iftype),
+            Some(mac) => format!("{:<16} mac:{mac}", self.iftype.to_string()),
             None => self.iftype.to_string(),
         };
         write!(

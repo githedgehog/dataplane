@@ -10,9 +10,9 @@ use tracing::debug;
 use config::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
 use config::internal::routing::vrf::VrfConfig;
 use config::{ConfigError, InternalConfig, ValidatedGwConfig};
-use net::interface::{Interface, InterfaceProperties, MultiIndexInterfaceMap};
+use net::interface::{InterfaceProperties, MultiIndexInterfaceMap};
 
-use routing::{AttachConfig, IfState, IfType};
+use routing::AttachConfig;
 use routing::{Render, RouterConfig, RouterInterfaceConfig, RouterVrfConfig, VrfId, Vtep};
 
 // Add the config for the VTEP for the router
@@ -60,58 +60,19 @@ fn generate_router_vrf_config(
     Ok(())
 }
 
-/// Build an interface config for the router from the kernel interface and the interface configuration
+/// Build an interface config for the router from the interface configuration
 fn build_router_interface_config(
     if_config: &InterfaceConfig,
-    kiface: &Interface,
     vrfid: VrfId,
-) -> Result<RouterInterfaceConfig, ConfigError> {
-    let name = &kiface.name;
-    let mut new = RouterInterfaceConfig::new(name.clone(), kiface.index);
-
-    // set admin state -- we don't expose a way to set admin state interface atm, so it is always UP
-    new.set_admin_state(IfState::Up);
-
-    // set mtu -- this is informational. Fixme: currently this comes from kernel but interface config also has it
-    new.set_mtu(kiface.mtu);
+) -> RouterInterfaceConfig {
+    let mut new = RouterInterfaceConfig::new(if_config.name.clone());
 
     // set description: this is never set at the moment
     if let Some(description) = &if_config.description {
         new.set_description(description);
     }
-
-    // set type and mac
-    if if_config.iftype == InterfaceType::Loopback {
-        if kiface.properties != InterfaceProperties::Loopback {
-            let msg = format!(
-                "Type mismatch for interface '{name}': config {:?}, kernel {:?}",
-                if_config.iftype, kiface.properties
-            );
-            return Err(ConfigError::InternalFailure(msg));
-        }
-        new.set_iftype(IfType::Loopback);
-    } else {
-        // the config does not allow specifying anything other than ethernet
-        // So, we assume so here and require a MAC
-        if kiface.properties != InterfaceProperties::Tap {
-            let msg = format!(
-                "Type mismatch for interface '{name}': config {:?}, kernel {:?}",
-                if_config.iftype, kiface.properties
-            );
-            return Err(ConfigError::InternalFailure(msg));
-        }
-        let Some(mac) = kiface.mac else {
-            let msg = format!("Failed to get mac for interface '{name}'");
-            return Err(ConfigError::InternalFailure(msg));
-        };
-        new.set_iftype(IfType::Ethernet);
-        new.set_mac(mac);
-    }
-
-    // attach to the indicated VRF
     new.set_attach_cfg(Some(AttachConfig::Vrf(vrfid)));
-
-    Ok(new)
+    new
 }
 
 fn get_vrf_ifindex(
@@ -130,9 +91,35 @@ fn get_vrf_ifindex(
     }
 }
 
-fn generate_router_interface_config_per_vrf(
+/// Check that the interface of a config exists in the kernel and has the type the config says
+fn check_kernel_interface(
+    if_config: &InterfaceConfig,
     kernel_ifaces: &MultiIndexInterfaceMap,
+) -> Result<(), ConfigError> {
+    let name = &if_config.name;
+    let Some(kiface) = kernel_ifaces.get_by_name(name) else {
+        return Err(ConfigError::FailureApply(format!(
+            "Interface '{name}' does not exist"
+        )));
+    };
+    // the config only specifies loopbacks and ethernet interfaces, which are taps
+    let expected = if if_config.iftype == InterfaceType::Loopback {
+        InterfaceProperties::Loopback
+    } else {
+        InterfaceProperties::Tap
+    };
+    if kiface.properties != expected {
+        return Err(ConfigError::FailureApply(format!(
+            "Type mismatch for interface '{name}': config {:?}, kernel {:?}",
+            if_config.iftype, kiface.properties
+        )));
+    }
+    Ok(())
+}
+
+fn generate_router_interface_config_per_vrf(
     vrf_cfg: &VrfConfig,
+    kernel_ifaces: &MultiIndexInterfaceMap,
     router_config: &mut RouterConfig,
 ) -> Result<(), ConfigError> {
     debug!("Building interface config for vrf {}", vrf_cfg.name);
@@ -140,28 +127,19 @@ fn generate_router_interface_config_per_vrf(
 
     // loop over all of the interface configurations in the VRF. Skip VTEPs as our vtep is mapped to multiple kernel interfaces
     for if_config in vrf_cfg.interfaces.values().filter(|ifc| !ifc.is_vtep()) {
-        // lookup kernel interface in the snapshot
-        let name = &if_config.name;
-        let kiface = kernel_ifaces.get_by_name(name).ok_or_else(|| {
-            ConfigError::InternalFailure(format!("Unable to find kernel interface '{name}'"))
-        })?;
-
-        // Build interface config using the interface configuration and the kernel interface
-        let rtr_ifconfig = build_router_interface_config(if_config, kiface, vrfid)?;
-
-        // Add the configuration
-        router_config.add_interface(rtr_ifconfig);
+        check_kernel_interface(if_config, kernel_ifaces)?;
+        router_config.add_interface(build_router_interface_config(if_config, vrfid));
     }
     Ok(())
 }
 
 fn generate_router_interfaces_config(
-    kernel_ifaces: &MultiIndexInterfaceMap,
     internal: &InternalConfig,
+    kernel_ifaces: &MultiIndexInterfaceMap,
     router_config: &mut RouterConfig,
 ) -> Result<(), ConfigError> {
     for vrf_cfg in internal.vrfs.all_vrfs() {
-        generate_router_interface_config_per_vrf(kernel_ifaces, vrf_cfg, router_config)?;
+        generate_router_interface_config_per_vrf(vrf_cfg, kernel_ifaces, router_config)?;
     }
     Ok(())
 }
@@ -191,7 +169,7 @@ pub(crate) fn generate_router_config(
     #[cfg(not(test))]
     let gen_intf_cfg = true;
     if gen_intf_cfg {
-        generate_router_interfaces_config(kernel_ifaces, internal, &mut router_config)?;
+        generate_router_interfaces_config(internal, kernel_ifaces, &mut router_config)?;
     }
 
     // set frr config as part of the router config
@@ -199,4 +177,98 @@ pub(crate) fn generate_router_config(
     router_config.set_frr_config(frr_cfg.to_string());
 
     Ok(router_config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate_router_interface_config_per_vrf;
+    use config::ConfigError;
+    use config::internal::interfaces::interface::{IfEthConfig, InterfaceConfig, InterfaceType};
+    use config::internal::routing::vrf::VrfConfig;
+    use net::interface::{
+        AdminState, Interface, InterfaceIndex, InterfaceName, InterfaceProperties,
+        MultiIndexInterfaceMap, OperationalState,
+    };
+    use routing::RouterConfig;
+
+    fn kernel_iface(
+        name: &InterfaceName,
+        index: u32,
+        properties: InterfaceProperties,
+    ) -> Interface {
+        Interface {
+            index: InterfaceIndex::try_new(index).unwrap(),
+            name: name.clone(),
+            mac: None,
+            mtu: None,
+            admin_state: AdminState::Up,
+            operational_state: OperationalState::Up,
+            controller: None,
+            properties,
+        }
+    }
+
+    #[test]
+    fn test_configured_interfaces_must_exist_in_kernel() {
+        let name = InterfaceName::try_from("tap0").unwrap();
+        let mut vrf_cfg = VrfConfig::new("default", None, true);
+        vrf_cfg.add_interface_config(InterfaceConfig::new(
+            name.clone(),
+            InterfaceType::Ethernet(IfEthConfig { mac: None }),
+        ));
+        let mut kernel_ifaces = MultiIndexInterfaceMap::default();
+
+        // the interface is not in the kernel
+        let mut router_config = RouterConfig::new(1);
+        let result =
+            generate_router_interface_config_per_vrf(&vrf_cfg, &kernel_ifaces, &mut router_config);
+        assert!(matches!(result, Err(ConfigError::FailureApply(_))));
+
+        // the interface is in the kernel
+        kernel_ifaces
+            .try_insert(kernel_iface(&name, 10, InterfaceProperties::Tap))
+            .unwrap();
+        let mut router_config = RouterConfig::new(1);
+        generate_router_interface_config_per_vrf(&vrf_cfg, &kernel_ifaces, &mut router_config)
+            .expect("Should succeed");
+    }
+
+    #[test]
+    fn test_configured_interfaces_must_have_kernel_type() {
+        let tap = InterfaceName::try_from("tap0").unwrap();
+        let lo = InterfaceName::try_from("lo").unwrap();
+        let mut kernel_ifaces = MultiIndexInterfaceMap::default();
+        kernel_ifaces
+            .try_insert(kernel_iface(&tap, 10, InterfaceProperties::Tap))
+            .unwrap();
+        kernel_ifaces
+            .try_insert(kernel_iface(&lo, 1, InterfaceProperties::Loopback))
+            .unwrap();
+
+        let ethernet = InterfaceType::Ethernet(IfEthConfig { mac: None });
+        let cases = [
+            (&tap, ethernet.clone(), true),
+            (&lo, InterfaceType::Loopback, true),
+            (&tap, InterfaceType::Loopback, false),
+            (&lo, ethernet, false),
+        ];
+        for (name, iftype, valid) in cases {
+            let mut vrf_cfg = VrfConfig::new("default", None, true);
+            vrf_cfg.add_interface_config(InterfaceConfig::new(name.clone(), iftype.clone()));
+            let mut router_config = RouterConfig::new(1);
+            let result = generate_router_interface_config_per_vrf(
+                &vrf_cfg,
+                &kernel_ifaces,
+                &mut router_config,
+            );
+            if valid {
+                assert!(result.is_ok(), "{name} as {iftype:?}: {result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(ConfigError::FailureApply(_))),
+                    "{name} as {iftype:?}: {result:?}"
+                );
+            }
+        }
+    }
 }
