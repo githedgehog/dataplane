@@ -50,7 +50,6 @@ futures = { workspace = true, features = ["default"] }
 jiff = { workspace = true, features = ["std"] }
 linkme = { workspace = true }
 multi_index_map = { workspace = true, features = ["serde"] }
-netdev = { workspace = true }
 rtnetlink = { workspace = true, features = ["default", "tokio"] }
 serde = { workspace = true, features = ["rc", "derive"] }
 thiserror = { workspace = true }
