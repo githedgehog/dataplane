@@ -244,7 +244,9 @@ impl Reconcile for VpcManager<RequiredInformationBase> {
                     trace!("leaving foreign interface {} alone", interface.name);
                 }
                 None => match interface.properties {
-                    InterfaceProperties::Other | InterfaceProperties::Pci(_) => {}
+                    InterfaceProperties::Other
+                    | InterfaceProperties::Loopback
+                    | InterfaceProperties::Pci(_) => {}
                     _ => {
                         reconciled = false;
                         match iface_handle.remove(interface).await {
