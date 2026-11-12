@@ -102,7 +102,7 @@ impl Egress {
             packet.done(DoneReason::InterfaceOperDown);
             return;
         }
-        if !matches!(interface.iftype, IfType::Ethernet(_) | IfType::Dot1q(_)) {
+        if !matches!(interface.iftype, IfType::Ethernet | IfType::Dot1q(_)) {
             packet.done(DoneReason::InterfaceUnsupported);
             return;
         }
