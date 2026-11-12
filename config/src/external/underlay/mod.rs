@@ -157,7 +157,6 @@ mod tests {
             let mut iface = InterfaceConfig::new(
                 ifname,
                 InterfaceType::Ethernet(IfEthConfig { mac: None }),
-                false,
             );
             for ip in *ips {
                 let (addr, len) = ip.split_once('/').expect("test address needs a mask");
