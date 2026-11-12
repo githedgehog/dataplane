@@ -15,7 +15,7 @@ pub mod tests {
     use crate::VrfId;
     use crate::fib::fibtable::FibTableWriter;
     use crate::interfaces::iftable::IfTable;
-    use crate::interfaces::iftablerw::{IfTableReader, IfTableWriter};
+    use crate::interfaces::iftablerw::{IfTableReader, IfTableWriter, IfUpdateRequest};
     use crate::interfaces::interface::{IfDataDot1q, IfState, IfType, RouterInterfaceConfig};
     use crate::rib::VrfTable;
     use net::eth::mac::SourceMac;
@@ -206,6 +206,7 @@ pub mod tests {
 
     #[test]
     /// Test that an iftable writer behaves like an iftable
+    #[allow(clippy::too_many_lines)]
     fn test_iftable_writer() {
         const VRFID: VrfId = 123;
         const IF_NAME: &str = "ethernet-1";
@@ -284,18 +285,30 @@ pub mod tests {
 
         // test set admin state
         iftable.set_admin_state(ifindex, IfState::Down).unwrap();
-        iftw.set_iface_admin_state(ifindex, IfState::Down).unwrap();
+        let req = IfUpdateRequest {
+            admin_state: Some(IfState::Down),
+            ..Default::default()
+        };
+        iftw.update_interface(ifindex, req).unwrap();
         compare(&iftable, &iftr);
 
         // test set mtu
         let mtu = Mtu::try_from(1685).expect("Bad mtu");
         iftable.set_mtu(ifindex, mtu).unwrap();
-        iftw.set_mtu(ifindex, mtu).unwrap();
+        let req = IfUpdateRequest {
+            mtu: Some(mtu),
+            ..Default::default()
+        };
+        iftw.update_interface(ifindex, req).unwrap();
         compare(&iftable, &iftr);
 
         // test set oper state
         iftable.set_oper_state(ifindex, IfState::Up).unwrap();
-        iftw.set_iface_oper_state(ifindex, IfState::Up).unwrap();
+        let req = IfUpdateRequest {
+            oper_state: Some(IfState::Up),
+            ..Default::default()
+        };
+        iftw.update_interface(ifindex, req).unwrap();
         compare(&iftable, &iftr);
 
         // test detach from vrf
@@ -309,7 +322,11 @@ pub mod tests {
         let mut config = iftable.get_interface(ifindex).unwrap().as_config();
         config.set_name(&new_name);
         iftable.mod_interface(&config).unwrap();
-        iftw.update_name(ifindex, &new_name).unwrap();
+        let req = IfUpdateRequest {
+            name: Some(new_name),
+            ..Default::default()
+        };
+        iftw.update_interface(ifindex, req).unwrap();
         compare(&iftable, &iftr);
 
         // test detach non-existing interface
@@ -365,7 +382,6 @@ pub mod tests {
 /// and check if we correctly set the state of interfaces from `EthEvent`s
 mod event_processing {
     use super::tests::build_test_iftable_left_right;
-    use crate::RouterError;
     use crate::interfaces::iftablerw::IfTableWriter;
     use crate::interfaces::interface::IfState;
     use crate::interfaces::interface::Interface;
@@ -508,14 +524,19 @@ mod event_processing {
                 let event = gen_event(iface).set_mac(iface.get_mac());
                 handle_ifevent(&event, &mut iftw).unwrap();
             } else {
-                // reference iface has no mac. Generate wrong event that includes mac
+                // reference iface has no mac. Generate wrong event that includes mac,
+                // along with an admin state change
+                let admin_state = match iface.admin_state {
+                    IfState::Up => IfState::Down,
+                    IfState::Down | IfState::Unknown => IfState::Up,
+                };
+                iface.set_admin_state(admin_state);
                 let nobodys = Mac::try_from("02:01:02:02:04:05").unwrap();
                 let nobodys = SourceMac::try_from(nobodys).unwrap();
                 let event = gen_event(iface).set_mac(Some(nobodys));
 
-                // change should be rejected and error propagated
-                let r = handle_ifevent(&event, &mut iftw);
-                assert!(r.is_err_and(|e| matches!(e, RouterError::HasNoMac(_))));
+                // mac should be ignored, but the rest of the event applied
+                handle_ifevent(&event, &mut iftw).unwrap();
             }
             // retrieve interface and compare to reference (already updated)
             let updated = get_interface(&iftw, iface.ifindex);
