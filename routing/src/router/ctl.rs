@@ -386,7 +386,7 @@ mod oper_state_properties {
     use crate::config::RouterConfig;
     use crate::fib::fibtable::FibTableWriter;
     use crate::interfaces::iftablerw::IfTableWriter;
-    use crate::interfaces::interface::{IfDataEthernet, IfState, IfType, RouterInterfaceConfig};
+    use crate::interfaces::interface::{IfState, IfType, RouterInterfaceConfig};
     use crate::routingdb::RoutingDb;
     use bolero::{Driver, ValueGenerator};
     use interface_manager::monitor::EthEvent;
@@ -444,9 +444,8 @@ mod oper_state_properties {
         for iface in (0..usize::from(NUM_IFACES)).filter(|i| ifaces & (1 << i) != 0) {
             let mut ifconfig = RouterInterfaceConfig::new(name(iface), ifindex(iface));
             let mac = Mac([0x02, 0, 0, 0, 0, u8::try_from(iface).unwrap() + 1]);
-            ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-                SourceMac::new(mac).unwrap(),
-            )));
+            ifconfig.set_iftype(IfType::Ethernet);
+            ifconfig.set_mac(SourceMac::new(mac).unwrap());
             config.add_interface(ifconfig);
         }
         config

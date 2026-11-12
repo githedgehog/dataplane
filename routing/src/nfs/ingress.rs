@@ -176,29 +176,33 @@ impl Ingress {
         interface: &Interface,
         packet: &mut Packet<Buf>,
     ) {
-        if let Some(if_mac) = interface.get_mac() {
-            let nfi = self.name();
-            trace!(
-                "{nfi}: Got packet over interface '{}' ({}) mac:{if_mac}",
+        let nfi = self.name();
+        let Some(if_mac) = interface.get_mac() else {
+            error!(
+                "{nfi}: Interface '{}' ({}) has no mac address!",
                 interface.name, interface.ifindex
             );
-            match packet.try_eth() {
-                None => packet.done(DoneReason::NotEthernet),
-                Some(eth) => {
-                    let dmac = eth.destination().inner();
-                    if dmac.is_broadcast() {
-                        self.interface_ingress_eth_bcast(interface, packet);
-                    } else if dmac.is_multicast() {
-                        self.interface_ingress_eth_mcast(interface, dmac, packet);
-                    } else if dmac == if_mac.inner() {
-                        self.interface_ingress_eth_ucast_local(interface, packet);
-                    } else {
-                        self.interface_ingress_eth_non_local(interface, dmac, packet);
-                    }
+            packet.done(DoneReason::InternalFailure);
+            return;
+        };
+        trace!(
+            "{nfi}: Got packet over interface '{}' ({}) mac:{if_mac}",
+            interface.name, interface.ifindex
+        );
+        match packet.try_eth() {
+            None => packet.done(DoneReason::NotEthernet),
+            Some(eth) => {
+                let dmac = eth.destination().inner();
+                if dmac.is_broadcast() {
+                    self.interface_ingress_eth_bcast(interface, packet);
+                } else if dmac.is_multicast() {
+                    self.interface_ingress_eth_mcast(interface, dmac, packet);
+                } else if dmac == if_mac.inner() {
+                    self.interface_ingress_eth_ucast_local(interface, packet);
+                } else {
+                    self.interface_ingress_eth_non_local(interface, dmac, packet);
                 }
             }
-        } else {
-            unreachable!();
         }
     }
 
@@ -212,7 +216,7 @@ impl Ingress {
             packet.done(DoneReason::InterfaceAdmDown);
         } else {
             match interface.iftype {
-                IfType::Ethernet(_) | IfType::Dot1q(_) => {
+                IfType::Ethernet | IfType::Dot1q(_) => {
                     self.interface_ingress_eth(interface, packet);
                 }
                 _ => {
