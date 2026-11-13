@@ -8,7 +8,7 @@ use crate::processor::k8s_less_client::{K8sLess, K8sLessError};
 use crate::processor::mgmt_client::ConfigClient;
 use crate::processor::proc::ConfigProcessor;
 use crate::processor::proc::ConfigProcessorParams;
-use interface_manager::monitor::{EthEvent, InterfaceMonitor};
+use interface_manager::monitor::{InterfaceMonitor, LinkUpdate};
 
 use clock::Duration;
 use concurrency::sync::Arc;
@@ -95,17 +95,23 @@ async fn k8s_mgmt_init(
 }
 
 async fn interface_event_notify(
-    mut rx: tokio::sync::broadcast::Receiver<EthEvent>,
+    mut rx: tokio::sync::broadcast::Receiver<LinkUpdate>,
     rtr_ctl: RouterCtlSender,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     loop {
         tokio::select! {
             sig = rx.recv() => match sig {
-                Ok(ev) => {
-                    debug!("Notifying router about interface event...");
-                    if rtr_ctl.send_ifevent(ev).await.is_err() {
-                        warn!("Failed to relay interface event to router")
+                Ok(update) => {
+                    // temporary: the router handles one event at a time currently
+                    let events = match update {
+                        LinkUpdate::Event(ev) => vec![ev],
+                        LinkUpdate::Snapshot(evs) => evs,
+                    };
+                    for ev in events {
+                        if rtr_ctl.send_ifevent(ev).await.is_err() {
+                            warn!("Failed to relay interface event to router")
+                        }
                     }
                 }
                 Err(RecvError::Lagged(n)) => {
