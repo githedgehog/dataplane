@@ -8,13 +8,12 @@ use crate::processor::k8s_less_client::{K8sLess, K8sLessError};
 use crate::processor::mgmt_client::ConfigClient;
 use crate::processor::proc::ConfigProcessor;
 use crate::processor::proc::ConfigProcessorParams;
-use interface_manager::monitor::{InterfaceMonitor, LinkUpdate};
+use interface_manager::monitor::InterfaceMonitor;
 
 use clock::Duration;
 use concurrency::sync::Arc;
 use lifecycle::{CancellationToken, Subsystem};
 use net::interface::InterfaceName;
-use routing::RouterCtlSender;
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, thiserror::Error)]
@@ -94,38 +93,6 @@ async fn k8s_mgmt_init(
     Ok(())
 }
 
-async fn interface_event_notify(
-    mut rx: tokio::sync::broadcast::Receiver<LinkUpdate>,
-    rtr_ctl: RouterCtlSender,
-) {
-    use tokio::sync::broadcast::error::RecvError;
-    loop {
-        tokio::select! {
-            sig = rx.recv() => match sig {
-                Ok(update) => {
-                    // temporary: the router handles one event at a time currently
-                    let events = match update {
-                        LinkUpdate::Event(ev) => vec![ev],
-                        LinkUpdate::Snapshot(evs) => evs,
-                    };
-                    for ev in events {
-                        if rtr_ctl.send_ifevent(ev).await.is_err() {
-                            warn!("Failed to relay interface event to router")
-                        }
-                    }
-                }
-                Err(RecvError::Lagged(n)) => {
-                    warn!("Dropped {n} interface events (rx lag)");
-                }
-                Err(RecvError::Closed) => {
-                    warn!("Interface monitor channel was closed. Will no longer relay interface events");
-                    break;
-                }
-            },
-        }
-    }
-}
-
 /// Init mgmt synchronously on `handle`, then spawn the long-lived tasks
 /// (config processor, status updater, config watcher) tracked under
 /// `mgmt`. Init observes `mgmt.root_token()` so SIGINT during init returns
@@ -148,15 +115,10 @@ pub fn run_mgmt(
         InterfaceMonitor::run(ifmonitor),
         handle,
     );
-    mgmt.spawn_fatal_on_exit(
-        "interface event relay",
-        interface_event_notify(if_subsc, params.processor_params.router_ctl.clone()),
-        handle,
-    );
 
     // create config processor and run it
     let (processor, client) = ConfigProcessor::new(params.processor_params, handle);
-    mgmt.spawn_fatal_on_exit("k8s-less config processor", processor.run(), handle);
+    mgmt.spawn_fatal_on_exit("k8s-less config processor", processor.run(if_subsc), handle);
 
     if let Some(config_dir) = &params.config_dir {
         warn!("Running in k8s-less mode....");

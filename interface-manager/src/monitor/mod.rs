@@ -18,6 +18,7 @@ use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage, State};
 use std::fmt::Display;
 use tokio::sync::{broadcast, watch};
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 #[allow(unused)]
@@ -179,6 +180,9 @@ pub enum LinkUpdate {
     Snapshot(Vec<EthEvent>),
 }
 
+/// Time to wait before retrying to pull all links
+const PULL_RETRY_TIME: Duration = Duration::from_millis(500);
+
 /// Interface monitor
 pub struct InterfaceMonitor {
     tx: broadcast::Sender<LinkUpdate>,
@@ -189,7 +193,7 @@ pub struct InterfaceMonitor {
 impl InterfaceMonitor {
     #[must_use]
     pub fn new(ct: CancellationToken) -> Self {
-        let (tx, _) = broadcast::channel::<LinkUpdate>(100);
+        let (tx, _) = broadcast::channel::<LinkUpdate>(1024);
         let (ready, _) = watch::channel(false);
         Self { tx, ct, ready }
     }
@@ -253,17 +257,23 @@ impl InterfaceMonitor {
             LinkAttribute::OperState(value) => Some(*value),
             _ => None,
         });
-        let mac = link_msg.attributes.iter().find_map(|a| match a {
-            LinkAttribute::Address(value) => match SourceMac::try_from(value) {
-                Ok(mac) => Some(mac),
-                Err(e) => {
-                    warn!("Got invalid mac {value:?} for {ifname:?}: {e} ");
-                    None
-                }
-            },
-            _ => None,
-        });
-        let mtu = if link_msg.header.flags.contains(LinkFlags::Loopback) {
+        let is_loopback = link_msg.header.flags.contains(LinkFlags::Loopback);
+        let mac = if is_loopback {
+            // If link is loopback, ignore the mac. It is all zeros and not a valid source mac
+            None
+        } else {
+            link_msg.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Address(value) => match SourceMac::try_from(value) {
+                    Ok(mac) => Some(mac),
+                    Err(e) => {
+                        warn!("Got invalid mac {value:?} for {ifname:?}: {e} ");
+                        None
+                    }
+                },
+                _ => None,
+            })
+        };
+        let mtu = if is_loopback {
             // If link is loopback, ignore the MTU. It is not needed and it could
             // exceed Mtu::MAX (which is for ethernet)
             None
@@ -294,24 +304,45 @@ impl InterfaceMonitor {
         Some(event)
     }
 
-    /// Pull all links from the kernel and broadcast them.
-    /// This is to recover the state that may not be notified if some event was lost.
-    /// A dump that fails is not broadcast, since it would not be a complete snapshot.
-    async fn resync(handle: &Handle, tx: &broadcast::Sender<LinkUpdate>) {
+    /// Pull all links from the kernel, as the events a [`LinkUpdate::Snapshot`] carries.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the netlink request fails. Then, the links pulled so far are not returned,
+    /// since they would not be a complete snapshot.
+    pub async fn pull_links(handle: &Handle) -> Result<Vec<EthEvent>, rtnetlink::Error> {
         let mut links = handle.link().get().execute();
         let mut events = vec![];
+        while let Some(link_msg) = links.try_next().await? {
+            events.extend(Self::link_to_event(&link_msg));
+        }
+        Ok(events)
+    }
+
+    /// Pull all links from the kernel like [`InterfaceMonitor::pull_links`], retrying until it
+    /// succeeds. This is to recover from lost events: giving up would leave links stale.
+    pub async fn pull_links_retrying(handle: &Handle) -> Vec<EthEvent> {
         loop {
-            match links.try_next().await {
-                Ok(Some(link_msg)) => events.extend(Self::link_to_event(&link_msg)),
-                Ok(None) => break,
+            match Self::pull_links(handle).await {
+                Ok(events) => return events,
                 Err(e) => {
-                    error!("Failed to pull all links on resync: {e}");
-                    return;
+                    error!("Failed to pull all links: {e}. Retrying in {PULL_RETRY_TIME:?}");
+                    tokio::time::sleep(PULL_RETRY_TIME).await;
                 }
             }
         }
-        info!("Link resync completed: {} links", events.len());
-        let _ = tx.send(LinkUpdate::Snapshot(events));
+    }
+
+    /// Pull all links from the kernel and broadcast them.
+    /// This is to recover the state that may not be notified if some event was lost.
+    async fn resync(handle: &Handle, tx: &broadcast::Sender<LinkUpdate>, ct: &CancellationToken) {
+        tokio::select! {
+            events = Self::pull_links_retrying(handle) => {
+                info!("Link resync completed: {} links", events.len());
+                let _ = tx.send(LinkUpdate::Snapshot(events));
+            }
+            () = ct.cancelled() => {}
+        }
     }
 
     /// Start an interface monitor to track the set of network devices
@@ -337,7 +368,7 @@ impl InterfaceMonitor {
                         Ok((msg, _)) => {
                             if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
                                 warn!("Netlink overrun: link events were lost. Pulling all links");
-                                Self::resync(&handle, &tx).await;
+                                Self::resync(&handle, &tx, &ct).await;
                             } else if let Some(event) = Self::netlink_to_event(msg)
                                 && tx.send(LinkUpdate::Event(event)).is_err()
                             {

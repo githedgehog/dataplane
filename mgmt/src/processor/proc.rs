@@ -11,9 +11,12 @@ use config::external::overlay::ValidatedOverlay;
 use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
 use interface_manager::Manager;
+use interface_manager::monitor::{InterfaceMonitor, LinkUpdate};
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use config::external::overlay::vpc::ValidatedVpcTable;
@@ -434,31 +437,66 @@ impl ConfigProcessor {
         ConfigResponse::GetDataplaneStatus(Box::new(status))
     }
 
-    /// Run the configuration processor
-    #[allow(unreachable_code)]
-    pub async fn run(mut self) {
+    /// Serve config requests and relay link updates to the router.
+    ///
+    /// Both are handled by this task so that a link update cannot reach the router between the
+    /// kernel links being read for a config and that config being applied: updates that come
+    /// while a config is applied wait in `link_rx` and are relayed after it.
+    pub async fn run(mut self, mut link_rx: broadcast::Receiver<LinkUpdate>) {
         info!("Starting config processor...");
+        let mut relay_links = true;
         loop {
-            // receive config requests over channel from a `ConfigClient`
-            match self.rx.recv().await {
-                Some(req) => {
-                    let response = match req.request {
-                        ConfigRequest::ApplyConfig(config) => {
-                            self.handle_apply_config(*config).await
-                        }
-                        ConfigRequest::GetCurrentConfig => self.handle_get_config(),
-                        ConfigRequest::GetGeneration => self.handle_get_generation(),
-                        ConfigRequest::GetDataplaneStatus => {
-                            self.handle_get_dataplane_status().await
-                        }
-                    };
-                    if req.reply_tx.send(response).is_err() {
-                        warn!("Failed to send reply from config processor: receiver dropped?");
+            tokio::select! {
+                // receive config requests over channel from a `ConfigClient`
+                req = self.rx.recv() => match req {
+                    Some(req) => self.handle_request(req).await,
+                    None => {
+                        warn!("Channel to config processor was closed!");
+                        break;
                     }
-                }
-                None => {
-                    warn!("Channel to config processor was closed!");
-                }
+                },
+                update = link_rx.recv(), if relay_links => match update {
+                    Ok(update) => Self::relay_link_update(&self.proc_params.router_ctl, update).await,
+                    Err(RecvError::Lagged(n)) => {
+                        warn!("Dropped {n} link updates (rx lag). Pulling all links");
+                        // discard the queued updates: they are older than the links pulled next
+                        link_rx = link_rx.resubscribe();
+                        let handle = self.vpc_mgr.handle();
+                        let events = InterfaceMonitor::pull_links_retrying(&handle).await;
+                        let snapshot = LinkUpdate::Snapshot(events);
+                        Self::relay_link_update(&self.proc_params.router_ctl, snapshot).await;
+                    }
+                    Err(RecvError::Closed) => {
+                        warn!("Interface monitor channel was closed. Will no longer relay link updates");
+                        relay_links = false;
+                    }
+                },
+            }
+        }
+    }
+
+    async fn handle_request(&mut self, req: ConfigChannelRequest) {
+        let response = match req.request {
+            ConfigRequest::ApplyConfig(config) => self.handle_apply_config(*config).await,
+            ConfigRequest::GetCurrentConfig => self.handle_get_config(),
+            ConfigRequest::GetGeneration => self.handle_get_generation(),
+            ConfigRequest::GetDataplaneStatus => self.handle_get_dataplane_status().await,
+        };
+        if req.reply_tx.send(response).is_err() {
+            warn!("Failed to send reply from config processor: receiver dropped?");
+        }
+    }
+
+    /// Relay a link update to the router.
+    /// Temporary: the router handles one event at a time, so a snapshot is sent as one event per link.
+    async fn relay_link_update(router_ctl: &RouterCtlSender, update: LinkUpdate) {
+        let events = match update {
+            LinkUpdate::Event(ev) => vec![ev],
+            LinkUpdate::Snapshot(evs) => evs,
+        };
+        for ev in events {
+            if router_ctl.send_ifevent(ev).await.is_err() {
+                warn!("Failed to relay interface event to router");
             }
         }
     }
