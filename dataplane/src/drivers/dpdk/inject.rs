@@ -8,6 +8,8 @@
 //! sends them on the control transmit queue; on a port without, data worker 0 sends them on its own
 //! transmit queue (see [`port`](super::port)).
 
+use concurrency::sync::Arc;
+use concurrency::sync::atomic::{AtomicU64, Ordering};
 use dpdk::mem::{MBUF_BURST, MbufArray, Pool};
 use dpdk::queue::tx::TxQueue;
 use net::buffer::Append;
@@ -29,6 +31,8 @@ pub(crate) struct Injector<'p> {
     pub(crate) pool: Pool<'p>,
     /// Frames the kernel wants the port to transmit.
     pub(crate) frames: InjectReceiver,
+    /// The port's count of frames its transmit queues refused.
+    pub(crate) tx_discards: Arc<AtomicU64>,
 }
 
 impl<'p> Injector<'p> {
@@ -129,6 +133,7 @@ impl<'p> Injector<'p> {
         counters.injected += attempted - refused;
         if refused > 0 {
             counters.inject_drops += refused;
+            self.tx_discards.fetch_add(refused, Ordering::Relaxed);
             trace!(
                 worker = id,
                 "tx queue on {} refused {refused} of {attempted} injected frame(s)", self.name
