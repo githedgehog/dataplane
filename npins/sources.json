@@ -249,10 +249,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "v0.145.0",
-      "revision": "1ac00210e7d74911b12fc15843c70ce686cbac46",
-      "url": "https://api.github.com/repos/githedgehog/fabric/tarball/refs/tags/v0.145.0",
-      "hash": "sha256-gLohhC7EJ+azzVD63N12C6dyybuub9qTYCTWb3sPIXM=",
+      "version": "v0.147.0",
+      "revision": "6b0a290236a61eb20af920dbd18fbe9756db8134",
+      "url": "https://api.github.com/repos/githedgehog/fabric/tarball/refs/tags/v0.147.0",
+      "hash": "sha256-ob9CLd4JdOtkW85ago/lMjrZR03hb5ehVwIzBWih8NE=",
       "frozen": true
     },
     "flatcar-pxe-image": {
