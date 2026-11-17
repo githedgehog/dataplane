@@ -624,10 +624,14 @@ fn cmis_arbitrary_memory_never_panics() {
         });
 }
 
-/// The captured QSFP112 SR4 read in full, to be edited into modules nobody had to hand.
+/// A captured module read in full, to be edited into modules nobody had to hand.
+fn image(name: &str) -> Image {
+    read(&mut Fixture::new(name), Capture::new()).unwrap().1
+}
+
+/// The captured QSFP112 SR4 read in full.
 fn qsfp112_sr4() -> Image {
-    let mut fixture = Fixture::new("qsfp112-sr4-fs-port0");
-    read(&mut fixture, Capture::new()).unwrap().1
+    image("qsfp112-sr4-fs-port0")
 }
 
 /// Change one half page of `image`.
@@ -722,24 +726,48 @@ fn an_unreadable_bank_does_not_renumber_lanes() {
 /// What switches would report about each fixture's module.
 #[test]
 fn fixtures_summarize_as_switches_would() {
-    for (name, form_factor, connector) in [
-        ("sfp-10g-t-port0", "SFP_PLUS", Some("LC_CONNECTOR")),
-        ("qsfp28-cwdm4-intel-port0", "QSFP28", Some("LC_CONNECTOR")),
+    for (name, form_factor, connector, cable, metres) in [
+        (
+            "sfp-10g-t-port0",
+            "SFP_PLUS",
+            Some("LC_CONNECTOR"),
+            "FIBER",
+            None,
+        ),
+        (
+            "qsfp28-cwdm4-intel-port0",
+            "QSFP28",
+            Some("LC_CONNECTOR"),
+            "FIBER",
+            None,
+        ),
         (
             "qsfp28-sr4-mellanox-port0",
             "QSFP28",
             Some("NO_SEPARABLE_CONNECTOR"),
+            "AOC",
+            Some(50.0),
         ),
         (
             "qsfp28-dac-port0",
             "QSFP_PLUS",
             Some("NO_SEPARABLE_CONNECTOR"),
+            "DAC",
+            Some(7.0),
         ),
-        ("qsfp112-sr4-fs-port0", "QSFP112", Some("MPOx12_CONNECTOR")),
+        (
+            "qsfp112-sr4-fs-port0",
+            "QSFP112",
+            Some("MPOx12_CONNECTOR"),
+            "FIBER",
+            None,
+        ),
         (
             "qsfp112-dac-port0",
             "QSFP112",
             Some("NO_SEPARABLE_CONNECTOR"),
+            "DAC",
+            Some(1.5),
         ),
     ] {
         let mut fixture = Fixture::new(name);
@@ -747,5 +775,56 @@ fn fixtures_summarize_as_switches_would() {
         let summary = module.summary();
         assert_eq!(summary.form_factor, form_factor, "{name}");
         assert_eq!(summary.connector_type, connector, "{name}");
+        assert_eq!(
+            summary.cable.map(|cable| cable.name()),
+            Some(cable),
+            "{name}"
+        );
+        assert_eq!(
+            summary.cable_length.map(|length| length.metres()),
+            metres,
+            "{name}"
+        );
     }
+}
+
+/// Modules the fixtures do not cover, classified from what their memory says.
+#[test]
+fn edited_fixtures_classify_their_cables() {
+    let summary = |image: &Image| decode(image).unwrap().summary();
+
+    // An active SFP cable with a copper pigtail, but no extended compliance code saying copper.
+    let mut sfp = image("sfp-10g-t-port0");
+    edit(&mut sfp, Region::Lower(I2cAddress::A0), |a0| {
+        a0[2] = 0x21;
+        a0[8] = 1 << 3;
+        a0[36] = 0;
+    });
+    assert_eq!(summary(&sfp).cable.map(|cable| cable.name()), Some("DAC"));
+
+    // A0h:18 at its maximum says longer than 254 m, which is no length; A0h:19 says how long.
+    edit(&mut sfp, Region::Lower(I2cAddress::A0), |a0| {
+        a0[18] = 0xff;
+        a0[19] = 0;
+    });
+    assert_eq!(summary(&sfp).cable_length, None);
+    edit(&mut sfp, Region::Lower(I2cAddress::A0), |a0| {
+        a0[19] = 0b01 << 6 | 3
+    });
+    assert_eq!(
+        summary(&sfp).cable_length.map(|length| length.metres()),
+        Some(3.0)
+    );
+
+    // A QSFP28 with an RJ45 connector.
+    let mut qsfp = image("qsfp28-cwdm4-intel-port0");
+    edit(&mut qsfp, Region::upper(0x00), |page| {
+        page[130 - HALF] = 0x22
+    });
+    assert_eq!(summary(&qsfp).cable.map(|cable| cable.name()), Some("RJ45"));
+
+    // 00h:146 on a separable module that is not 850 nm: no cable to give a length to.
+    let mut qsfp = image("qsfp28-cwdm4-intel-port0");
+    edit(&mut qsfp, Region::upper(0x00), |page| page[146 - HALF] = 3);
+    assert_eq!(summary(&qsfp).cable_length, None);
 }
