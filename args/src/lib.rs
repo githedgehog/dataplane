@@ -1887,7 +1887,9 @@ Separate interfaces with commas and options with slashes."
         value_parser = clap::value_parser!(u16).range(0..=3600),
         help = "Seconds between reads of each port's transceiver monitors, in [0..3600]; 0 disables \
                 them. A read is a firmware transaction on the module's bus, so very short \
-                intervals cost the NIC more than they tell you"
+                intervals cost the NIC more than they tell you. DPDK ports without a kernel \
+                netdev take turns, one read per second, so with more of them than the interval \
+                has seconds, each is read less often"
     )]
     transceiver_interval: u16,
 
