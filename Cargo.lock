@@ -1654,6 +1654,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dataplane-failover"
+version = "0.42.0"
+dependencies = [
+ "dataplane-concurrency",
+ "dataplane-tracectl",
+ "linkme",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "dataplane-fixed-size"
 version = "0.42.0"
 

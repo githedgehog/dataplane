@@ -18,6 +18,7 @@ members = [
     "dpdk-sysroot-helper",
     "dpdk-test-macros",
     "errno",
+    "failover",
     "fixed-size",
     "flow-entry",
     "flow-filter",
@@ -426,6 +427,11 @@ package = "dataplane-dpdk-test-macros"
 # it through the cargo-miri runner, which fails with a misleading
 # "outdated or invalid JSON; try `cargo clean`".
 miri = false # hopeless + pointless
+wasm = false # hopeless + pointless
+
+[workspace.metadata.package.failover]
+package = "dataplane-failover"
+miri = false # tests use TCP sockets
 wasm = false # hopeless + pointless
 
 [workspace.metadata.package.fixed-size]
