@@ -1,0 +1,18 @@
+[package]
+name = "dataplane-failover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+# internal
+concurrency = { workspace = true }
+tracectl = { workspace = true }
+
+
+# external
+linkme = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
