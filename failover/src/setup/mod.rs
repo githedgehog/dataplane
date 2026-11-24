@@ -17,6 +17,9 @@ use config::external::names::{GatewayName, GroupName};
 use lpm::prefix::PrefixPortsSet;
 use net::packet::VpcDiscriminant;
 
+#[cfg(test)]
+mod tests;
+
 /// The configuration for the overlay coordination built from the gateway config.
 /// This includes the config for the raft controller and the peering map.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
