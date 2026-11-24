@@ -15,6 +15,7 @@ config = { workspace = true }
 lifecycle = { workspace = true }
 lpm = { workspace = true }
 net = { workspace = true }
+pipeline = { workspace = true }
 tracectl = { workspace = true }
 
 
