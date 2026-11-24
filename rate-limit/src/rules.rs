@@ -12,9 +12,11 @@ use concurrency::slot::Slot;
 use concurrency::sync::{Arc, Mutex};
 use config::ConfigError;
 use config::external::overlay::ValidatedOverlay;
+use config::external::overlay::acl::ValidatedAclPattern;
 use config::external::overlay::ingress::IngressAction;
 use config::external::overlay::ratelimit::Meter as ConfigMeter;
 use config::external::overlay::ratelimit::{ColorAction, ColorActions};
+use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use policer::{Color, Profile, SharedMeter};
 use std::collections::BTreeMap;
@@ -162,6 +164,8 @@ pub struct Rule {
     pub(crate) action: Action,
     /// The source VPC it matches, if just one: what its drops are counted under.
     pub(crate) from: Option<Vni>,
+    /// Whether it only matches TCP segments with the SYN flag.
+    pub(crate) syns: bool,
     matches: String,
 }
 impl Rule {
@@ -233,6 +237,8 @@ pub struct Configured<'a> {
     pub meter: Option<&'a str>,
     /// The source VPC it matches, if just one.
     pub from: Option<Vni>,
+    /// Whether it only matches TCP segments with the SYN flag.
+    pub syns: bool,
     /// Its description, for inspection.
     pub description: &'a str,
 }
@@ -254,6 +260,12 @@ pub trait Policy: Classify + Sized {
     fn new(overlay: &ValidatedOverlay, backend: Backend) -> Result<Self, ConfigError>;
 }
 
+// Tell if a pattern only matches TCP segments with the SYN flag.
+fn requires_syn(pattern: &ValidatedAclPattern) -> bool {
+    let flags = pattern.proto().tcp_flags();
+    flags.mask().contains(TcpFlags::SYN) && flags.value().contains(TcpFlags::SYN)
+}
+
 impl Policy for PeeringRules {
     const LABEL: &'static str = "peering";
     fn empty() -> Self {
@@ -267,6 +279,7 @@ impl Policy for PeeringRules {
             .map(|r| Configured {
                 meter: Some(r.meter.as_str()),
                 from: Some(r.from),
+                syns: requires_syn(&r.pattern),
                 description: r.description.as_str(),
             })
             .collect();
@@ -295,6 +308,7 @@ impl Policy for IngressRules {
                 Configured {
                     meter,
                     from: Some(r.from),
+                    syns: requires_syn(&r.pattern),
                     description: r.description.as_str(),
                 }
             })
@@ -377,6 +391,7 @@ impl<C: Policy> RateLimits<C> {
                 |Configured {
                      meter,
                      from,
+                     syns,
                      description,
                  }| {
                     let action = match meter {
@@ -390,6 +405,7 @@ impl<C: Policy> RateLimits<C> {
                     Ok(Rule {
                         action,
                         from,
+                        syns,
                         matches: description.to_string(),
                     })
                 },

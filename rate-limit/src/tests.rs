@@ -5,6 +5,7 @@ mod ingress;
 
 use crate::{Classify, PeeringRules, RateLimitWriter, RateLimiter, RateLimits, Unit};
 use acl::table::Backend;
+use concurrency::sync::Arc;
 use config::external::names::GroupName;
 use config::external::overlay::acl::{AclPattern, AclProtoMatch, AclTcpFlagsMatch};
 use config::external::overlay::ratelimit::{
@@ -17,6 +18,7 @@ use lpm::prefix::with_ports::PrefixPortsSet;
 use lpm::prefix::{Prefix, PrefixWithOptionalPorts};
 use net::buffer::TestBuffer;
 use net::checksum::Checksum;
+use net::flows::conn_tracking::SynProxyState;
 use net::headers::builder::HeaderStack;
 use net::headers::{Headers, Net, TryIp, TryIpMut, TryIpv4};
 use net::ip::dscp::Dscp;
@@ -24,7 +26,7 @@ use net::ipv4::UnicastIpv4Addr;
 use net::ipv6::UnicastIpv6Addr;
 use net::packet::{DoneReason, Packet, VpcDiscriminant};
 use net::parse::DeParse;
-use net::tcp::{TcpFlags, TcpPort};
+use net::tcp::{TcpFlags, TcpMss, TcpPort};
 use net::udp::UdpPort;
 use net::vxlan::Vni;
 use pipeline::NetworkFunction;
@@ -146,6 +148,12 @@ fn rule(destination: &str, meter: &str) -> RateLimitRule {
         },
     }
 }
+fn syn_rule(destination: &str, meter: &str) -> RateLimitRule {
+    let mut rule = rule(destination, meter);
+    rule.pattern.proto = AclProtoMatch::Tcp(AclTcpFlagsMatch::ANY.require(TcpFlags::SYN, true));
+    rule
+}
+
 fn configuration(meters: Vec<(&str, Meter)>, rules: Vec<RateLimitRule>) -> ValidatedOverlay {
     let mut vpcs = VpcTable::new();
     vpcs.add(Vpc::new("vpc-1", "AAAAA", VNI1).unwrap()).unwrap();
@@ -323,6 +331,108 @@ fn a_single_rule_selects_both_components_without_falling_through() {
     assert!(out.iter().all(|p| p.get_done().is_none()));
     assert_eq!(counts(&w.load(), "bits-only", Unit::Bytes), [3, 0, 0]);
     assert_eq!(counts(&w.load(), "later-pkts", Unit::Packets), [0, 0, 0]);
+}
+
+// A rule that only matches SYNs flags the SYNs over its committed rate, for the SYN proxy. A rule
+// on all traffic does not: its excess says nothing about new connections.
+#[test]
+fn syns_over_the_committed_rate_are_flagged() {
+    let mut remark_red = component(1, 1);
+    remark_red.actions.red = ColorAction::Remark(Dscp::new(30).unwrap());
+    let config = configuration(
+        vec![
+            ("police", meter(1, 1)),
+            (
+                "remark",
+                Meter {
+                    bytes: None,
+                    packets: Some(remark_red),
+                },
+            ),
+            ("all", meter(1, 1)),
+        ],
+        vec![
+            syn_rule("10.1.1.0/24", "police"),
+            syn_rule("10.1.2.0/24", "remark"),
+            rule("10.1.3.0/24", "all"),
+        ],
+    );
+    let w = writer(&config, 1);
+    let out = burst(
+        &mut RateLimiter::new(w.reader()),
+        [[10, 1, 1, 1], [10, 1, 2, 1], [10, 1, 3, 1], [10, 4, 0, 1]]
+            .into_iter()
+            .flat_map(|dst| (0..3).map(move |_| tcp_packet(Ipv4Addr::from(dst), TcpFlags::SYN)))
+            .collect(),
+    );
+    assert_eq!(
+        out.iter()
+            .map(|p| (p.get_done(), p.meta().is_syn_over_rate()))
+            .collect::<Vec<_>>(),
+        [
+            // Rule on SYNs: green, yellow, then red and dropped
+            (None, false),
+            (None, true),
+            (Some(DoneReason::RateLimited), false),
+            // Rule on SYNs: green, yellow, then red and remarked
+            (None, false),
+            (None, true),
+            (None, true),
+            // Rule on all traffic: green, yellow, then red and dropped, never flagged
+            (None, false),
+            (None, false),
+            (Some(DoneReason::RateLimited), false),
+            // No rule
+            (None, false),
+            (None, false),
+            (None, false),
+        ]
+    );
+}
+
+// A SYN that the SYN proxy rebuilt from a client's ACK is not charged: the meter charged the
+// client's SYN already
+#[test]
+fn syns_rebuilt_by_the_syn_proxy_are_charged_by_rules_on_all_traffic_only() {
+    let config = configuration(
+        vec![("syns", meter(1, 0)), ("all", meter(1, 0))],
+        vec![syn_rule("10.1.1.0/24", "syns"), rule("10.1.2.0/24", "all")],
+    );
+    let w = writer(&config, 1);
+    let mss = TcpMss::new(1460).unwrap();
+    let out = burst(
+        &mut RateLimiter::new(w.reader()),
+        [[10, 1, 1, 1], [10, 1, 2, 1]]
+            .into_iter()
+            .flat_map(|dst| {
+                let mut rebuilt = tcp_packet(Ipv4Addr::from(dst), TcpFlags::SYN);
+                rebuilt.meta_mut().syn_proxy =
+                    Some(Arc::new(SynProxyState::new(1000, 2000, mss, 512)));
+                [
+                    rebuilt,
+                    tcp_packet(Ipv4Addr::from(dst), TcpFlags::SYN),
+                    tcp_packet(Ipv4Addr::from(dst), TcpFlags::SYN),
+                ]
+            })
+            .collect(),
+    );
+    assert_eq!(
+        out.iter()
+            .map(|p| (p.get_done(), p.meta().is_syn_over_rate()))
+            .collect::<Vec<_>>(),
+        [
+            // Rule on SYNs: the rebuilt SYN is not charged, the next SYN is green
+            (None, false),
+            (None, false),
+            (Some(DoneReason::RateLimited), false),
+            // Rule on all traffic: the rebuilt SYN is green, the next SYNs are red
+            (None, false),
+            (Some(DoneReason::RateLimited), false),
+            (Some(DoneReason::RateLimited), false),
+        ]
+    );
+    assert_eq!(counts(&w.load(), "syns", Unit::Packets), [1, 0, 1]);
+    assert_eq!(counts(&w.load(), "all", Unit::Packets), [1, 0, 2]);
 }
 
 #[test]

@@ -149,7 +149,12 @@ impl<Buf: PacketBufferMut, C: Classify> NetworkFunction<Buf> for RateLimiter<C> 
             let Some(index) = limits.classifier.classify(packet) else {
                 continue;
             };
-            let meter_index = match limits.rules[index].action {
+            let rule = &limits.rules[index];
+            let meter_index = match rule.action {
+                // Do not charge rules on SYNs for the SYNs that the SYN proxy rebuilt from a
+                // client's ACK echoing a cookie: the client's own SYN was charged already, and the
+                // client proved its address since. Other rules charge them in place of the ACK
+                Action::Police(_) if rule.syns && packet.meta().syn_proxy.is_some() => continue,
                 Action::Police(meter) => meter,
                 Action::Drop => {
                     if let Some(Some(dropped)) = self.rule_drops.get(index) {
@@ -182,6 +187,11 @@ impl<Buf: PacketBufferMut, C: Classify> NetworkFunction<Buf> for RateLimiter<C> 
                         break;
                     }
                 }
+            }
+            // Tell the SYN proxy about SYNs over a committed rate. Only rules on SYNs count: the
+            // excess of a meter on all traffic says nothing about new connections
+            if rule.syns && color != Color::Green && !packet.is_done() {
+                packet.meta_mut().set_syn_over_rate(true);
             }
         }
     }
