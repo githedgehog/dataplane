@@ -8,3 +8,4 @@
 pub mod ids;
 pub mod overlay;
 pub mod raft;
+pub mod setup;
