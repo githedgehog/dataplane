@@ -27,6 +27,7 @@ use mgmt::{ConfigProcessorParams, LaunchError, MgmtParams, run_mgmt};
 use config::external::names::GatewayName;
 use dpdk::dev::DevInfo;
 use dpdk::eal::Eal;
+use failover::overlay::OverlayState;
 use hardware::pci::address::PciAddress;
 use nix::unistd::gethostname;
 use pyroscope::backend::{BackendConfig, PprofConfig, pprof_backend};
@@ -945,6 +946,25 @@ pub fn main() {
     let (management_address, management_addressed) = tokio::sync::watch::channel(None);
     // The addresses and peers that decide which traffic is the control plane's, from the config.
     let (control_plane, control_planes) = watch::channel(ControlPlane::default());
+
+    // Start the overlay service and raft controller for scale out and failover
+    // in the control namespace, where our control endpoints are available.
+    // TODO: hand the overlay map to the pipeline and its reports to the CLI
+    // TODO: keep the votes in a persistent directory, so that a restarted node can't vote twice
+    let (cfg_tx, cfg_rx) = watch::channel(Arc::default());
+    let overlay = OverlayState::default();
+    shutdown.mgmt.spawn_fatal_on_exit(
+        "gateway coordination",
+        failover::launch::gateway_coordination(
+            overlay.clone(),
+            cfg_rx,
+            None,
+            failover::raft::Transport::Tcp,
+            shutdown.mgmt.cancel_token(),
+        ),
+        &mgmt_handle,
+    );
+
     shutdown.mgmt.spawn_on(
         crate::lldp_agent::management_address(management_address, shutdown.mgmt.cancel_token()),
         &host_handle,
@@ -1083,6 +1103,7 @@ pub fn main() {
                     dp_status_r: dp_status.clone(),
                     bmp_options: bmp_client_opts,
                     gwname: gwname.clone(),
+                    failover_cfg_sender: cfg_tx,
                     control_plane,
                 },
             },
