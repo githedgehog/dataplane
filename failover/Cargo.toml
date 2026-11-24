@@ -12,6 +12,7 @@ clock = { workspace = true }
 common = { workspace = true }
 concurrency = { workspace = true }
 lifecycle = { workspace = true }
+lpm = { workspace = true }
 net = { workspace = true }
 tracectl = { workspace = true }
 
@@ -23,6 +24,7 @@ linkme = { workspace = true }
 nix = { workspace = true, features = ["net", "socket"] }
 openraft = { workspace = true, features = ["serde", "tokio-rt", "type-alias"] }
 postcard = { workspace = true, features = ["alloc"] }
+rapidhash = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror = { workspace = true }

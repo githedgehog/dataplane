@@ -6,4 +6,5 @@
 #![deny(clippy::all, clippy::pedantic)]
 
 pub mod ids;
+pub mod overlay;
 pub mod raft;
