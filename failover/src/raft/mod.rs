@@ -50,6 +50,9 @@ mod reconcile;
 mod store;
 mod transport;
 
+#[cfg(test)]
+mod tests;
+
 pub use control::{ClusterConfig, ConfigInput, ControllerConfig, Node, controller};
 pub use model::{ClusterEvent, ClusterReport, LeadAdv};
 pub use transport::Transport;

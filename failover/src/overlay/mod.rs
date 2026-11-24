@@ -28,6 +28,9 @@ mod masq;
 mod overlaymap;
 mod peermap;
 
+#[cfg(test)]
+mod tests;
+
 use crate::ids::ClusterId;
 use crate::raft::{ClusterEvent, ClusterReport, ControllerConfig};
 use crate::setup::FailoverConfig;
