@@ -338,6 +338,7 @@ fn syn_proxy(
     match request.action {
         CliAction::SynProxyOn => proxy.set_mode(SynProxyMode::On),
         CliAction::SynProxyOff => proxy.set_mode(SynProxyMode::Off),
+        CliAction::SynProxyAuto => proxy.set_mode(SynProxyMode::Auto),
         _ => {}
     }
     Ok(CliResponse::from_request_ok(request, format!("\n{proxy}")))
@@ -625,9 +626,10 @@ fn do_handle_cli_request(
             crate::cli::capture::handle(request, db, gwconfig, sources.capture.as_ref())?
         }
 
-        CliAction::SynProxyOn | CliAction::SynProxyOff | CliAction::ShowSynProxy => {
-            syn_proxy(request, sources.syn_proxy.as_ref())?
-        }
+        CliAction::SynProxyOn
+        | CliAction::SynProxyOff
+        | CliAction::SynProxyAuto
+        | CliAction::ShowSynProxy => syn_proxy(request, sources.syn_proxy.as_ref())?,
 
         _ => Err(CliError::NotSupported("Not implemented yet".to_string()))?,
     };
@@ -1252,6 +1254,13 @@ mod tests_cli_handling {
         let r = send_cli(&cli, CliAction::SynProxyOff, None);
         has(&r, &["SYN proxy: off"], "the proxy is off");
         assert_eq!(proxy.mode(), SynProxyMode::Off);
+        let r = send_cli(&cli, CliAction::SynProxyAuto, None);
+        has(
+            &r,
+            &["SYN proxy: auto", "over a committed rate only"],
+            "the proxy is back in auto mode",
+        );
+        assert_eq!(proxy.mode(), SynProxyMode::Auto);
     }
 
     #[track_caller]

@@ -568,6 +568,7 @@ pub enum CliAction {
     SynProxyOn,
     SynProxyOff,
     ShowSynProxy,
+    SynProxyAuto,
 }
 impl CliAction {
     #[must_use]
@@ -601,7 +602,8 @@ impl CliAction {
             | Self::CaptureStart
             | Self::CaptureStop
             | Self::SynProxyOn
-            | Self::SynProxyOff => false,
+            | Self::SynProxyOff
+            | Self::SynProxyAuto => false,
 
             // Views
             Self::ShowSynProxy
