@@ -510,6 +510,8 @@ pub mod test {
         enforced: rate_limit::RateLimitWriter<rate_limit::PeeringRules>,
         ingress_enforced: rate_limit::RateLimitWriter<rate_limit::IngressRules>,
         router: Router,
+        /// Gets the failover config built from each applied config.
+        failover: tokio::sync::watch::Receiver<Arc<failover::setup::FailoverConfig>>,
     }
 
     /// A config processor, with a router, for taps that are not dressed yet.
@@ -580,6 +582,7 @@ pub mod test {
         let (control_plane, _) = tokio::sync::watch::channel(ControlPlane::default());
         /* the taps are not dressed yet: configs must wait for them */
         let (dress_taps, taps_dressed) = tokio::sync::watch::channel(false);
+        let (failover_cfg_sender, failover) = tokio::sync::watch::channel(Arc::default());
         let processor_config = ConfigProcessorParams {
             router_ctl,
             pipeline_data,
@@ -597,6 +600,7 @@ pub mod test {
             dp_status_r,
             bmp_options: None,
             gwname: GatewayName::new("test-gw").unwrap(),
+            failover_cfg_sender,
             control_plane,
             ports: tokio::sync::watch::channel(Default::default()).1,
             taps_dressed,
@@ -614,6 +618,7 @@ pub mod test {
             enforced,
             ingress_enforced,
             router,
+            failover,
         }
     }
 
@@ -637,6 +642,7 @@ pub mod test {
             enforced,
             ingress_enforced,
             mut router,
+            failover,
         } = sample_processor();
 
         /* let the processor process the config. It must not apply it until the taps are dressed,
@@ -660,6 +666,10 @@ pub mod test {
                 panic!("{e}");
             }
         }
+        assert!(
+            failover.has_changed().unwrap(),
+            "an applied config is translated for the failover services"
+        );
         let enforced = enforced.load();
         assert_eq!(
             enforced
@@ -696,6 +706,7 @@ pub mod test {
             enforced,
             ingress_enforced: _,
             mut router,
+            failover: _,
         } = sample_processor();
 
         drop(dress_taps);

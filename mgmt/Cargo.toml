@@ -23,6 +23,7 @@ args = { workspace = true }
 clock = { workspace = true }
 config = { workspace = true }
 concurrency = { workspace = true }
+failover = { workspace = true }
 flow-entry = { workspace = true }
 flow-filter = { workspace = true }
 id = { workspace = true }
