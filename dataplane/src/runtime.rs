@@ -28,7 +28,6 @@ use mgmt::{ConfigProcessorParams, LaunchError, MgmtParams, run_mgmt};
 use config::external::names::GatewayName;
 use dpdk::dev::DevInfo;
 use dpdk::eal::Eal;
-use failover::overlay::OverlayState;
 use hardware::pci::address::PciAddress;
 use nix::unistd::gethostname;
 use pyroscope::backend::{BackendConfig, PprofConfig, pprof_backend};
@@ -53,6 +52,7 @@ custom_target!("Pyroscope", LevelFilter::WARN, &["third-party"]);
 custom_target!("kube", LevelFilter::WARN, &["third-party"]);
 custom_target!("hyper", LevelFilter::WARN, &["third-party"]);
 custom_target!("tower", LevelFilter::WARN, &["third-party"]);
+custom_target!("openraft", LevelFilter::ERROR, &["third-party"]);
 
 const PYROSCOPE_APP_NAME: &str = "hedgehog-dataplane";
 
@@ -957,14 +957,13 @@ pub fn main() {
 
     // Start the overlay service and raft controller for scale out and failover
     // in the control namespace, where our control endpoints are available.
-    // TODO: hand the overlay map to the pipeline and its reports to the CLI
+    // TODO: hand the reports to the CLI
     // TODO: keep the votes in a persistent directory, so that a restarted node can't vote twice
     let (cfg_tx, cfg_rx) = watch::channel(Arc::default());
-    let overlay = OverlayState::default();
     shutdown.mgmt.spawn_fatal_on_exit(
         "gateway coordination",
         failover::launch::gateway_coordination(
-            overlay.clone(),
+            setup.overlay_state,
             cfg_rx,
             None,
             failover::raft::Transport::Tcp,
