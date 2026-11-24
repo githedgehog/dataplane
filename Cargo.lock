@@ -1716,6 +1716,7 @@ dependencies = [
  "dataplane-clock",
  "dataplane-common",
  "dataplane-concurrency",
+ "dataplane-config",
  "dataplane-lifecycle",
  "dataplane-lpm",
  "dataplane-net",
