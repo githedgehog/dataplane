@@ -488,6 +488,12 @@ fn cmd_syn_proxy() -> Node {
     root += Node::new("off")
         .desc("Stop answering SYNs; connections set up through the SYN proxy keep working")
         .action(CliAction::SynProxyOff);
+    root += Node::new("auto")
+        .desc(
+            "Answer SYNs with SYN cookies under pressure only: while the flow table is nearly \
+             full, or for SYNs over a committed rate",
+        )
+        .action(CliAction::SynProxyAuto);
     root
 }
 

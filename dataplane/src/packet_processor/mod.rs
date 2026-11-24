@@ -336,7 +336,7 @@ pub(crate) fn start_router(
     let pdata = Arc::from(PipelineData::new(0));
     let pkt_stats = Arc::from(PacketStats::new());
     let capture = CaptureController::new();
-    let syn_proxy = SynProxyControl::new();
+    let syn_proxy = SynProxyControl::with_flow_table(flow_table.clone());
     let (lldp_neighbors, lldp_heard) =
         tokio::sync::watch::channel(crate::lldp_agent::NeighborSnapshot::default());
     let (transceivers, transceivers_read) =
