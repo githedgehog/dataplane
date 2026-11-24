@@ -7,6 +7,7 @@
 
 pub mod ids;
 pub mod launch;
+pub mod nf;
 pub mod overlay;
 pub mod raft;
 pub mod setup;
