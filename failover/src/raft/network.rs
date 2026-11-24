@@ -521,18 +521,13 @@ impl Server {
                 let _ = conn.send(&response).await;
                 return;
             };
-            let response = process(&served, req).await;
+            let response = answer(&served, req).await;
             if let Err(e) = conn.send(&response).await {
                 debug!("could not respond to {peer}: {e}");
                 return;
             }
         }
     }
-}
-
-/// Answer a received request
-async fn process(served: &Served, req: Request) -> Response {
-    answer(served, req).await
 }
 
 /// Pass a received request to the raft instance of its cluster
