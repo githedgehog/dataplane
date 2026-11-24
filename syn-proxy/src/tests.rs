@@ -4,6 +4,7 @@
 //! Connections through the SYN proxy stages, with the ICMP error handler, flow lookup and flow
 //! tracking stages around them, as in the gateway's pipeline.
 
+use crate::control::MIN_ACTIVE;
 use crate::{SynCookieChecker, SynProxy, SynProxyControl, SynProxyMode};
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::{AtomicBool, Ordering};
@@ -90,9 +91,15 @@ struct Gateway {
 
 impl Gateway {
     fn new() -> Self {
-        let proxy = SynProxyControl::new();
-        proxy.set_mode(SynProxyMode::On);
+        let gw = Self::auto();
+        gw.proxy.set_mode(SynProxyMode::On);
+        gw
+    }
+
+    // A gateway with the proxy in auto mode, as the dataplane starts
+    fn auto() -> Self {
         let table = Arc::new(FlowTable::default());
+        let proxy = SynProxyControl::with_flow_table(table.clone());
         let tracked = Arc::new(AtomicBool::new(true));
         let acl_drops = Arc::new(AtomicBool::new(false));
         let pipeline = DynPipeline::new()
@@ -172,10 +179,34 @@ fn segment(
     options: &[TcpOption],
     data: &[u8],
 ) -> Packet<TestBuffer> {
+    segment_on_port(
+        CLIENT_PORT,
+        from_client,
+        flags,
+        seq,
+        ack,
+        window,
+        options,
+        data,
+    )
+}
+
+// A segment of a connection from another port of the client.
+#[allow(clippy::too_many_arguments)]
+fn segment_on_port(
+    client_port: u16,
+    from_client: bool,
+    flags: TcpFlags,
+    seq: u32,
+    ack: u32,
+    window: u16,
+    options: &[TcpOption],
+    data: &[u8],
+) -> Packet<TestBuffer> {
     let (src, dst, sport, dport, vpcd) = if from_client {
-        (CLIENT, SERVER, CLIENT_PORT, SERVER_PORT, client_vpcd())
+        (CLIENT, SERVER, client_port, SERVER_PORT, client_vpcd())
     } else {
-        (SERVER, CLIENT, SERVER_PORT, CLIENT_PORT, server_vpcd())
+        (SERVER, CLIENT, SERVER_PORT, client_port, server_vpcd())
     };
     let mut packet = HeaderStack::new()
         .eth_macs([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2])
@@ -234,15 +265,7 @@ fn assert_segment(
 
 // The ACK with which the client echoes the cookie.
 fn client_ack(cookie: u32) -> Packet<TestBuffer> {
-    segment(
-        true,
-        TcpFlags::ACK,
-        CLIENT_ISN + 1,
-        cookie + 1,
-        512,
-        &[],
-        &[],
-    )
+    client_ack_on_port(CLIENT_PORT, cookie)
 }
 
 // The proxy answers the SYN with a cookie, and creates no flow. Return the cookie.
@@ -646,4 +669,114 @@ async fn icmp_error_on_pending_connection() {
     handshake_with_server(&mut gw, cookie);
     let numbers = (CLIENT_ISN, 0);
     check_icmp_error(&mut gw, true, TcpFlags::SYN, numbers, numbers);
+}
+
+// The SYN of a connection from another port of the client.
+fn client_syn_on_port(port: u16) -> Packet<TestBuffer> {
+    let options = [TcpOption::Mss(TcpMss::new(MSS).unwrap())];
+    segment_on_port(
+        port,
+        true,
+        TcpFlags::SYN,
+        CLIENT_ISN,
+        0,
+        64000,
+        &options,
+        &[],
+    )
+}
+
+// The ACK with which the client echoes a cookie, from another port.
+fn client_ack_on_port(port: u16, cookie: u32) -> Packet<TestBuffer> {
+    segment_on_port(
+        port,
+        true,
+        TcpFlags::ACK,
+        CLIENT_ISN + 1,
+        cookie + 1,
+        512,
+        &[],
+        &[],
+    )
+}
+
+// Tell if the gateway answered a SYN with a cookie, and return the cookie, or sent it on.
+fn answered(gw: &mut Gateway, syn: Packet<TestBuffer>) -> Option<u32> {
+    let out = gw.process_one(syn);
+    let flags = tcp(&out).flags();
+    if flags == TcpFlags::SYN | TcpFlags::ACK {
+        assert_segment(
+            &out,
+            true,
+            flags,
+            tcp(&out).sequence_number(),
+            CLIENT_ISN + 1,
+            0,
+        );
+        Some(tcp(&out).sequence_number())
+    } else {
+        assert_segment(&out, false, TcpFlags::SYN, CLIENT_ISN, 0, 64000);
+        None
+    }
+}
+
+fn counter(counter: &concurrency::sync::atomic::AtomicU64) -> u64 {
+    counter.load(Ordering::Relaxed)
+}
+
+// In auto mode, the proxy answers all SYNs while the flow table is nearly full, and stays on for
+// a while after the table empties. Cookies it sent remain valid after it turns off.
+#[tokio::test(start_paused = true)]
+async fn auto_mode_follows_the_flow_table() {
+    let mut gw = Gateway::auto();
+    gw.table.set_capacity(2);
+
+    // The table is empty: the SYN goes through, and its flows fill the table
+    assert_eq!(answered(&mut gw, client_syn_on_port(40001)), None);
+    assert_eq!(gw.flows(), 2);
+
+    // The table is full: the proxy answers
+    let cookie = answered(&mut gw, client_syn_on_port(40002)).unwrap();
+    assert_eq!(gw.flows(), 2);
+    assert!(gw.proxy.is_active());
+    let counters = gw.proxy.counters();
+    assert_eq!(counter(&counters.activations), 1);
+    assert_eq!(counter(&counters.cookies_over_rate), 0);
+
+    // The table empties, but the proxy stays on for a while
+    gw.table.set_capacity(100);
+    assert!(answered(&mut gw, client_syn_on_port(40003)).is_some());
+    tokio::time::advance(MIN_ACTIVE).await;
+    assert_eq!(answered(&mut gw, client_syn_on_port(40004)), None);
+    assert!(!gw.proxy.is_active());
+
+    // The cookie sent while the proxy was on is still valid
+    let syn = gw.process_one(client_ack_on_port(40002, cookie));
+    assert_eq!(tcp(&syn).flags(), TcpFlags::SYN);
+    assert_eq!(tcp(&syn).sequence_number(), CLIENT_ISN);
+    assert_eq!(counter(&gw.proxy.counters().cookies_accepted), 1);
+}
+
+// In auto mode, the proxy answers the SYNs that a rate limiter flagged as over a committed rate,
+// and lets the others through.
+#[tokio::test(start_paused = true)]
+async fn auto_mode_answers_syns_over_rate() {
+    let mut gw = Gateway::auto();
+    let mut syn = client_syn();
+    syn.meta_mut().set_syn_over_rate(true);
+    let syn_ack = gw.process_one(syn);
+    let cookie = tcp(&syn_ack).sequence_number();
+    let flags = TcpFlags::SYN | TcpFlags::ACK;
+    assert_segment(&syn_ack, true, flags, cookie, CLIENT_ISN + 1, 0);
+    assert_eq!(gw.flows(), 0);
+    let counters = gw.proxy.counters();
+    assert_eq!(counter(&counters.cookies_over_rate), 1);
+    assert_eq!(counter(&counters.activations), 0);
+
+    // The handshake completes through the proxy, although the proxy is not on
+    handshake_with_server(&mut gw, cookie);
+    server_accepts(&mut gw, cookie);
+
+    // A SYN within the committed rate goes through
+    assert_eq!(answered(&mut gw, client_syn_on_port(40001)), None);
 }

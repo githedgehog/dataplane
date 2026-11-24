@@ -22,6 +22,7 @@
 //! source and destination, and the answer needs no NAT.
 
 use crate::SynProxyControl;
+use crate::control::Trigger;
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::Ordering;
 use net::FlowKey;
@@ -33,7 +34,7 @@ use net::packet::{DoneReason, Packet};
 use net::tcp::{Tcp, TcpFlags, TcpOption};
 use pipeline::NetworkFunction;
 use tracectl::trace_target;
-use tracing::debug;
+use tracing::{debug, info};
 
 trace_target!("syn-proxy", LevelFilter::INFO, &["pipeline"]);
 
@@ -226,6 +227,7 @@ impl SynProxy {
         packet: &mut Packet<Buf>,
         segment: Segment,
         now: clock::Instant,
+        trigger: Trigger,
     ) -> Result<(), DoneReason> {
         let client_isn = segment.seq;
         let mss = packet.try_tcp().and_then(Tcp::mss);
@@ -238,10 +240,12 @@ impl SynProxy {
         let flags = TcpFlags::SYN | TcpFlags::ACK;
         let ack = client_isn.wrapping_add(1);
         make_segment(packet, flags, cookie, ack, 0, &[TcpOption::Mss(mss)])?;
-        self.proxy
-            .counters()
-            .cookies_sent
-            .fetch_add(1, Ordering::Relaxed);
+        self.proxy.cookie_sent(now);
+        let counters = self.proxy.counters();
+        counters.cookies_sent.fetch_add(1, Ordering::Relaxed);
+        if trigger == Trigger::OverRate {
+            counters.cookies_over_rate.fetch_add(1, Ordering::Relaxed);
+        }
         debug!("{}: Answered SYN of {conn} with a cookie", self.name);
         Ok(())
     }
@@ -382,8 +386,10 @@ impl SynProxy {
             };
         }
 
-        if packet.try_tcp().is_some_and(Tcp::is_first_segment) && self.proxy.answers_syns(packet) {
-            return self.answer_syn(packet, segment, now);
+        if packet.try_tcp().is_some_and(Tcp::is_first_segment)
+            && let Some(trigger) = self.proxy.syn_trigger(packet)
+        {
+            return self.answer_syn(packet, segment, now, trigger);
         }
         Ok(())
     }
@@ -392,6 +398,17 @@ impl SynProxy {
 impl<Buf: PacketBufferMut + DeepCopy> NetworkFunction<Buf> for SynProxy {
     fn process_burst(&mut self, burst: &mut Vec<Packet<Buf>>) {
         let now = clock::now();
+        if let Some((active, percent)) = self.proxy.update_pressure(now) {
+            let answering = if active {
+                "all SYNs"
+            } else {
+                "SYNs over a committed rate only"
+            };
+            info!(
+                "{}: Flow table {percent}% full, answering {answering} with cookies",
+                self.name
+            );
+        }
         let mut extra = Vec::new();
         for packet in burst.iter_mut() {
             if packet.is_done() || !packet.meta().is_overlay() {

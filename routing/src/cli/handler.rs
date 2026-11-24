@@ -1236,8 +1236,8 @@ mod tests_cli_handling {
         let r = send_cli(&cli, CliAction::ShowSynProxy, None);
         has(
             &r,
-            &["SYN proxy: off", "cookies sent"],
-            "the proxy starts off",
+            &["SYN proxy: auto", "cookies sent"],
+            "the proxy starts in auto mode",
         );
         let r = send_cli(&cli, CliAction::SynProxyOn, None);
         has(&r, &["SYN proxy: on"], "the proxy is on");
@@ -1250,11 +1250,7 @@ mod tests_cli_handling {
             "show tech leaves the proxy on"
         );
         let r = send_cli(&cli, CliAction::SynProxyOff, None);
-        has(
-            &r,
-            &["SYN proxy: off", "accepting cookies for"],
-            "the proxy is off, and accepts cookies for a while",
-        );
+        has(&r, &["SYN proxy: off"], "the proxy is off");
         assert_eq!(proxy.mode(), SynProxyMode::Off);
     }
 
