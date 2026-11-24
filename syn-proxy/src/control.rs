@@ -3,11 +3,21 @@
 
 //! The switch to turn the SYN proxy on and off at runtime, shared by all workers, and its
 //! counters.
+//!
+//! In auto mode, the proxy turns on by itself under pressure:
+//!
+//! - For all connections that get flows, while the flow table is nearly full. It turns on at
+//!   [`ON_PERCENT`] of the capacity of the table, and off below [`OFF_PERCENT`], after
+//!   [`MIN_ACTIVE`].
+//! - For a SYN that a rate limiter rule on SYNs let through in excess of a committed rate. Such a
+//!   meter then sets how many unverified SYNs per second may create flows. Meters on all traffic
+//!   do not count: their excess says nothing about new connections.
 
 use crate::cookie::{CookieKey, SLOT};
 use clock::Instant;
 use concurrency::sync::Arc;
-use concurrency::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use concurrency::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use flow_entry::flow_table::FlowTable;
 use net::buffer::PacketBufferMut;
 use net::flows::AtomicInstant;
 use net::headers::TryHeaders;
@@ -15,9 +25,23 @@ use net::packet::Packet;
 use std::fmt::Display;
 use std::time::Duration;
 
-/// How long the proxy keeps accepting cookies after it is turned off: the longest lifetime of a
-/// cookie. A client may have received one just before.
+/// How long the proxy keeps accepting cookies after it sends one: the longest lifetime of a
+/// cookie.
 pub const GRACE_PERIOD: Duration = SLOT.saturating_mul(2);
+
+/// In auto mode, the proxy turns on for all connections when the flow table reaches this
+/// percentage of its capacity.
+pub const ON_PERCENT: usize = 80;
+
+/// In auto mode, the proxy turns off again when the flow table is below this percentage of its
+/// capacity, and has been on for at least [`MIN_ACTIVE`].
+pub const OFF_PERCENT: usize = 70;
+
+/// In auto mode, how long the proxy stays on at least, once the flow table turned it on.
+///
+/// The half-open flows of a SYN flood expire within seconds once the proxy is on. Without this,
+/// the proxy would turn off and on again every few seconds during a long flood.
+pub const MIN_ACTIVE: Duration = Duration::from_secs(60);
 
 /// Whether the proxy answers SYNs.
 #[repr(u8)]
@@ -27,6 +51,9 @@ pub enum SynProxyMode {
     Off = 0,
     /// The proxy answers SYNs with cookies.
     On = 1,
+    /// The proxy answers SYNs with cookies under pressure: while the flow table is nearly full,
+    /// or for SYNs over a committed rate.
+    Auto = 2,
 }
 
 impl Display for SynProxyMode {
@@ -34,6 +61,7 @@ impl Display for SynProxyMode {
         match self {
             SynProxyMode::Off => write!(f, "off"),
             SynProxyMode::On => write!(f, "on"),
+            SynProxyMode::Auto => write!(f, "auto"),
         }
     }
 }
@@ -43,6 +71,10 @@ impl Display for SynProxyMode {
 pub struct Counters {
     /// SYNs answered with a cookie.
     pub cookies_sent: AtomicU64,
+    /// SYNs answered with a cookie in auto mode because a rate limiter rule on SYNs let them
+    /// through in excess of a committed rate, while the flow table was not under pressure.
+    /// Included in [`Counters::cookies_sent`].
+    pub cookies_over_rate: AtomicU64,
     /// ACKs with a valid cookie that the ACL and rate-limit stages let through, and for which the
     /// proxy sent a SYN towards the server. The connection may still fail to open, for example if
     /// the flow table is full: see [`Counters::connections`] for those that did.
@@ -51,13 +83,61 @@ pub struct Counters {
     pub connections: AtomicU64,
     /// Connections that the server refused.
     pub connections_refused: AtomicU64,
+    /// Times the flow table turned the proxy on, in auto mode.
+    pub activations: AtomicU64,
+}
+
+/// Why the proxy answers a SYN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    /// The proxy is on, or the flow table is under pressure in auto mode.
+    Always,
+    /// In auto mode, a rate limiter rule on SYNs let the SYN through in excess of a committed
+    /// rate.
+    OverRate,
+}
+
+// How full a table holding `live` entries is, in percent of its `capacity`. A table of no capacity
+// is full.
+fn percent(live: usize, capacity: usize) -> usize {
+    if capacity == 0 {
+        return 100;
+    }
+    live.saturating_mul(100) / capacity
+}
+
+/// Tell if the flow table is under pressure, in auto mode, given whether it was and since when,
+/// and how many entries it holds. Return `None` if nothing changes.
+fn next_active(
+    active: bool,
+    since: Instant,
+    live: usize,
+    capacity: usize,
+    now: Instant,
+) -> Option<bool> {
+    let used = live.saturating_mul(100);
+    if !active && used >= capacity.saturating_mul(ON_PERCENT) {
+        Some(true)
+    } else if active
+        && used < capacity.saturating_mul(OFF_PERCENT)
+        && now.saturating_duration_since(since) >= MIN_ACTIVE
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug)]
 struct Shared {
     mode: AtomicU8,
-    // When the proxy is off, it accepts cookies until then
+    // When the proxy is not on, it accepts cookies until then
     accept_cookies_until: AtomicInstant,
+    // In auto mode, whether the flow table is under pressure, and since when
+    active: AtomicBool,
+    active_since: AtomicInstant,
+    // The table whose occupancy turns the proxy on in auto mode
+    flow_table: Option<Arc<FlowTable>>,
     key: CookieKey,
     counters: Counters,
 }
@@ -67,12 +147,28 @@ struct Shared {
 pub struct SynProxyControl(Arc<Shared>);
 
 impl SynProxyControl {
-    /// A new proxy, off, with a new cookie key.
+    /// A new proxy, in auto mode, with a new cookie key and no flow table: only SYNs over a
+    /// committed rate turn it on.
     #[must_use]
     pub fn new() -> Self {
+        Self::build(None)
+    }
+
+    /// A new proxy, in auto mode, with a new cookie key, that turns on when `flow_table` is nearly
+    /// full.
+    #[must_use]
+    pub fn with_flow_table(flow_table: Arc<FlowTable>) -> Self {
+        Self::build(Some(flow_table))
+    }
+
+    fn build(flow_table: Option<Arc<FlowTable>>) -> Self {
+        let now = clock::now();
         Self(Arc::new(Shared {
-            mode: AtomicU8::new(SynProxyMode::Off as u8),
-            accept_cookies_until: AtomicInstant::new(clock::now()),
+            mode: AtomicU8::new(SynProxyMode::Auto as u8),
+            accept_cookies_until: AtomicInstant::new(now),
+            active: AtomicBool::new(false),
+            active_since: AtomicInstant::new(now),
+            flow_table,
             key: CookieKey::new(),
             counters: Counters::default(),
         }))
@@ -81,30 +177,77 @@ impl SynProxyControl {
     /// The current mode.
     #[must_use]
     pub fn mode(&self) -> SynProxyMode {
-        // Pairs with the store in set_mode: see the end of the grace period it set before
+        // Pairs with the store in set_mode: see the reset of the pressure state before it
         match self.0.mode.load(Ordering::Acquire) {
             0 => SynProxyMode::Off,
-            _ => SynProxyMode::On,
+            1 => SynProxyMode::On,
+            _ => SynProxyMode::Auto,
         }
     }
 
-    /// Change the mode. Turning the proxy off starts the grace period during which it still
-    /// accepts cookies.
+    /// Change the mode. The proxy keeps accepting the cookies it sent before, whatever the mode.
     ///
-    /// Only one thread, the one of the CLI, changes the mode.
+    /// Only one thread, the one of the CLI, changes the mode. In auto mode, the workers change
+    /// whether the flow table is under pressure, not the mode.
     pub fn set_mode(&self, mode: SynProxyMode) {
-        // Start the grace period before the workers can see the proxy off, or they could reject
-        // valid cookies in between
-        if mode == SynProxyMode::Off && self.mode() == SynProxyMode::On {
-            self.0
-                .accept_cookies_until
-                .store(clock::deadline(GRACE_PERIOD), Ordering::Relaxed);
+        // Start auto mode afresh: the workers check the flow table at their next burst
+        if mode == SynProxyMode::Auto && self.mode() != SynProxyMode::Auto {
+            self.0.active.store(false, Ordering::Relaxed);
         }
         self.0.mode.store(mode as u8, Ordering::Release);
     }
 
-    /// Tell if the proxy answers the SYN of a new connection: when it is on, if the connection
-    /// gets flows, and if the SYN is not a fragment.
+    /// Tell if the flow table is under pressure, in auto mode.
+    #[must_use]
+    pub(crate) fn is_active(&self) -> bool {
+        // Pairs with the switch in update_pressure: see when the pressure started
+        self.0.active.load(Ordering::Acquire)
+    }
+
+    /// In auto mode, follow the occupancy of the flow table, and turn the proxy on or off for all
+    /// connections. Return the new state if this call changed it, and how full the table is, in
+    /// percent of its capacity.
+    ///
+    /// Workers call this once per burst: a SYN flood can fill the table within a second.
+    pub(crate) fn update_pressure(&self, now: Instant) -> Option<(bool, usize)> {
+        if self.mode() != SynProxyMode::Auto {
+            return None;
+        }
+        let table = self.0.flow_table.as_ref()?;
+        let (live, capacity) = (table.live_len(), table.capacity());
+        let active = self.is_active();
+        let since = if active {
+            self.0.active_since.load(Ordering::Relaxed)
+        } else {
+            now
+        };
+        let next = next_active(active, since, live, capacity, now)?;
+        // Record when the pressure started before the workers can see it. A worker that loses
+        // the race below writes about the same instant.
+        if next {
+            self.0.active_since.store(now, Ordering::Relaxed);
+        }
+        // Several workers may see the change: only one makes it
+        self.0
+            .active
+            .compare_exchange(active, next, Ordering::Release, Ordering::Relaxed)
+            .ok()?;
+        if next {
+            self.0.counters.activations.fetch_add(1, Ordering::Relaxed);
+        }
+        Some((next, percent(live, capacity)))
+    }
+
+    /// How full the flow table is, in percent of its capacity, if the proxy follows one.
+    fn flow_table_percent(&self) -> Option<usize> {
+        let table = self.0.flow_table.as_ref()?;
+        Some(percent(table.live_len(), table.capacity()))
+    }
+
+    /// Tell why the proxy answers the SYN of a new connection, if it does: when it is on, or in
+    /// auto mode while the flow table is under pressure or if a rate limiter rule on SYNs flagged
+    /// the SYN as over a committed rate; and in all cases, if the connection gets flows, and if the
+    /// SYN is not a fragment.
     ///
     /// The proxy protects the flow table, by creating flows only for clients that complete the
     /// handshake. Connections that get no flows put no pressure on the table: proxying them would
@@ -112,15 +255,38 @@ impl SynProxyControl {
     ///
     /// The proxy cannot answer a fragment: it would answer with the fragmentation fields of the
     /// SYN. Such SYNs carry data, and are rare enough to let through.
-    #[must_use]
-    pub fn answers_syns<Buf: PacketBufferMut>(&self, packet: &Packet<Buf>) -> bool {
-        self.mode() == SynProxyMode::On
-            && packet.meta().gets_flows()
-            && !packet.headers().is_fragment()
+    pub(crate) fn syn_trigger<Buf: PacketBufferMut>(
+        &self,
+        packet: &Packet<Buf>,
+    ) -> Option<Trigger> {
+        if !packet.meta().gets_flows() || packet.headers().is_fragment() {
+            return None;
+        }
+        match self.mode() {
+            SynProxyMode::On => Some(Trigger::Always),
+            SynProxyMode::Auto if self.is_active() => Some(Trigger::Always),
+            SynProxyMode::Auto if packet.meta().is_syn_over_rate() => Some(Trigger::OverRate),
+            SynProxyMode::Off | SynProxyMode::Auto => None,
+        }
+    }
+
+    /// Record that the proxy sent a cookie: keep accepting cookies for as long as it may be valid,
+    /// whatever the mode becomes.
+    ///
+    /// Write the deadline at most once per cookie slot, rather than for every cookie. Workers
+    /// race to move it: never move it back.
+    pub(crate) fn cookie_sent(&self, now: Instant) {
+        let until = self.0.accept_cookies_until.load(Ordering::Relaxed);
+        if until < clock::saturating_add(now, GRACE_PERIOD) {
+            let until = clock::saturating_add(now, GRACE_PERIOD.saturating_add(SLOT));
+            self.0
+                .accept_cookies_until
+                .fetch_max(until, Ordering::Relaxed);
+        }
     }
 
     /// Tell if the proxy validates the cookie of an ACK without a flow: if the connection gets
-    /// flows, when the proxy is on or during the grace period after turning it off.
+    /// flows, for the lifetime of the last cookie the proxy sent.
     ///
     /// The cookie stage runs before the ACL stage, which may still clear the request for flow
     /// tracking. So the ACKs it checks are a superset of the connections whose SYNs the proxy
@@ -134,11 +300,11 @@ impl SynProxyControl {
         packet.meta().gets_flows() && self.may_accept_cookies(now)
     }
 
-    /// Tell if the proxy may accept any cookie: when it is on, or during the grace period after
-    /// turning it off. Stages can skip whole bursts otherwise.
+    /// Tell if the proxy may accept any cookie: for the lifetime of the last cookie it sent. Stages
+    /// can skip whole bursts otherwise.
     #[must_use]
     pub(crate) fn may_accept_cookies(&self, now: Instant) -> bool {
-        self.mode() == SynProxyMode::On || now < self.0.accept_cookies_until.load(Ordering::Relaxed)
+        now < self.0.accept_cookies_until.load(Ordering::Relaxed)
     }
 
     /// The key for the cookies.
@@ -169,11 +335,37 @@ impl Display for SynProxyControl {
             .accept_cookies_until
             .load(Ordering::Relaxed)
             .saturating_duration_since(clock::now());
-        writeln!(f, "SYN proxy: {}", self.mode())?;
-        if self.mode() == SynProxyMode::Off && !grace.is_zero() {
+        let mode = self.mode();
+        writeln!(f, "SYN proxy: {mode}")?;
+        if mode == SynProxyMode::Auto {
+            if self.is_active() {
+                let since = self.0.active_since.load(Ordering::Relaxed);
+                let secs = clock::elapsed(since).as_secs();
+                writeln!(
+                    f,
+                    "  flow table under pressure for {secs}s, answering all SYNs"
+                )?;
+            } else {
+                writeln!(f, "  answering SYNs over a committed rate only")?;
+            }
+            if let Some(percent) = self.flow_table_percent() {
+                writeln!(
+                    f,
+                    "  flow table:          {percent}% full (on at {ON_PERCENT}%, off below {OFF_PERCENT}%)"
+                )?;
+            }
+        }
+        let answers_all =
+            mode == SynProxyMode::On || (mode == SynProxyMode::Auto && self.is_active());
+        if !answers_all && !grace.is_zero() {
             writeln!(f, "  accepting cookies for {}s more", grace.as_secs())?;
         }
         writeln!(f, "  cookies sent:        {}", get(&counters.cookies_sent))?;
+        writeln!(
+            f,
+            "  cookies over rate:   {}",
+            get(&counters.cookies_over_rate)
+        )?;
         writeln!(
             f,
             "  cookies accepted:    {}",
@@ -184,16 +376,22 @@ impl Display for SynProxyControl {
             f,
             "  connections refused: {}",
             get(&counters.connections_refused)
-        )
+        )?;
+        writeln!(f, "  activations:         {}", get(&counters.activations))
     }
 }
 
 #[cfg(test)]
 mod test {
-    use super::{GRACE_PERIOD, SynProxyControl, SynProxyMode};
+    use super::{
+        GRACE_PERIOD, MIN_ACTIVE, SLOT, SynProxyControl, SynProxyMode, Trigger, next_active,
+    };
+    use concurrency::sync::Arc;
+    use flow_entry::flow_table::FlowTable;
     use net::buffer::TestBuffer;
     use net::packet::Packet;
     use net::packet::test_utils::build_test_tcp_ipv4_packet;
+    use std::time::Duration;
 
     // A packet of a connection that gets flows
     fn packet() -> Packet<TestBuffer> {
@@ -202,31 +400,26 @@ mod test {
         packet
     }
 
+    fn answers(proxy: &SynProxyControl, packet: &Packet<TestBuffer>) -> bool {
+        proxy.syn_trigger(packet).is_some()
+    }
+
+    // The proxy answers SYNs when on, and accepts cookies only after sending one, until the end of
+    // their lifetime, even if turned off in between
     #[test]
-    fn grace_period_after_turning_off() {
+    fn cookies_after_turning_off() {
         let proxy = SynProxyControl::new();
+        proxy.set_mode(SynProxyMode::On);
         let packet = packet();
         let now = clock::now();
-        assert!(!proxy.answers_syns(&packet));
+        assert!(answers(&proxy, &packet));
         assert!(!proxy.accepts_cookies(&packet, now));
 
-        proxy.set_mode(SynProxyMode::On);
-        assert!(proxy.answers_syns(&packet));
-        assert!(proxy.accepts_cookies(&packet, now));
-
+        proxy.cookie_sent(now);
         proxy.set_mode(SynProxyMode::Off);
-        let now = clock::now();
-        assert!(!proxy.answers_syns(&packet));
-        assert!(proxy.accepts_cookies(&packet, now));
-        assert!(!proxy.accepts_cookies(&packet, now + GRACE_PERIOD));
-
-        // Turning it off again does not extend the grace period
-        let until = proxy.0.accept_cookies_until.load(super::Ordering::Relaxed);
-        proxy.set_mode(SynProxyMode::Off);
-        assert_eq!(
-            proxy.0.accept_cookies_until.load(super::Ordering::Relaxed),
-            until
-        );
+        assert!(!answers(&proxy, &packet));
+        assert!(proxy.accepts_cookies(&packet, now + GRACE_PERIOD));
+        assert!(!proxy.accepts_cookies(&packet, now + GRACE_PERIOD + SLOT));
     }
 
     // Connections that get no flows put no pressure on the flow table: leave them alone
@@ -235,17 +428,139 @@ mod test {
         let proxy = SynProxyControl::new();
         proxy.set_mode(SynProxyMode::On);
         let now = clock::now();
+        proxy.cookie_sent(now);
         let mut packet = build_test_tcp_ipv4_packet("10.0.0.1", "10.0.0.2", 1234, 80);
-        assert!(!proxy.answers_syns(&packet));
+        assert!(!answers(&proxy, &packet));
         assert!(!proxy.accepts_cookies(&packet, now));
 
         packet.meta_mut().set_masquerade(true);
-        assert!(proxy.answers_syns(&packet));
+        assert!(answers(&proxy, &packet));
         assert!(proxy.accepts_cookies(&packet, now));
 
         packet.meta_mut().set_masquerade(false);
         packet.meta_mut().set_port_forwarding(true);
-        assert!(proxy.answers_syns(&packet));
+        assert!(answers(&proxy, &packet));
         assert!(proxy.accepts_cookies(&packet, now));
+    }
+
+    // The proxy turns on at 80%, off below 70% after a minute
+    #[test]
+    fn flow_table_thresholds() {
+        let start = clock::now();
+        let sec = Duration::from_secs(1);
+        let after = |d: Duration| next_active(true, start, 69, 100, start + d);
+        assert_eq!(next_active(false, start, 79, 100, start), None);
+        assert_eq!(next_active(false, start, 80, 100, start), Some(true));
+        assert_eq!(after(MIN_ACTIVE), Some(false));
+        assert_eq!(after(MIN_ACTIVE.saturating_sub(sec)), None);
+        assert_eq!(next_active(true, start, 70, 100, start + MIN_ACTIVE), None);
+        // No overflow with a huge table
+        assert_eq!(
+            next_active(false, start, usize::MAX, usize::MAX, start),
+            Some(true)
+        );
+    }
+
+    // Between the two thresholds, the proxy stays as it is
+    #[test]
+    fn flow_table_hysteresis() {
+        let start = clock::now();
+        bolero::check!().with_type().for_each(
+            |(active, secs, live, capacity): &(bool, u16, u16, u16)| {
+                let (live, capacity) = (usize::from(*live), usize::from(*capacity));
+                let now = start + Duration::from_secs(u64::from(*secs));
+                if (70..80).contains(&super::percent(live, capacity)) {
+                    assert_eq!(next_active(*active, start, live, capacity, now), None);
+                }
+            },
+        );
+    }
+
+    // In auto mode, the flow table turns the proxy on for all connections that get flows
+    #[test]
+    fn auto_mode_follows_the_flow_table() {
+        let table = Arc::new(FlowTable::default());
+        let proxy = SynProxyControl::with_flow_table(table.clone());
+        let packet = packet();
+        let now = clock::now();
+        assert_eq!(proxy.mode(), SynProxyMode::Auto);
+        assert_eq!(proxy.update_pressure(now), None);
+        assert!(!answers(&proxy, &packet));
+        assert!(!proxy.accepts_cookies(&packet, now));
+
+        // An empty table of no capacity is full
+        table.set_capacity(0);
+        assert_eq!(proxy.update_pressure(now), Some((true, 100)));
+        assert_eq!(proxy.update_pressure(now), None);
+        assert_eq!(proxy.syn_trigger(&packet), Some(Trigger::Always));
+        assert_eq!(
+            proxy.counters().activations.load(super::Ordering::Relaxed),
+            1
+        );
+
+        // While it answers all SYNs, the proxy does not report how long it accepts cookies
+        proxy.cookie_sent(now);
+        assert!(!proxy.to_string().contains("accepting cookies"));
+
+        // The table empties, but the proxy stays on for a while
+        table.set_capacity(10);
+        assert_eq!(proxy.update_pressure(now), None);
+        assert!(answers(&proxy, &packet));
+        assert_eq!(proxy.update_pressure(now + MIN_ACTIVE), Some((false, 0)));
+        assert!(!answers(&proxy, &packet));
+        assert!(proxy.to_string().contains("accepting cookies"));
+
+        // The table does not turn the proxy on in the other modes
+        table.set_capacity(0);
+        for mode in [SynProxyMode::Off, SynProxyMode::On] {
+            proxy.set_mode(mode);
+            assert_eq!(proxy.update_pressure(now), None);
+            assert!(!proxy.is_active());
+        }
+    }
+
+    // In auto mode, the proxy answers SYNs that a rate limiter rule on SYNs let through over a
+    // committed rate
+    #[test]
+    fn auto_mode_answers_syns_over_rate() {
+        let proxy = SynProxyControl::new();
+        let mut packet = packet();
+        assert!(!answers(&proxy, &packet));
+        packet.meta_mut().set_syn_over_rate(true);
+        assert_eq!(proxy.syn_trigger(&packet), Some(Trigger::OverRate));
+
+        // Not for connections that get no flows
+        packet.meta_mut().set_forced_flow_tracking(false);
+        assert!(!answers(&proxy, &packet));
+        packet.meta_mut().set_forced_flow_tracking(true);
+
+        // Not when the proxy is off; and on, it answers all SYNs anyway
+        proxy.set_mode(SynProxyMode::Off);
+        assert!(!answers(&proxy, &packet));
+        proxy.set_mode(SynProxyMode::On);
+        assert_eq!(proxy.syn_trigger(&packet), Some(Trigger::Always));
+    }
+
+    // Once the proxy sent a cookie, it accepts cookies for their whole lifetime, whatever the mode
+    #[test]
+    fn cookies_accepted_after_sending_one() {
+        let proxy = SynProxyControl::new();
+        let packet = packet();
+        let now = clock::now();
+        assert!(!proxy.accepts_cookies(&packet, now));
+        proxy.cookie_sent(now);
+        proxy.set_mode(SynProxyMode::Off);
+        assert!(proxy.accepts_cookies(
+            &packet,
+            now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1))
+        ));
+
+        // A cookie sent later moves the deadline
+        let later = now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1));
+        proxy.cookie_sent(later);
+        assert!(proxy.accepts_cookies(
+            &packet,
+            later + GRACE_PERIOD.saturating_sub(Duration::from_secs(1))
+        ));
     }
 }
