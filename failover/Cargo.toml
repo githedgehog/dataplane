@@ -8,11 +8,24 @@ repository.workspace = true
 
 [dependencies]
 # internal
+clock = { workspace = true }
+common = { workspace = true }
 concurrency = { workspace = true }
+lifecycle = { workspace = true }
+net = { workspace = true }
 tracectl = { workspace = true }
 
 
 # external
+bytes = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
 linkme = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+nix = { workspace = true, features = ["net", "socket"] }
+openraft = { workspace = true, features = ["serde", "tokio-rt", "type-alias"] }
+postcard = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["codec"] }
 tracing = { workspace = true }
