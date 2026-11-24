@@ -10,6 +10,7 @@ use super::drivers::status::{DpdkPortStatsCli, DpdkPortsCli, DriverStatusReader}
 use routing::{Egress, Ingress, IpForwarder};
 
 use capture::{CaptureController, CaptureDirectory, CaptureStage, Direction};
+use concurrency::slot::Slot;
 use concurrency::sync::Arc;
 
 use acl_filter::{AclFilter, AclFilterContextReaderFactory, AclFilterContextWriter};
@@ -41,6 +42,9 @@ use routing::{
 
 use vpcmap::map::VpcMapWriter;
 
+use failover::nf::OverlayMapper;
+use failover::overlay::{OverlayMap, OverlayState};
+
 use stats::{PacketStatsWriter, Stats, StatsCollector, VpcMapName, VpcStatsStore};
 use syn_proxy::{SynCookieChecker, SynProxy, SynProxyControl};
 
@@ -68,6 +72,7 @@ pub(crate) struct InternalSetup {
     /// Packets the pipeline finished with, by reason, for telemetry.
     pub pkt_stats: Arc<PacketStats>,
     pub arp: ArpSetup,
+    pub overlay_state: OverlayState,
 }
 
 /// Shared inputs for building a separate pipeline on each worker thread.
@@ -91,6 +96,7 @@ pub(crate) struct PipelineIngredients {
     capture: CaptureController,
     syn_proxy: SynProxyControl,
     arpnd_factory: ArpNfFactory,
+    overlay_map: Arc<Slot<OverlayMap>>,
 }
 
 /// The VTEPs software decapsulates VXLAN for: each VNI's FIB's.
@@ -169,6 +175,7 @@ impl PipelineIngredients {
 
         let flow_tracker = FlowTracker::new("flow-tracker", flows.clone());
         let flow_filter = FlowFilter::new("flow-filter", self.flow_filter_reader_factory.handle());
+        let overlay_mapper = OverlayMapper::new(self.overlay_map.clone());
         let acl_filter = AclFilter::new("acl-filter", self.aclfiltertablesr_factory.handle());
         let egress_rate_limit = RateLimiter::new(self.rate_limits.clone());
         let ingress_rate_limit = RateLimiter::new(self.ingress.clone());
@@ -187,6 +194,7 @@ impl PipelineIngredients {
             .add_stage(icmp_error_handler)
             .add_stage(flow_lookup)
             .add_stage(flow_filter)
+            .add_stage(overlay_mapper)
             // Before the ACLs, so that they see the SYN built from a client's ACK echoing a
             // cookie, as they would see the client's own SYN without the proxy.
             .add_stage(cookie_checker)
@@ -301,6 +309,7 @@ pub(crate) type PipelineFactory<'nf, Buf, P> =
     Arc<dyn Send + Sync + Fn(WorkerContext<P>) -> WorkerPipeline<'nf, Buf> + 'nf>;
 
 /// Start a router and provide the ingredients for its pipeline
+#[allow(clippy::too_many_lines)] // every shared table, with its writer, readers and CLI view
 pub(crate) fn start_router(
     router: &lifecycle::Subsystem,
     params: RouterParams,
@@ -343,6 +352,7 @@ pub(crate) fn start_router(
         tokio::sync::watch::channel(crate::transceiver_agent::ModuleSnapshot::default());
     let (phy, phy_read) = tokio::sync::watch::channel(crate::phy_agent::PhySnapshot::default());
     let arp = ArpSetup::new();
+    let overlay_state = OverlayState::default();
 
     // collect readers and the like for cli
     let cli_sources = CliSources {
@@ -396,6 +406,7 @@ pub(crate) fn start_router(
         capture,
         syn_proxy,
         arpnd_factory,
+        overlay_map: overlay_state.map(),
     };
 
     Ok(InternalSetup {
@@ -417,6 +428,7 @@ pub(crate) fn start_router(
         phy,
         pkt_stats,
         arp,
+        overlay_state,
     })
 }
 
