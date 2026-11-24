@@ -378,6 +378,8 @@ pub(crate) fn start_router(
         rate_limits: Some(Box::new(rate_limits.reader())),
         syn_proxy: Some(syn_proxy.clone()),
         neigh_cache: Some(Box::new(arp.neigh_cache_factory().handle().inner())),
+        overlay_map: Some(Box::new(overlay_state.map())),
+        group_status: Some(Box::new(overlay_state.reports())),
     };
 
     // create router
