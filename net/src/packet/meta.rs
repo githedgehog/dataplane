@@ -142,6 +142,7 @@ bitflags! {
         const REQ_STATIC_NAT_DST  = 1 << 7; /* Packet requires static NAT (destination) */
         const FORCE_FLOW_TRACKING = 1 << 8; /* We need to track this flow, e.g. to apply stateful user ACLs */
         const NEED_ARPND          = 1 << 9; /* Need ARP/ND resolution */
+        const SYN_OVER_RATE       = 1 << 10; /* A rate limiter rule on SYNs let the packet through in excess of a committed rate */
     }
 }
 
@@ -281,6 +282,17 @@ impl PacketMeta {
     }
     pub fn set_forced_flow_tracking(&mut self, value: bool) {
         self.set_flag(MetaFlags::FORCE_FLOW_TRACKING, value);
+    }
+
+    /// Tell if a rate limiter rule that requires the SYN flag let the packet through in excess of
+    /// a committed rate: its meter colored it yellow, or red with an action other than dropping
+    /// it.
+    #[must_use]
+    pub fn is_syn_over_rate(&self) -> bool {
+        self.flags.contains(MetaFlags::SYN_OVER_RATE)
+    }
+    pub fn set_syn_over_rate(&mut self, value: bool) {
+        self.set_flag(MetaFlags::SYN_OVER_RATE, value);
     }
 
     #[must_use]
