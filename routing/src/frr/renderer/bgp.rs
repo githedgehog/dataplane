@@ -281,7 +281,11 @@ fn bgp_neigh_bool_switches(neigh: &BgpNeighbor, prefix: &str) -> ConfigBuilder {
 
     /* allow as in */
     if neigh.allow_as_in {
-        cfg += format!(" {prefix} allowas-in");
+        if let Some(max) = neigh.allow_as_in_max {
+            cfg += format!(" {prefix} allowas-in {max}");
+        } else {
+            cfg += format!(" {prefix} allowas-in");
+        }
     }
 
     /* extended link bw */

@@ -151,6 +151,7 @@ pub struct BgpNeighbor {
     pub strict_capability_match: bool,
     pub dont_capability_negotiate: bool,
     pub allow_as_in: bool,
+    pub allow_as_in_max: Option<u8>,
     pub extended_link_bandwidth: bool,
     pub next_hop_self: bool,
     pub remove_private_as: bool,
@@ -421,6 +422,7 @@ impl BgpNeighbor {
             strict_capability_match: false,
             dont_capability_negotiate: false,
             allow_as_in: false,
+            allow_as_in_max: None,
             extended_link_bandwidth: false,
             next_hop_self: false,
             remove_private_as: false,
@@ -598,6 +600,11 @@ impl BgpNeighbor {
     #[must_use]
     pub fn set_allow_as_in(mut self, value: bool) -> Self {
         self.allow_as_in = value;
+        self
+    }
+    #[must_use]
+    pub fn set_allow_as_in_max(mut self, value: Option<u8>) -> Self {
+        self.allow_as_in_max = value;
         self
     }
     #[must_use]
