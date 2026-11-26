@@ -23,3 +23,14 @@ clock = { workspace = true, features = ["virtual"] }
 nat = { workspace = true }
 net = { workspace = true, features = ["bolero", "builder", "test_buffer"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+# Dependencies below are for the tests with the rate limiter. The rate limiter pulls in dpdk-sys,
+# whose build cannot run on the miri cross target, so these tests are gated with #[cfg(not(miri))]
+# and we keep the deps out of the miri dependency graph entirely.
+[target.'cfg(not(miri))'.dev-dependencies]
+# The reference (linear-scan) backend, so the rate limiter runs without the EAL.
+acl = { workspace = true, features = ["reference"] }
+config = { workspace = true, features = ["bolero"] }
+lpm = { workspace = true }
+policer = { workspace = true }
+rate-limit = { workspace = true }
