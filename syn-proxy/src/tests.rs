@@ -20,7 +20,11 @@ use net::packet::test_utils::assert_checksum_current_or_refresh_requested;
 use net::packet::{DoneReason, Packet, VpcDiscriminant};
 use net::tcp::{Tcp, TcpFlags, TcpMss, TcpOption, TcpPort, TruncatedTcp};
 use net::vxlan::Vni;
-use pipeline::{DynPipeline, NetworkFunction};
+use pipeline::{DynNetworkFunction, DynPipeline, NetworkFunction};
+
+// The rate limiter pulls in dpdk-sys, which does not build for miri
+#[cfg(not(miri))]
+mod with_rate_limiter;
 
 const CLIENT: &str = "10.0.0.1";
 const SERVER: &str = "10.1.0.2";
@@ -98,6 +102,12 @@ impl Gateway {
 
     // A gateway with the proxy in auto mode, as the dataplane starts
     fn auto() -> Self {
+        Self::build(None)
+    }
+
+    // A gateway with the proxy in auto mode, and `rate_limiter`, if any, between the ACL stage and
+    // the proxy, as in the gateway's pipeline.
+    fn build(rate_limiter: Option<Box<dyn DynNetworkFunction<TestBuffer>>>) -> Self {
         let table = Arc::new(FlowTable::default());
         let proxy = SynProxyControl::with_flow_table(table.clone());
         let tracked = Arc::new(AtomicBool::new(true));
@@ -111,7 +121,12 @@ impl Gateway {
             .add_stage(SynCookieChecker::new("syn-cookie-checker", proxy.clone()))
             .add_stage(Acl {
                 drops: acl_drops.clone(),
-            })
+            });
+        let pipeline = match rate_limiter {
+            Some(rate_limiter) => pipeline.add_stage_dyn(rate_limiter),
+            None => pipeline,
+        };
+        let pipeline = pipeline
             .add_stage(SynProxy::new("syn-proxy", proxy.clone()))
             .add_stage(FlowTracker::new(
                 "flow-tracker",

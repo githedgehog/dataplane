@@ -2301,12 +2301,17 @@ name = "dataplane-syn-proxy"
 version = "0.39.0"
 dependencies = [
  "bolero",
+ "dataplane-acl",
  "dataplane-clock",
  "dataplane-concurrency",
+ "dataplane-config",
  "dataplane-flow-entry",
+ "dataplane-lpm",
  "dataplane-nat",
  "dataplane-net",
  "dataplane-pipeline",
+ "dataplane-policer",
+ "dataplane-rate-limit",
  "dataplane-tracectl",
  "linkme",
  "rand 0.10.4",
