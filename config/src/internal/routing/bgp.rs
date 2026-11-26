@@ -194,6 +194,7 @@ pub struct BgpOptions {
     pub always_compare_med: bool,
     pub supress_fib_pending: bool,
     pub supress_duplicates: bool,
+    pub fast_external_failover: bool,
     pub minimum_holdtime: Option<u16>,
     pub listen_range: Option<(Prefix, String)>,
     pub listen_limit: Option<u16>,
@@ -208,6 +209,7 @@ impl Default for BgpOptions {
             bgp_default_unicast: false,
             supress_duplicates: true,
             supress_fib_pending: false,
+            fast_external_failover: true,
             minimum_holdtime: None,
             listen_range: None,
             listen_limit: None,
@@ -718,6 +720,12 @@ impl BgpOptions {
         self.supress_duplicates = value;
         self
     }
+    #[must_use]
+    pub fn set_fast_external_failover(mut self, value: bool) -> Self {
+        self.fast_external_failover = value;
+        self
+    }
+
     #[must_use]
     pub fn set_minimum_holdtime(mut self, min_hold_time: u16) -> Self {
         self.minimum_holdtime = Some(min_hold_time);
