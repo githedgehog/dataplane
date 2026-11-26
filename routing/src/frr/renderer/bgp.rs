@@ -559,6 +559,9 @@ impl Render for BgpOptions {
         if self.bestpath_aspath_relax {
             cfg += " bgp bestpath as-path multipath-relax";
         }
+        if !self.fast_external_failover {
+            cfg += " no bgp fast-external-failover";
+        }
 
         self.minimum_holdtime
             .as_ref()
