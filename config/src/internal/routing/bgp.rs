@@ -421,7 +421,7 @@ impl BgpNeighbor {
             as_override: false,
             strict_capability_match: false,
             dont_capability_negotiate: false,
-            allow_as_in: false,
+            allow_as_in: true,
             allow_as_in_max: None,
             extended_link_bandwidth: false,
             next_hop_self: false,
