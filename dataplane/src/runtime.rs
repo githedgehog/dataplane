@@ -949,15 +949,19 @@ pub fn main() {
 
     // Start the overlay service and raft controller for scale out and failover
     // in the control namespace, where our control endpoints are available.
-    // TODO: hand the reports to the CLI
-    // TODO: keep the votes in a persistent directory, so that a restarted node can't vote twice
     let (cfg_tx, cfg_rx) = watch::channel(Arc::default());
+    let raft_dir = config
+        .failover
+        .raft_dir
+        .clone()
+        .map(std::path::PathBuf::from);
+
     shutdown.mgmt.spawn_fatal_on_exit(
         "gateway coordination",
         failover::launch::gateway_coordination(
             setup.overlay_state,
             cfg_rx,
-            None,
+            raft_dir,
             failover::raft::Transport::Tcp,
             shutdown.mgmt.cancel_token(),
         ),
