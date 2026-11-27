@@ -20,11 +20,11 @@ use std::time::Duration;
 use std::time::SystemTime;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+use traffic_control::RAFT_TCP_PORT;
 
-/// Transport addressing: TODO: reserve this port
-const ELECTION_PORT: u16 = 7777;
+/// Transport addressing: the port is the one specified in traffic control
 pub(crate) fn sock_addr_raft(ip: UnicastIpAddr) -> SocketAddr {
-    SocketAddr::new(ip.inner(), ELECTION_PORT)
+    SocketAddr::new(ip.inner(), RAFT_TCP_PORT)
 }
 
 /// Application data: none, the log only carries membership changes

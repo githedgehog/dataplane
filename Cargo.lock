@@ -1723,6 +1723,7 @@ dependencies = [
  "dataplane-net",
  "dataplane-pipeline",
  "dataplane-tracectl",
+ "dataplane-traffic-control",
  "futures-util",
  "linkme",
  "nix 0.32.0",

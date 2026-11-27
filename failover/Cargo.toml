@@ -17,6 +17,7 @@ lpm = { workspace = true }
 net = { workspace = true }
 pipeline = { workspace = true }
 tracectl = { workspace = true }
+traffic-control = { workspace = true }
 
 
 # external
