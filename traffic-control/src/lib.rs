@@ -34,4 +34,6 @@ mod tests;
 
 pub use key::{Frame, Ip, Key, L4, NotEthernet, Ports};
 pub use rules::{IpPattern, L4Pattern, Pattern, Rule};
-pub use table::{BFD_MULTIHOP, BFD_SINGLE_HOP, BGP, Class, ClassTable, ControlPlane};
+pub use table::{
+    BFD_MULTIHOP, BFD_SINGLE_HOP, BGP, Class, ClassTable, ControlPlane, RAFT_TCP_PORT,
+};
