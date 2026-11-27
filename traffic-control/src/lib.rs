@@ -34,4 +34,4 @@ mod tests;
 
 pub use key::{Frame, Ip, Key, L4, NotEthernet, Ports};
 pub use rules::{IpPattern, L4Pattern, Pattern, Rule};
-pub use table::{Class, ClassTable, ControlPlane};
+pub use table::{Class, ClassTable, ControlPlane, RAFT_TCP_PORT};
