@@ -10,7 +10,12 @@
 //! on the cut field, it adds no boundaries there. Notes: `slice1-step5/RESULTS.md`, "Cutting".
 
 use std::collections::BTreeMap;
+use std::hash::Hash;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::backend::{Backend, Cost, Unfit};
+use crate::plan::{Entries, Level, Part, Plan, Step, Then};
+use crate::rfc::{self, NoFit, Refusal};
 use crate::rules::{Rule, Set, Table, max_of};
 
 /// A cut: a field, and how many of its top bits key the front level.
@@ -162,4 +167,231 @@ pub fn bucket_of<'a, A>(
         .binary_search_by(|b| b.at.cmp(&at))
         .ok()
         .map(|i| &buckets[i])
+}
+
+/// How many buckets each rule touches, on average, if `table` were cut by `cuts`: what a cut
+/// costs in copies (each copies its rule's field levels), cheaply, without cutting. Rules
+/// touching more than `limit` buckets count as `limit`.
+#[must_use]
+pub fn copies<A>(table: &Table<A>, cuts: &[Cut], limit: u128) -> f64 {
+    if table.rules.is_empty() {
+        return 1.0;
+    }
+    let mut total = 0u128;
+    for rule in &table.rules {
+        let mut touched = 1u128;
+        for cut in cuts {
+            let shift = u32::from(table.fields[cut.field].width - cut.bits);
+            let n: u128 = rule.matches[cut.field]
+                .intervals()
+                .iter()
+                .map(|iv| {
+                    if shift >= 128 {
+                        1
+                    } else {
+                        (iv.hi >> shift) - (iv.lo >> shift) + 1
+                    }
+                })
+                .sum();
+            touched = touched.saturating_mul(n).min(limit);
+        }
+        total += touched;
+    }
+    #[allow(clippy::cast_precision_loss)] // a ratio
+    let ratio = total as f64 / table.rules.len() as f64;
+    ratio
+}
+
+/// The top bits every rule's values on `field` share, the wildcards' none: where a cut of the
+/// field starts being worth anything (all of an ACL's addresses in one /24 share 24).
+#[must_use]
+pub fn common_bits<A>(table: &Table<A>, field: usize) -> u8 {
+    let width = table.fields[field].width;
+    let (mut lo, mut hi) = (u128::MAX, 0u128);
+    for rule in &table.rules {
+        for iv in rule.matches[field].intervals() {
+            lo = lo.min(iv.lo);
+            hi = hi.max(iv.hi);
+        }
+    }
+    if lo > hi {
+        return 0;
+    }
+    // Leading bits of the width where lo and hi agree.
+    let differ = lo ^ hi;
+    let used = 128 - differ.leading_zeros();
+    width.saturating_sub(u8::try_from(used).unwrap_or(width))
+}
+
+/// One plan of a cut table: a front level keyed on the cut fields' top bits, each bucket's
+/// entry its plan's entry (`plans[i]` is `buckets[i]`'s), the miss the table's default; then
+/// every bucket's levels.
+#[must_use]
+pub fn assemble<A: Clone + Eq + Hash>(
+    table: &Table<A>,
+    cuts: &[Cut],
+    buckets: &[Bucket<A>],
+    plans: Vec<Plan<A>>,
+) -> Plan<A> {
+    let key: Vec<Part> = cuts
+        .iter()
+        .map(|c| Part::Field {
+            field: c.field,
+            len: c.bits,
+        })
+        .collect();
+    let mut front = Level {
+        name: format!(
+            "cut {}",
+            cuts.iter()
+                .map(|c| format!("{}/{}", table.fields[c.field].name, c.bits))
+                .collect::<Vec<_>>()
+                .join("+")
+        ),
+        entries: Entries::for_key(&key, &table.fields),
+        key,
+        miss: Step::done(table.default.clone()),
+    };
+    let mut levels: Vec<Level<A>> = Vec::new();
+    let shift = |step: &mut Step<A>, by: usize| {
+        if let Then::Goto(id) = &mut step.then {
+            *id += by;
+        }
+    };
+    for (bucket, plan) in buckets.iter().zip(plans) {
+        // The front is level 0.
+        let by = 1 + levels.len();
+        let mut entry = plan.entry;
+        shift(&mut entry, by);
+        front.entries.insert(&bucket.at, entry);
+        for mut level in plan.levels {
+            for step in level.entries.steps_mut() {
+                shift(step, by);
+            }
+            shift(&mut level.miss, by);
+            levels.push(level);
+        }
+    }
+    levels.insert(0, front);
+    Plan {
+        fields: table.fields.clone(),
+        levels,
+        entry: Step::goto(0),
+        registers: vec![32; table.fields.len()],
+    }
+}
+
+/// Why a cut has no plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoCut {
+    /// The table wasn't cut.
+    Uncut(Uncut),
+    /// A bucket had no plan that fits behind the front level.
+    Bucket(NoFit),
+    /// The assembled plan doesn't fit.
+    Unfit(Unfit),
+}
+
+/// `table` cut by `cuts`, each bucket planned on its own ([`rfc::plan_whole`]) within what the
+/// front level leaves of `backend`'s budget, on every core; and its cost. At most `limit`
+/// buckets.
+///
+/// # Errors
+///
+/// If the table can't be cut, a bucket has no plan, or the whole doesn't fit.
+pub fn plan<A, B>(
+    table: &Table<A>,
+    cuts: &[Cut],
+    backend: &B,
+    limit: usize,
+) -> Result<(Plan<A>, Cost), NoCut>
+where
+    A: Clone + Eq + Hash + Send + Sync,
+    B: Backend + Sync,
+{
+    let buckets = cut(table, cuts, limit).map_err(NoCut::Uncut)?;
+    let behind = backend.reserving(1);
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(buckets.len().max(1));
+    let mut planned: Vec<(usize, Result<Plan<A>, NoFit>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(b) = buckets.get(i) else { break };
+                        mine.push((i, rfc::plan_whole(&b.table, &behind).map(|(p, _)| p)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    });
+    if planned.len() != buckets.len() {
+        // A worker panicked: its buckets have no plan.
+        return Err(NoCut::Bucket(NoFit::Refused(Refusal::Entries {
+            entries: 0,
+        })));
+    }
+    planned.sort_unstable_by_key(|(i, _)| *i);
+    let plans = planned
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(NoCut::Bucket)?;
+    let plan = assemble(table, cuts, &buckets, plans);
+    let cost = backend.assess(&plan).map_err(NoCut::Unfit)?;
+    Ok((plan, cost))
+}
+
+/// The cuts worth trying for `table`, of at most `limit` buckets: each wide field (over 8 bits)
+/// cut 3, 5 or 7 bits below what its rules share ([`common_bits`]), where each rule lands in at
+/// most 2.5 buckets on average ([`copies`]: a rule wildcarding the field lands in all); then the
+/// two cheapest fields together, 3 and 4 bits each, at most 3 copies.
+#[must_use]
+pub fn shapes<A>(table: &Table<A>, limit: usize) -> Vec<Vec<Cut>> {
+    let limit = limit as u128;
+    let below = |field: usize, k: u8| -> Option<Cut> {
+        let width = table.fields[field].width;
+        let bits = common_bits(table, field).saturating_add(k).min(width);
+        (bits > common_bits(table, field) && (1u128 << (bits - common_bits(table, field))) <= limit)
+            .then_some(Cut { field, bits })
+    };
+    let wide: Vec<usize> = (0..table.fields.len())
+        .filter(|&f| table.fields[f].width > 8)
+        .collect();
+    let mut shapes = Vec::new();
+    let mut cheapest: Vec<(f64, usize)> = Vec::new();
+    for &f in &wide {
+        for k in [3u8, 5, 7] {
+            let Some(cut) = below(f, k) else { continue };
+            let rho = copies(table, &[cut], limit);
+            if k == 3 {
+                cheapest.push((rho, f));
+            }
+            if rho <= 2.5 {
+                shapes.push(vec![cut]);
+            }
+        }
+    }
+    cheapest.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let [(_, f), (_, g), ..] = cheapest[..] {
+        for k in [3u8, 4] {
+            let (Some(a), Some(b)) = (below(f, k), below(g, k)) else {
+                continue;
+            };
+            let pair = vec![a, b];
+            if copies(table, &pair, limit) <= 3.0 {
+                shapes.push(pair);
+            }
+        }
+    }
+    shapes
 }

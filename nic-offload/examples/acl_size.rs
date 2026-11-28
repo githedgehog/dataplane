@@ -72,11 +72,15 @@ fn report_table(name: &str, table: &Table<AclVerdict>) {
         );
         return;
     };
-    let levels: Vec<String> = plan
+    let mut levels: Vec<String> = plan
         .levels
         .iter()
+        .take(12)
         .map(|l| format!("{} {}+1", l.name, l.entries.len()))
         .collect();
+    if plan.levels.len() > 12 {
+        levels.push(format!("... {} more", plan.levels.len() - 12));
+    }
     let fit = Mlx5::at(50e6).assess(&plan);
     println!(
         "    {name:5}: {} rule(s) ({denies} deny), planned in {took:.1?}: {} level(s) [{}], {} register(s), budget {}",

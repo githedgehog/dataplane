@@ -122,8 +122,10 @@ pub struct Mlx5 {
     pub tables_per_packet: usize,
     /// Rules per table.
     pub entries_per_table: usize,
-    /// Tables (groups) the port runs at speed: the spike-acl probe saw the CX-8 slow past about
-    /// 16.
+    /// Tables (groups) one plan may take. Idle groups cost a packet nothing, but a port holds
+    /// 32,762 for both banks and every VPC, each takes about a millisecond and a half to create,
+    /// and lookups slow as traffic spreads over many (6% at 256 active, 14% at 4k, a cliff past
+    /// 16k: `hw-ratelimit-spike/FINDINGS.md` §9).
     pub groups: usize,
     /// Bits of metadata registers the plan may use for class ids (TAG registers, less what the
     /// bank bit, trap point and VNI need).
@@ -145,7 +147,7 @@ impl Mlx5 {
         Mlx5 {
             tables_per_packet: tables.max(1),
             entries_per_table: 8 << 20,
-            groups: 16,
+            groups: 1024,
             // Eight 32-bit TAG registers, two kept for the bank bit, trap point and VNI.
             register_bits: 6 * 32,
         }

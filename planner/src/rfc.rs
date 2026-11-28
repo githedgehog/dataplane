@@ -1147,6 +1147,56 @@ pub enum NoFit {
     Unfit(Unfit),
 }
 
+/// Past this weight, or when it doesn't fit, [`plan_within`] also tries cutting the table
+/// ([`crate::cut`]). Below it, a cut's extra groups and lookup aren't worth planning for.
+pub const CUT_ABOVE: u128 = 20_000;
+
+/// The buckets a cut [`plan_within`] tries may have: each is a few groups.
+pub const CUT_BUCKETS: usize = 256;
+
+/// The plan of `table` that weighs least on `backend`, of the whole table's ([`plan_whole`])
+/// and, past [`CUT_ABOVE`] or if that doesn't fit, the table's cuts' ([`crate::cut::shapes`]):
+/// a front level on a few fields' top bits, then a plan per bucket. Cutting tames the cross
+/// product of two fields' classes when the rules don't wildcard the cut field.
+///
+/// # Errors
+///
+/// [`NoFit`] if neither the whole table nor a cut has a plan `backend` can run: the whole's
+/// reason.
+pub fn plan_within<A, B>(table: &Table<A>, backend: &B) -> Result<(Plan<A>, Cost), NoFit>
+where
+    A: Clone + Eq + Hash + Send + Sync,
+    B: Backend + Sync,
+{
+    let whole = plan_whole(table, backend);
+    let mut best = match whole {
+        Ok((plan, cost)) => {
+            let weight = backend.weigh(&cost);
+            if weight <= CUT_ABOVE {
+                return Ok((plan, cost));
+            }
+            Some((plan, cost, weight))
+        }
+        Err(_) => None,
+    };
+    for cuts in crate::cut::shapes(table, CUT_BUCKETS) {
+        let Ok((plan, cost)) = crate::cut::plan(table, &cuts, backend, CUT_BUCKETS) else {
+            continue;
+        };
+        let weight = backend.weigh(&cost);
+        let better = best
+            .as_ref()
+            .is_none_or(|(_, b, w)| (weight, cost.worst_path) < (*w, b.worst_path));
+        if better {
+            best = Some((plan, cost, weight));
+        }
+    }
+    match best {
+        Some((plan, cost, _)) => Ok((plan, cost)),
+        None => plan_whole(table, backend),
+    }
+}
+
 /// The plan of `table` that weighs least on `backend` ([`Backend::weigh`]), then has the fewest
 /// levels on its worst path, of those [`candidates`] make that `backend` can run, and its cost.
 /// Each candidate after a fitting plan is capped at that plan's weight in entries
@@ -1156,7 +1206,7 @@ pub enum NoFit {
 /// # Errors
 ///
 /// [`NoFit`] if no candidate makes a plan `backend` can run.
-pub fn plan_within<A: Clone + Eq + Hash, B: Backend>(
+pub fn plan_whole<A: Clone + Eq + Hash, B: Backend>(
     table: &Table<A>,
     backend: &B,
 ) -> Result<(Plan<A>, Cost), NoFit> {

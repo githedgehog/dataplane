@@ -1011,3 +1011,35 @@ fn cut_buckets_plan_exactly() {
         }
     }
 }
+
+/// A table whose whole plan is heavy is cut, and the cut plan, one plan of a front level and
+/// the buckets' levels, means what the table means and weighs less.
+#[test]
+fn heavy_tables_are_cut_exactly() {
+    use crate::backend::{Backend, Mlx5};
+    use crate::rfc::{CUT_ABOVE, plan_whole, plan_within};
+    let backend = Mlx5::at(50e6);
+    let table = acl(Family::Ranges, 250, 3);
+    let (whole, whole_cost) = plan_whole(&table, &backend).expect("a whole plan");
+    assert!(
+        backend.weigh(&whole_cost) > CUT_ABOVE,
+        "heavy enough to try cuts"
+    );
+    let (plan, cost) = plan_within(&table, &backend).expect("a plan");
+    assert!(
+        plan.levels[0].name.starts_with("cut"),
+        "cut: {}",
+        plan.levels[0].name
+    );
+    assert!(backend.weigh(&cost) < backend.weigh(&whole_cost));
+    assert!(crate::backend::closed(&plan));
+    let mut rng = Lcg::new(11);
+    for key in probes(&table, &mut rng, 4000) {
+        assert_eq!(
+            *table.first_match(&key),
+            plan.run(&key).action,
+            "key {key:x?}"
+        );
+        assert_eq!(whole.run(&key).action, plan.run(&key).action);
+    }
+}

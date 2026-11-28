@@ -85,7 +85,7 @@ fn plan_all(buckets: &[Bucket<AclVerdict>]) -> Vec<Option<Plan<AclVerdict>>> {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(b) = buckets.get(i) else { break };
-                        mine.push((i, rfc::plan_within(&b.table, &budget).ok().map(|p| p.0)));
+                        mine.push((i, rfc::plan_whole(&b.table, &budget).ok().map(|p| p.0)));
                     }
                     mine
                 })
