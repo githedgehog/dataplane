@@ -70,7 +70,7 @@ fn main() {
         }
         for cuts in planner::cut::shapes(t, rfc::CUT_BUCKETS) {
             let s = Instant::now();
-            let r = planner::cut::plan(t, &cuts, &b, rfc::CUT_BUCKETS);
+            let r = planner::cut::plan(t, &cuts, &b, rfc::CUT_BUCKETS, None);
             println!(
                 "cut {cuts:?}: {:8.1?} {:?}",
                 s.elapsed(),

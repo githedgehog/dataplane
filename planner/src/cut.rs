@@ -290,11 +290,18 @@ pub enum NoCut {
     Bucket(NoFit),
     /// The assembled plan doesn't fit.
     Unfit(Unfit),
+    /// The buckets' entries passed the weight to beat: the cut can't be the lighter plan.
+    Heavier {
+        /// The buckets' entries when given up.
+        entries: usize,
+    },
 }
 
 /// `table` cut by `cuts`, each bucket planned on its own ([`rfc::plan_whole`]) within what the
 /// front level leaves of `backend`'s budget, on every core; and its cost. At most `limit`
-/// buckets.
+/// buckets. Given up as soon as the buckets' entries pass `beat`, a weight to beat (a plan's
+/// weight is never less than its entries): the largest buckets are planned first, so a cut
+/// that can't win shows it early.
 ///
 /// # Errors
 ///
@@ -304,6 +311,7 @@ pub fn plan<A, B>(
     cuts: &[Cut],
     backend: &B,
     limit: usize,
+    beat: Option<u128>,
 ) -> Result<(Plan<A>, Cost), NoCut>
 where
     A: Clone + Eq + Hash + Send + Sync,
@@ -316,6 +324,10 @@ where
     // up as soon as the workers see it.
     let groups = AtomicUsize::new(1);
     let cap = backend.max_groups();
+    let entries = AtomicUsize::new(0);
+    let beat = beat.map_or(usize::MAX, |w| usize::try_from(w).unwrap_or(usize::MAX));
+    let mut order: Vec<usize> = (0..buckets.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(buckets[i].table.rules.len()));
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(buckets.len().max(1));
@@ -325,14 +337,18 @@ where
                 s.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
-                        if groups.load(Ordering::Relaxed) > cap {
+                        if groups.load(Ordering::Relaxed) > cap
+                            || entries.load(Ordering::Relaxed) > beat
+                        {
                             break;
                         }
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(b) = buckets.get(i) else { break };
-                        let plan = rfc::plan_whole(&b.table, &behind).map(|(p, _)| p);
+                        let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                            break;
+                        };
+                        let plan = rfc::plan_whole(&buckets[i].table, &behind).map(|(p, _)| p);
                         if let Ok(p) = &plan {
                             groups.fetch_add(p.levels.len(), Ordering::Relaxed);
+                            entries.fetch_add(p.entries(), Ordering::Relaxed);
                         }
                         mine.push((i, plan));
                     }
@@ -348,6 +364,10 @@ where
     let have = groups.load(Ordering::Relaxed);
     if have > cap {
         return Err(NoCut::Unfit(Unfit::Groups { have, cap }));
+    }
+    let entries = entries.load(Ordering::Relaxed);
+    if entries > beat {
+        return Err(NoCut::Heavier { entries });
     }
     if planned.len() != buckets.len() {
         // A worker panicked: its buckets have no plan.

@@ -22,7 +22,7 @@
 use crate::backend::{Backend, Cost, Unfit};
 use crate::plan::{Entries, Level, LevelId, Part, Plan, Reg, Step, Then};
 use crate::rules::{Field, Interval, Table, max_of};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 
 /// A set of rules, by index: bit `i` is rule `i`.
@@ -40,6 +40,69 @@ fn first(bits: &Bits) -> Option<usize> {
         .enumerate()
         .find(|(_, w)| **w != 0)
         .map(|(i, w)| i * 64 + w.trailing_zeros() as usize)
+}
+
+/// The first rule in both `a` and `b`, without making their intersection.
+fn first_and(a: &Bits, b: &Bits) -> Option<usize> {
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .find(|(_, (x, y))| *x & *y != 0)
+        .map(|(i, (x, y))| i * 64 + (x & y).trailing_zeros() as usize)
+}
+
+/// A join's depth-first walk over one rule's tuples of classes (`Planner::join_each`).
+struct Walk<'w> {
+    groups: &'w [Group],
+    /// Per depth, the rules that hold whatever the fields not yet looked at are.
+    universals: &'w [Bits],
+    /// Tuples left to consider before giving up ([`Options::max_product`]).
+    budget: usize,
+}
+
+impl Walk<'_> {
+    /// Extend the tuple `picked[..g]`, whose classes share `shared[g]`, by each class of group
+    /// `g` holding `rule` (`lists[g]`), pruning a partial tuple once an earlier rule holds in
+    /// it whatever the remaining groups' classes are (it would be first, not `rule`); `emit`
+    /// each whole tuple whose first shared rule is `rule`. `false` if the budget ran out or
+    /// `emit` asked to stop.
+    fn from(
+        &mut self,
+        g: usize,
+        rule: usize,
+        lists: &[&[u32]],
+        shared: &mut [Bits],
+        picked: &mut [u32],
+        emit: &mut dyn FnMut(&[u32]) -> bool,
+    ) -> bool {
+        for &id in lists[g] {
+            let Some(left) = self.budget.checked_sub(1) else {
+                return false;
+            };
+            self.budget = left;
+            let (before, after) = shared.split_at_mut(g + 1);
+            let next = &mut after[0];
+            for ((n, a), b) in next
+                .iter_mut()
+                .zip(&before[g])
+                .zip(&self.groups[g].classes[id as usize])
+            {
+                *n = a & b;
+            }
+            if first_and(next, &self.universals[g]).is_some_and(|winner| winner < rule) {
+                continue;
+            }
+            picked[g] = id;
+            if g + 1 == self.groups.len() {
+                if first(&shared[g + 1]) == Some(rule) && !emit(picked) {
+                    return false;
+                }
+            } else if !self.from(g + 1, rule, lists, shared, picked, emit) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// The most common of `items`.
@@ -148,7 +211,14 @@ pub enum Refusal {
         /// At least how many.
         levels: usize,
     },
+    /// An earlier candidate made the same field levels with the same options for the rest:
+    /// the same plan.
+    Same,
 }
+
+/// What decides a plan once its field levels are made: each level's name, key and entries, and
+/// the options the rest depends on. Two candidates alike in it make the same plan.
+type Signature = (Vec<(String, Vec<Part>, usize)>, bool, usize, usize, bool);
 
 /// What a stage of the plan came to, for sizing.
 #[derive(Clone, Debug)]
@@ -539,55 +609,48 @@ impl<'t, A: Clone + Eq + Hash> Planner<'t, A> {
         emit: &mut dyn FnMut(&[u32], &A) -> bool,
     ) -> bool {
         let default = self.table.default.clone();
-        // Rule -> the classes holding it, per group.
-        let holders: Vec<HashMap<usize, Vec<u32>>> = groups
+        // Rule -> the classes holding it, per group: dense, by rule.
+        let rules = self.table.rules.len();
+        let holders: Vec<Vec<Vec<u32>>> = groups
             .iter()
             .map(|g| {
-                let mut index: HashMap<usize, Vec<u32>> = HashMap::new();
+                let mut index: Vec<Vec<u32>> = vec![Vec::new(); rules];
                 for (id, bits) in g.classes.iter().enumerate() {
                     for rule in ones(bits) {
-                        index
-                            .entry(rule)
-                            .or_default()
-                            .push(u32::try_from(id).unwrap_or(u32::MAX));
+                        if let Some(holding) = index.get_mut(rule) {
+                            holding.push(u32::try_from(id).unwrap_or(u32::MAX));
+                        }
                     }
                 }
                 index
             })
             .collect();
-        let mut budget = self.options.max_product;
+        // Per depth: the rules that hold whatever the fields not yet looked at are.
+        let universals: Vec<Bits> = (0..groups.len())
+            .map(|g| {
+                let covered = groups[..=g].iter().fold(0, |c, group| c | group.covered);
+                self.universal_outside(covered).clone()
+            })
+            .collect();
+        // Per depth, the rules the classes picked so far share; reused, not allocated per tuple.
+        let mut shared: Vec<Bits> = vec![vec![u64::MAX; self.words]; groups.len() + 1];
+        let mut picked = vec![0u32; groups.len()];
+        let mut walk = Walk {
+            groups,
+            universals: &universals,
+            budget: self.options.max_product,
+        };
         for (rule, r) in self.table.rules.iter().enumerate() {
             if r.action == default {
                 continue;
             }
-            let lists: Option<Vec<&Vec<u32>>> = holders.iter().map(|h| h.get(&rule)).collect();
-            let Some(lists) = lists else { continue };
-            // Depth first over the groups, pruning a partial tuple once an earlier rule holds
-            // in it whatever the remaining groups' classes are (it would be first, not `rule`).
-            let mut stack: Vec<(usize, Bits, Vec<u32>)> =
-                vec![(0, vec![u64::MAX; self.words], Vec::new())];
-            while let Some((g, bits, picked)) = stack.pop() {
-                if g == groups.len() {
-                    if first(&bits) == Some(rule) && !emit(&picked, &r.action) {
-                        return false;
-                    }
-                    continue;
-                }
-                let covered = groups[..=g].iter().fold(0, |c, group| c | group.covered);
-                for &id in lists[g] {
-                    let Some(left) = budget.checked_sub(1) else {
-                        return false;
-                    };
-                    budget = left;
-                    let next = and(&bits, &groups[g].classes[id as usize]);
-                    let decided = first(&and(&next, self.universal_outside(covered)));
-                    if decided.is_some_and(|winner| winner < rule) {
-                        continue;
-                    }
-                    let mut picked = picked.clone();
-                    picked.push(id);
-                    stack.push((g + 1, next, picked));
-                }
+            let lists: Vec<&[u32]> = holders.iter().map(|h| h[rule].as_slice()).collect();
+            if lists.iter().any(|l| l.is_empty()) {
+                continue;
+            }
+            let mut emit_rule = |picked: &[u32]| emit(picked, &r.action);
+            if !walk.from(0, rule, &lists, &mut shared, &mut picked, &mut emit_rule) {
+                return false;
             }
         }
         true
@@ -605,14 +668,26 @@ impl<'t, A: Clone + Eq + Hash> Planner<'t, A> {
         let key: Vec<Part> = groups.iter().filter_map(|g| g.reg.map(Part::Reg)).collect();
         let mut entries = Entries::for_key(&key, &self.table.fields);
         let budget = self.options.max_entries.saturating_sub(self.total);
+        let mut values: Vec<u128> = Vec::with_capacity(groups.len());
+        // An entry's step is its action's: a few, interned once each.
+        let mut ids: Vec<(A, u32)> = Vec::new();
         let done = self.join_each(groups, &mut |picked, action| {
-            let key: Vec<u128> = groups
-                .iter()
-                .zip(picked)
-                .filter(|(group, _)| group.reg.is_some())
-                .map(|(_, &id)| u128::from(id))
-                .collect();
-            entries.insert(&key, Step::done(action.clone()));
+            values.clear();
+            values.extend(
+                groups
+                    .iter()
+                    .zip(picked)
+                    .filter(|(group, _)| group.reg.is_some())
+                    .map(|(_, &id)| u128::from(id)),
+            );
+            let id = if let Some((_, id)) = ids.iter().find(|(a, _)| a == action) {
+                *id
+            } else {
+                let id = entries.intern(Step::done(action.clone()));
+                ids.push((action.clone(), id));
+                id
+            };
+            entries.insert_interned(&values, id);
             entries.len() <= budget
         });
         if !done {
@@ -1065,6 +1140,16 @@ pub fn plan<A: Clone + Eq + Hash>(
     table: &Table<A>,
     options: &Options,
 ) -> Result<(Plan<A>, Vec<Stage>), Refusal> {
+    plan_unless(table, options, &mut HashSet::new())
+}
+
+/// [`plan`], refused ([`Refusal::Same`]) if its field levels' [`Signature`] is in `seen`; else
+/// it is added.
+fn plan_unless<A: Clone + Eq + Hash>(
+    table: &Table<A>,
+    options: &Options,
+    seen: &mut HashSet<Signature>,
+) -> Result<(Plan<A>, Vec<Stage>), Refusal> {
     table.check().map_err(Refusal::Malformed)?;
     let fields: Vec<Field> = table.fields.clone();
     let mut planner = Planner::new(table, options);
@@ -1079,6 +1164,20 @@ pub fn plan<A: Clone + Eq + Hash>(
         }
     }
     planner.within_budget()?;
+    let signature: Signature = (
+        planner
+            .levels
+            .iter()
+            .map(|l| (l.name.clone(), l.key.clone(), l.entries.len()))
+            .collect(),
+        options.join,
+        options.dense,
+        options.max_product,
+        options.fuse,
+    );
+    if !seen.insert(signature) {
+        return Err(Refusal::Same);
+    }
     // The field levels are on the chain, and so is at least one more level if two groups have
     // classes to combine.
     let combining = usize::from(groups.iter().filter(|g| g.reg.is_some()).count() > 1);
@@ -1174,11 +1273,18 @@ pub enum NoFit {
 /// ([`crate::cut`]). Below it, a cut's extra groups and lookup aren't worth planning for.
 pub const CUT_ABOVE: u128 = 20_000;
 
+/// The weight per rule past which a plan has a cross product to tame, so [`plan_within`] tries
+/// cutting it. A plan of field levels and a join of single classes takes a few entries a rule
+/// (exact ACLs: about 3 a rule, `notes/.../slice1-step5/RESULTS.md`, "rule counts"), which no
+/// cut improves on; ranges' and prefixes' cross products take hundreds to thousands a rule.
+pub const CUT_PER_RULE: u128 = 16;
+
 /// The buckets a cut [`plan_within`] tries may have: each is a few groups.
 pub const CUT_BUCKETS: usize = 256;
 
 /// The plan of `table` that weighs least on `backend`, of the whole table's ([`plan_whole`])
-/// and, if the defaults' plan weighs past [`CUT_ABOVE`] or doesn't fit, the table's cuts'
+/// and, if the defaults' plan weighs past [`CUT_ABOVE`] and [`CUT_PER_RULE`] a rule, or doesn't
+/// fit, the table's cuts'
 /// ([`crate::cut::shapes`]): a front level on a few fields' top bits, then a plan per bucket.
 /// Cutting tames the cross product of two fields' classes when the rules don't wildcard the cut
 /// field. The cuts are tried before the whole table's other candidates, so that those give up
@@ -1194,14 +1300,27 @@ where
     B: Backend + Sync,
 {
     let mut candidates = whole_candidates(table).into_iter();
-    let mut why = None;
-    let mut best = best_of(table, backend, candidates.by_ref().take(1), None, &mut why);
-    if best
-        .as_ref()
-        .is_none_or(|(_, _, weight)| *weight > CUT_ABOVE)
-    {
-        for cuts in crate::cut::shapes(table, CUT_BUCKETS) {
-            let Ok((plan, cost)) = crate::cut::plan(table, &cuts, backend, CUT_BUCKETS) else {
+    let (mut why, mut seen) = (None, HashSet::new());
+    // Is the table heavy: past `CUT_ABOVE`, and past `CUT_PER_RULE` a rule (a cross product
+    // to tame, not a plan linear in its rules)? The defaults' plan, its entries capped there: a
+    // heavy table's is given up after that many, where planning it whole could take seconds. A
+    // plan within the cap is whole, and kept.
+    let heavy = CUT_ABOVE.max(CUT_PER_RULE.saturating_mul(table.rules.len() as u128));
+    let mut probe = candidates.next().unwrap_or_default();
+    probe.max_entries = usize::try_from(heavy).unwrap_or(usize::MAX);
+    let mut probe_seen = HashSet::new();
+    let mut best = best_of(table, backend, [probe], None, &mut None, &mut probe_seen);
+    if best.as_ref().is_none_or(|(_, _, weight)| *weight > heavy) {
+        // Heavy, or no fit: the defaults are planned again below, uncapped.
+        best = None;
+        candidates = whole_candidates(table).into_iter();
+        // Fewest buckets first: a light cut early lets the others give up early.
+        let mut shapes = crate::cut::shapes(table, CUT_BUCKETS);
+        shapes.sort_by_key(|cuts| cuts.iter().map(|c| u32::from(c.bits)).sum::<u32>());
+        for cuts in shapes {
+            let to_beat = best.as_ref().map(|(_, _, weight)| *weight);
+            let Ok((plan, cost)) = crate::cut::plan(table, &cuts, backend, CUT_BUCKETS, to_beat)
+            else {
                 continue;
             };
             let weight = backend.weigh(&cost);
@@ -1212,8 +1331,10 @@ where
                 best = Some((plan, cost, weight));
             }
         }
+    } else {
+        seen = probe_seen;
     }
-    best_of(table, backend, candidates, best, &mut why)
+    best_of(table, backend, candidates, best, &mut why, &mut seen)
         .map(|(plan, cost, _)| (plan, cost))
         .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
 }
@@ -1242,9 +1363,16 @@ pub fn plan_whole<A: Clone + Eq + Hash, B: Backend>(
     backend: &B,
 ) -> Result<(Plan<A>, Cost), NoFit> {
     let mut why = None;
-    best_of(table, backend, whole_candidates(table), None, &mut why)
-        .map(|(plan, cost, _)| (plan, cost))
-        .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
+    best_of(
+        table,
+        backend,
+        whole_candidates(table),
+        None,
+        &mut why,
+        &mut HashSet::new(),
+    )
+    .map(|(plan, cost, _)| (plan, cost))
+    .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
 }
 
 /// The best of `best` and the plans `candidates` make of `table` that `backend` can run, and its
@@ -1256,6 +1384,7 @@ fn best_of<A: Clone + Eq + Hash, B: Backend>(
     candidates: impl IntoIterator<Item = Options>,
     mut best: Option<(Plan<A>, Cost, u128)>,
     why: &mut Option<NoFit>,
+    seen: &mut HashSet<Signature>,
 ) -> Option<(Plan<A>, Cost, u128)> {
     for mut options in candidates {
         options.max_path = backend.max_path();
@@ -1263,8 +1392,9 @@ fn best_of<A: Clone + Eq + Hash, B: Backend>(
             let weight = usize::try_from(*weight).unwrap_or(usize::MAX);
             options.max_entries = options.max_entries.min(weight);
         }
-        let plan = match plan(table, &options) {
+        let plan = match plan_unless(table, &options, seen) {
             Ok((plan, _)) => plan,
+            Err(Refusal::Same) => continue,
             Err(refusal) => {
                 why.get_or_insert(NoFit::Refused(refusal));
                 continue;

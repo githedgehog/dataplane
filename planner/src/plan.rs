@@ -14,6 +14,62 @@
 
 use crate::rules::{Field, max_of};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A fast hasher for the planner's own maps, keyed by packed keys and steps: a multiply-rotate
+/// mix of 64-bit words, finished as `splitmix64` is. Not resistant to chosen keys (std's `SipHash`
+/// is), which a planner of an operator's configuration doesn't need; `SipHash` was a fifth of
+/// planning time.
+#[derive(Clone, Copy, Default)]
+pub struct Mix(u64);
+
+impl Mix {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.add(u64::from(n));
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // its halves
+    fn write_u128(&mut self, n: u128) {
+        self.add(n as u64);
+        self.add((n >> 64) as u64);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// A map hashed by [`Mix`].
+pub type MixMap<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 
 /// A level, by index into [`Plan::levels`].
 pub type LevelId = usize;
@@ -95,9 +151,9 @@ pub struct Entries<A> {
     /// Per key part: how far right to shift its value, how many bits it keeps, and whether it is
     /// a register (whose value must fit, not be masked).
     parts: Vec<(u32, u32, bool)>,
-    map: HashMap<u128, u32>,
+    map: MixMap<u128, u32>,
     steps: Vec<Step<A>>,
-    index: HashMap<Step<A>, u32>,
+    index: MixMap<Step<A>, u32>,
 }
 
 impl<A> Entries<A> {
@@ -123,9 +179,9 @@ impl<A> Entries<A> {
         assert!(bits <= 128, "a key of {bits} bits does not pack into 128");
         Entries {
             parts,
-            map: HashMap::new(),
+            map: MixMap::default(),
             steps: Vec::new(),
-            index: HashMap::new(),
+            index: MixMap::default(),
         }
     }
 
@@ -247,12 +303,37 @@ impl<A> Entries<A> {
             parts: self.parts,
             map: self.map,
             steps: self.steps.into_iter().map(f).collect(),
-            index: HashMap::new(),
+            index: MixMap::default(),
         }
     }
 }
 
 impl<A: Clone + Eq + std::hash::Hash> Entries<A> {
+    /// The id of `step` among the entries' steps, added if new: for [`Entries::insert_interned`],
+    /// to add many entries of a few steps without hashing a step each.
+    pub fn intern(&mut self, step: Step<A>) -> u32 {
+        if self.index.is_empty() && !self.steps.is_empty() {
+            self.index = self
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
+                .collect();
+        }
+        let next = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        *self.index.entry(step.clone()).or_insert_with(|| {
+            self.steps.push(step);
+            next
+        })
+    }
+
+    /// Add (or replace) the entry for `values`, its step one [`Entries::intern`] gave.
+    pub fn insert_interned(&mut self, values: &[u128], id: u32) {
+        debug_assert!((id as usize) < self.steps.len(), "a step of these entries");
+        let key = self.pack(values);
+        self.map.insert(key, id);
+    }
+
     /// Add (or replace) the entry for `values`.
     pub fn insert(&mut self, values: &[u128], step: Step<A>) {
         if self.index.is_empty() && !self.steps.is_empty() {
