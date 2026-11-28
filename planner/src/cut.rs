@@ -312,6 +312,10 @@ where
     let buckets = cut(table, cuts, limit).map_err(NoCut::Uncut)?;
     let behind = backend.reserving(1);
     let next = AtomicUsize::new(0);
+    // Levels planned so far, the front's included: past the backend's groups, the cut is given
+    // up as soon as the workers see it.
+    let groups = AtomicUsize::new(1);
+    let cap = backend.max_groups();
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(buckets.len().max(1));
@@ -321,9 +325,16 @@ where
                 s.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
+                        if groups.load(Ordering::Relaxed) > cap {
+                            break;
+                        }
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(b) = buckets.get(i) else { break };
-                        mine.push((i, rfc::plan_whole(&b.table, &behind).map(|(p, _)| p)));
+                        let plan = rfc::plan_whole(&b.table, &behind).map(|(p, _)| p);
+                        if let Ok(p) = &plan {
+                            groups.fetch_add(p.levels.len(), Ordering::Relaxed);
+                        }
+                        mine.push((i, plan));
                     }
                     mine
                 })
@@ -334,6 +345,10 @@ where
             .flat_map(|w| w.join().unwrap_or_default())
             .collect()
     });
+    let have = groups.load(Ordering::Relaxed);
+    if have > cap {
+        return Err(NoCut::Unfit(Unfit::Groups { have, cap }));
+    }
     if planned.len() != buckets.len() {
         // A worker panicked: its buckets have no plan.
         return Err(NoCut::Bucket(NoFit::Refused(Refusal::Entries {

@@ -103,6 +103,18 @@ pub trait Backend {
     where
         Self: Sized;
 
+    /// The most levels a packet may pass here: a planner may give up on a plan sure to pass
+    /// more. By default, any.
+    fn max_path(&self) -> usize {
+        usize::MAX
+    }
+
+    /// The most levels (tables) one plan may have here: a planner may give up on a plan sure to
+    /// have more. By default, any.
+    fn max_groups(&self) -> usize {
+        usize::MAX
+    }
+
     /// How much a plan costing `cost` weighs here, to choose between plans that fit: lighter is
     /// better. Never less than its entries (a planner may give up on a candidate once its
     /// entries pass the best weight so far). By default, its entries.
@@ -160,6 +172,14 @@ impl Backend for Mlx5 {
             tables_per_packet: self.tables_per_packet.saturating_sub(levels),
             ..self.clone()
         }
+    }
+
+    fn max_path(&self) -> usize {
+        self.tables_per_packet
+    }
+
+    fn max_groups(&self) -> usize {
+        self.groups
     }
 
     fn assess<A: Clone>(&self, plan: &Plan<A>) -> Result<Cost, Unfit> {

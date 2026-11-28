@@ -105,6 +105,10 @@ pub struct Options {
     /// The entries a plan may have in all: past it, the plan is refused (and a join given up
     /// for pairwise combination). At about 32 bytes an entry, 16M is half a gigabyte.
     pub max_entries: usize,
+    /// The most levels a packet may pass: a plan sure to pass more is refused as soon as it is
+    /// (every level of an RFC plan is on one chain, so the levels made so far are a lower bound
+    /// on its worst path).
+    pub max_path: usize,
 }
 
 impl Default for Options {
@@ -117,6 +121,7 @@ impl Default for Options {
             fuse: true,
             join: true,
             max_entries: 16 << 20,
+            max_path: usize::MAX,
         }
     }
 }
@@ -137,6 +142,11 @@ pub enum Refusal {
     Entries {
         /// How many it had when refused.
         entries: usize,
+    },
+    /// The plan would pass more than [`Options::max_path`] levels.
+    Path {
+        /// At least how many.
+        levels: usize,
     },
 }
 
@@ -1069,6 +1079,14 @@ pub fn plan<A: Clone + Eq + Hash>(
         }
     }
     planner.within_budget()?;
+    // The field levels are on the chain, and so is at least one more level if two groups have
+    // classes to combine.
+    let combining = usize::from(groups.iter().filter(|g| g.reg.is_some()).count() > 1);
+    if planner.levels.len() + combining > options.max_path {
+        return Err(Refusal::Path {
+            levels: planner.levels.len() + combining,
+        });
+    }
     // One join over every group, if its enumeration is small enough; else combine pairwise.
     if options.join
         && groups.iter().filter(|g| g.reg.is_some()).count() > 2
@@ -1093,6 +1111,11 @@ pub fn plan<A: Clone + Eq + Hash>(
         let a = groups.remove(best.1);
         groups.push(planner.combine(&a, &b)?);
         planner.within_budget()?;
+        if planner.levels.len() + usize::from(groups.len() > 1) > options.max_path {
+            return Err(Refusal::Path {
+                levels: planner.levels.len(),
+            });
+        }
     }
     // Empty if joined: the join ends with the action.
     let last = groups.pop();
@@ -1155,9 +1178,11 @@ pub const CUT_ABOVE: u128 = 20_000;
 pub const CUT_BUCKETS: usize = 256;
 
 /// The plan of `table` that weighs least on `backend`, of the whole table's ([`plan_whole`])
-/// and, past [`CUT_ABOVE`] or if that doesn't fit, the table's cuts' ([`crate::cut::shapes`]):
-/// a front level on a few fields' top bits, then a plan per bucket. Cutting tames the cross
-/// product of two fields' classes when the rules don't wildcard the cut field.
+/// and, if the defaults' plan weighs past [`CUT_ABOVE`] or doesn't fit, the table's cuts'
+/// ([`crate::cut::shapes`]): a front level on a few fields' top bits, then a plan per bucket.
+/// Cutting tames the cross product of two fields' classes when the rules don't wildcard the cut
+/// field. The cuts are tried before the whole table's other candidates, so that those give up
+/// as soon as they pass the best cut's weight.
 ///
 /// # Errors
 ///
@@ -1168,32 +1193,38 @@ where
     A: Clone + Eq + Hash + Send + Sync,
     B: Backend + Sync,
 {
-    let whole = plan_whole(table, backend);
-    let mut best = match whole {
-        Ok((plan, cost)) => {
+    let mut candidates = whole_candidates(table).into_iter();
+    let mut why = None;
+    let mut best = best_of(table, backend, candidates.by_ref().take(1), None, &mut why);
+    if best
+        .as_ref()
+        .is_none_or(|(_, _, weight)| *weight > CUT_ABOVE)
+    {
+        for cuts in crate::cut::shapes(table, CUT_BUCKETS) {
+            let Ok((plan, cost)) = crate::cut::plan(table, &cuts, backend, CUT_BUCKETS) else {
+                continue;
+            };
             let weight = backend.weigh(&cost);
-            if weight <= CUT_ABOVE {
-                return Ok((plan, cost));
+            let better = best
+                .as_ref()
+                .is_none_or(|(_, b, w)| (weight, cost.worst_path) < (*w, b.worst_path));
+            if better {
+                best = Some((plan, cost, weight));
             }
-            Some((plan, cost, weight))
-        }
-        Err(_) => None,
-    };
-    for cuts in crate::cut::shapes(table, CUT_BUCKETS) {
-        let Ok((plan, cost)) = crate::cut::plan(table, &cuts, backend, CUT_BUCKETS) else {
-            continue;
-        };
-        let weight = backend.weigh(&cost);
-        let better = best
-            .as_ref()
-            .is_none_or(|(_, b, w)| (weight, cost.worst_path) < (*w, b.worst_path));
-        if better {
-            best = Some((plan, cost, weight));
         }
     }
-    match best {
-        Some((plan, cost, _)) => Ok((plan, cost)),
-        None => plan_whole(table, backend),
+    best_of(table, backend, candidates, best, &mut why)
+        .map(|(plan, cost, _)| (plan, cost))
+        .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
+}
+
+/// The whole table's candidates: the defaults alone for a table of no rules (every candidate
+/// plans its default action alone), else [`candidates`].
+fn whole_candidates<A>(table: &Table<A>) -> Vec<Options> {
+    if table.rules.is_empty() {
+        vec![Options::default()]
+    } else {
+        candidates()
     }
 }
 
@@ -1210,15 +1241,24 @@ pub fn plan_whole<A: Clone + Eq + Hash, B: Backend>(
     table: &Table<A>,
     backend: &B,
 ) -> Result<(Plan<A>, Cost), NoFit> {
-    // No rules: every candidate plans the default action alone.
-    let candidates = if table.rules.is_empty() {
-        vec![Options::default()]
-    } else {
-        candidates()
-    };
-    let mut best: Option<(Plan<A>, Cost, u128)> = None;
-    let mut why: Option<NoFit> = None;
+    let mut why = None;
+    best_of(table, backend, whole_candidates(table), None, &mut why)
+        .map(|(plan, cost, _)| (plan, cost))
+        .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
+}
+
+/// The best of `best` and the plans `candidates` make of `table` that `backend` can run, and its
+/// weight. Each candidate is capped at the best weight so far, and within `backend`'s path.
+/// `why` keeps why candidates failed: an unfit plan says more than a refusal.
+fn best_of<A: Clone + Eq + Hash, B: Backend>(
+    table: &Table<A>,
+    backend: &B,
+    candidates: impl IntoIterator<Item = Options>,
+    mut best: Option<(Plan<A>, Cost, u128)>,
+    why: &mut Option<NoFit>,
+) -> Option<(Plan<A>, Cost, u128)> {
     for mut options in candidates {
+        options.max_path = backend.max_path();
         if let Some((_, _, weight)) = &best {
             let weight = usize::try_from(*weight).unwrap_or(usize::MAX);
             options.max_entries = options.max_entries.min(weight);
@@ -1233,9 +1273,8 @@ pub fn plan_whole<A: Clone + Eq + Hash, B: Backend>(
         let cost = match backend.assess(&plan) {
             Ok(cost) => cost,
             Err(unfit) => {
-                // A refusal of the defaults' says less than an unfit plan: keep the unfit one.
                 if !matches!(why, Some(NoFit::Unfit(_))) {
-                    why = Some(NoFit::Unfit(unfit));
+                    *why = Some(NoFit::Unfit(unfit));
                 }
                 continue;
             }
@@ -1248,6 +1287,5 @@ pub fn plan_whole<A: Clone + Eq + Hash, B: Backend>(
             best = Some((plan, cost, weight));
         }
     }
-    best.map(|(plan, cost, _)| (plan, cost))
-        .ok_or_else(|| why.unwrap_or(NoFit::Refused(Refusal::Entries { entries: 0 })))
+    best
 }

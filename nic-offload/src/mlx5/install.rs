@@ -1162,10 +1162,11 @@ impl<'t> Port<'t> {
             .collect()
     }
 
-    /// How many installed rules have a role `which` accepts.
+    /// How many rules of the bank last reconciled (the target: banked, it is installed before
+    /// the selector turns to it) have a role `which` accepts.
     #[must_use]
     pub fn installed(&self, which: impl Fn(Role) -> bool) -> usize {
-        self.vpcs[bank(self.active)]
+        self.vpcs[bank(self.target)]
             .values()
             .flat_map(|g| &g.rules)
             .filter(|(role, _)| which(*role))
@@ -1845,7 +1846,7 @@ fn installed(port_name: &str, port: &Port<'_>, program: Option<&Program>, decap:
             port.installed(|role| matches!(role, Role::Deny(_))),
             port.installed(|role| matches!(role, Role::Acl(_))),
             port.installed(|role| matches!(role, Role::Police(_))),
-            port.vpcs[bank(port.active)].len(),
+            port.vpcs[bank(port.target)].len(),
         );
     }
     if decap && program.is_some() && !port.vpcs[bank(port.active)].is_empty() {
