@@ -110,6 +110,21 @@ impl Set {
         self.0.len() == 1 && self.0[0].lo == 0 && self.0[0].hi == max_of(width)
     }
 
+    /// The set's values within `lo..=hi`: `None` if there are none.
+    #[must_use]
+    pub fn clip(&self, lo: u128, hi: u128) -> Option<Set> {
+        let kept: Vec<Interval> = self
+            .0
+            .iter()
+            .filter(|iv| iv.hi >= lo && iv.lo <= hi)
+            .map(|iv| Interval {
+                lo: iv.lo.max(lo),
+                hi: iv.hi.min(hi),
+            })
+            .collect();
+        (!kept.is_empty()).then_some(Set(kept))
+    }
+
     /// The intervals.
     #[must_use]
     pub fn intervals(&self) -> &[Interval] {

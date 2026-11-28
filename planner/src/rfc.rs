@@ -1119,12 +1119,14 @@ pub fn plan<A: Clone + Eq + Hash>(
 /// eight bits (ports too) as prefix lengths, each a level of its own (a longest-prefix match:
 /// a range becomes a few prefixes, not every value), with less or more of them expanded back
 /// together, joined or combined pairwise. Expansion trades entries for levels; a join trades a
-/// cross product's entries for fewer levels.
+/// cross product's entries for fewer levels. The expansion caps are absolute, so small ones
+/// (256, 1024) are there for small tables (a cut's buckets): under a large cap, a table of a
+/// few rules expands its ports almost back to exact values.
 #[must_use]
 pub fn candidates() -> Vec<Options> {
     let mut candidates = vec![Options::default()];
     for join in [false, true] {
-        for expand in [1 << 12, 0, 1 << 16, 1 << 20] {
+        for expand in [1 << 12, 0, 1 << 8, 1 << 10, 1 << 16, 1 << 20] {
             candidates.push(Options {
                 narrow: 8,
                 expand,

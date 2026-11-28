@@ -950,3 +950,64 @@ fn plan_within_is_exact_and_no_heavier_than_the_defaults() {
         }
     }
 }
+
+/// A cut table, each bucket planned on its own, means what the table means: a key in no bucket
+/// takes the default, one in a bucket what that bucket's plan says.
+#[test]
+fn cut_buckets_plan_exactly() {
+    use crate::cut::{Cut, bucket_of, cut};
+    let (sport, dport, src) = (3, 4, 1);
+    let shapes: [&[Cut]; 4] = [
+        &[Cut {
+            field: sport,
+            bits: 3,
+        }],
+        &[Cut {
+            field: dport,
+            bits: 5,
+        }],
+        &[
+            Cut {
+                field: sport,
+                bits: 2,
+            },
+            Cut {
+                field: dport,
+                bits: 2,
+            },
+        ],
+        &[Cut {
+            field: src,
+            bits: 28,
+        }],
+    ];
+    for family in [
+        Family::Exact,
+        Family::Ranges,
+        Family::Prefixes,
+        Family::Mixed,
+    ] {
+        for seed in 0..2 {
+            let table = acl(family, 60, seed);
+            for cuts in shapes {
+                let buckets = cut(&table, cuts, 1 << 12).expect("cut");
+                let plans: Vec<_> = buckets
+                    .iter()
+                    .map(|b| plan(&b.table, &Options::default()).expect("a plan").0)
+                    .collect();
+                let mut rng = Lcg::new(seed);
+                for key in probes(&table, &mut rng, 400) {
+                    let want = *table.first_match(&key);
+                    let got = match bucket_of(&buckets, cuts, &key) {
+                        None => table.default,
+                        Some(b) => {
+                            let i = buckets.iter().position(|x| x.at == b.at).unwrap();
+                            plans[i].run(&key).action
+                        }
+                    };
+                    assert_eq!(want, got, "{family:?} seed {seed} {cuts:?} key {key:x?}");
+                }
+            }
+        }
+    }
+}

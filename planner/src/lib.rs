@@ -19,6 +19,7 @@
 //! - [`plan`]: the output, levels of exact tables over masked fields and class registers, and
 //!   its reference semantics ([`plan::Plan::run`]).
 //! - [`rfc`]: the first strategy, recursive flow classification with verdict-aware truncation.
+//! - [`cut`]: a table cut into buckets by a few fields' top bits, each planned on its own.
 //! - [`banks`]: two generations' plans in one, sharing the levels that didn't change.
 //! - [`backend`]: what a plan costs on a backend, and whether it fits (mlx5, software).
 //! - [`guard`]: a plan per tenant behind a guard level, each tenant falling back alone.
@@ -27,6 +28,7 @@
 
 pub mod backend;
 pub mod banks;
+pub mod cut;
 pub mod generate;
 pub mod guard;
 pub mod plan;
