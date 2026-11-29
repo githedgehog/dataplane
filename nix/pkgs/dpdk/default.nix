@@ -51,6 +51,11 @@ stdenv.mkDerivation {
     # Check MSI-X capacity before allocating eventfds: some PMDs ignore later enable failures,
     # preventing callers from detecting unusable interrupts and falling back to polling.
     ./patches/vfio-msix-vector-capacity.patch
+    # mlx5 implements no tx_queue_count, and its tx_descriptor_status counts the mbufs it holds,
+    # not the WQEs the NIC has yet to read: a fully inlined packet's mbuf is freed when it is
+    # posted, so a queue of inlined packets reads as done. Count uncompleted WQEBBs instead, for
+    # evidence that a TX queue drained (retiring NIC encap contexts, slice 2). Not upstreamed yet.
+    ./patches/mlx5-tx-queue-count.patch
   ];
 
   postPatch = ''

@@ -18,7 +18,8 @@
 //!   counting into `new`; nothing is sent for it, so anything `new` counts leaked.
 //!
 //! `drain_probe <pci> <frame bytes> <descriptors> [<extra mlx5 devargs>]`, e.g.
-//! `,txqs_min_inline=0,txq_inline_max=512` to make mlx5 inline whole frames.
+//! `,txqs_min_inline=0` to make mlx5 inline whole frames. `DRAIN_EVIDENCE=count` waits on
+//! `TxQueue::used` (`rte_eth_tx_queue_count`) instead of descriptor status.
 
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,8 @@ const ENCAP_GROUP: FlowGroup = FlowGroup(1);
 const ROUNDS: usize = 20;
 /// Bytes of each frame written: its headers.
 const HEAD: usize = 64;
+/// How long to wait for drain evidence.
+const WAIT: Duration = Duration::from_millis(200);
 const SETTLE: Duration = Duration::from_millis(20);
 
 /// VXLAN outer headers to `remote` (last octet) with `vni`; the NIC fills lengths and checksum.
@@ -98,6 +101,8 @@ fn main() {
     let frame_len: usize = args.get(2).expect(usage).parse().expect(usage);
     let descriptors: u16 = args.get(3).expect(usage).parse().expect(usage);
     let extra = args.get(4).cloned().unwrap_or_default();
+    // Evidence: `count` (rte_eth_tx_queue_count) or, by default, descriptor status.
+    let by_count = std::env::var("DRAIN_EVIDENCE").is_ok_and(|v| v == "count");
     let eal = dpdk::eal::init([
         "--in-memory".to_string(),
         "--lcores".to_string(),
@@ -243,7 +248,12 @@ fn main() {
     let dropped = || catch_all.counts().map_or(u64::MAX, |c| c.packets);
 
     println!(
-        "frame {frame_len} B, {descriptors} descriptors, devargs '{extra}', {ROUNDS} rounds per arm"
+        "frame {frame_len} B, {descriptors} descriptors, devargs '{extra}', {ROUNDS} rounds per arm, evidence by {}",
+        if by_count {
+            "queue count"
+        } else {
+            "descriptor status"
+        }
     );
     for arm in [
         Arm::Immediate,
@@ -256,6 +266,8 @@ fn main() {
         let mut posted = 0;
         let mut pending_after_fill = 0;
         let mut full = 0;
+        let mut timeouts = 0;
+        let mut last_used = None;
         let mut drain_us = Vec::new();
         let mut destroy_us = Vec::new();
         for _ in 0..ROUNDS {
@@ -296,7 +308,18 @@ fn main() {
             }
             if matches!(arm, Arm::Evidence | Arm::EvidenceReuse) {
                 let start = Instant::now();
-                while tx.pending(0) == Some(true) && start.elapsed() < Duration::from_secs(1) {}
+                let busy = |tx: &dpdk::queue::tx::TxQueue<'_>| {
+                    if by_count {
+                        tx.used().is_none_or(|n| n > 0)
+                    } else {
+                        tx.pending(0) == Some(true)
+                    }
+                };
+                while busy(&tx) && start.elapsed() < WAIT {}
+                if start.elapsed() >= WAIT {
+                    timeouts += 1;
+                    last_used = tx.used();
+                }
                 drain_us.push(start.elapsed().as_micros());
             }
             let start = Instant::now();
@@ -327,7 +350,8 @@ fn main() {
         println!(
             "{arm:?}: posted {posted}, delivered {delivered}, caught {caught}, leaked {leaked}, \
              unaccounted {}; ring filled in {full}/{ROUNDS} rounds, pending right after the fill in {pending_after_fill}; \
-             drain wait median {:?} us (max {:?}); rule removal median {:?} us",
+             drain wait median {:?} us (max {:?}), {timeouts} timed out (count then {last_used:?}); \
+             rule removal median {:?} us",
             i128::from(u32::try_from(posted).unwrap_or(u32::MAX))
                 - i128::from(delivered)
                 - i128::from(caught)

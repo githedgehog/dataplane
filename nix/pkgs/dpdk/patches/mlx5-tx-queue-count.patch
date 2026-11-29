@@ -1,0 +1,157 @@
+diff --git a/drivers/net/mlx5/linux/mlx5_os.c b/drivers/net/mlx5/linux/mlx5_os.c
+index a717191..a51253f 100644
+--- a/drivers/net/mlx5/linux/mlx5_os.c
++++ b/drivers/net/mlx5/linux/mlx5_os.c
+@@ -1364,6 +1364,7 @@ mlx5_dev_spawn(struct rte_device *dpdk_dev,
+ 		eth_dev->dev_ops = &mlx5_dev_sec_ops;
+ 		eth_dev->rx_descriptor_status = mlx5_rx_descriptor_status;
+ 		eth_dev->tx_descriptor_status = mlx5_tx_descriptor_status;
++		eth_dev->tx_queue_count = mlx5_tx_queue_count;
+ 		err = mlx5_proc_priv_init(eth_dev);
+ 		if (err)
+ 			return NULL;
+@@ -1745,6 +1746,7 @@ err_secondary:
+ 	eth_dev->dev_ops = &mlx5_dev_ops;
+ 	eth_dev->rx_descriptor_status = mlx5_rx_descriptor_status;
+ 	eth_dev->tx_descriptor_status = mlx5_tx_descriptor_status;
++	eth_dev->tx_queue_count = mlx5_tx_queue_count;
+ 	eth_dev->rx_queue_count = mlx5_rx_queue_count;
+ 	/* Register MAC address. */
+ 	claim_zero(mlx5_mac_addr_add(eth_dev, &mac, 0, 0));
+diff --git a/drivers/net/mlx5/mlx5_devx.c b/drivers/net/mlx5/mlx5_devx.c
+index 4b30a4f..3ef1e07 100644
+--- a/drivers/net/mlx5/mlx5_devx.c
++++ b/drivers/net/mlx5/mlx5_devx.c
+@@ -1655,6 +1655,7 @@ mlx5_txq_devx_obj_new(struct rte_eth_dev *dev, uint16_t idx)
+ 	txq_data->wqes_end = txq_data->wqes + txq_data->wqe_s;
+ 	txq_data->wqe_ci = 0;
+ 	txq_data->wqe_pi = 0;
++	txq_data->wqe_pi_done = 0;
+ 	txq_data->wqe_comp = 0;
+ 	txq_data->wqe_thres = txq_data->wqe_s / MLX5_TX_COMP_THRESH_INLINE_DIV;
+ 	txq_data->qp_db = &txq_obj->sq_obj.db_rec[MLX5_SND_DBR];
+diff --git a/drivers/net/mlx5/mlx5_flow.c b/drivers/net/mlx5/mlx5_flow.c
+index 915ea29..b8dbb0d 100644
+--- a/drivers/net/mlx5/mlx5_flow.c
++++ b/drivers/net/mlx5/mlx5_flow.c
+@@ -8823,6 +8823,7 @@ mlx5_flow_isolate(struct rte_eth_dev *dev,
+ 
+ 	dev->rx_descriptor_status = mlx5_rx_descriptor_status;
+ 	dev->tx_descriptor_status = mlx5_tx_descriptor_status;
++	dev->tx_queue_count = mlx5_tx_queue_count;
+ 
+ 	return 0;
+ }
+diff --git a/drivers/net/mlx5/mlx5_tx.c b/drivers/net/mlx5/mlx5_tx.c
+index 94644bc..6b6f7ec 100644
+--- a/drivers/net/mlx5/mlx5_tx.c
++++ b/drivers/net/mlx5/mlx5_tx.c
+@@ -50,6 +50,7 @@ tx_recover_qp(struct mlx5_txq_ctrl *txq_ctrl)
+ 		return -1;
+ 	txq_ctrl->txq.wqe_ci = 0;
+ 	txq_ctrl->txq.wqe_pi = 0;
++	txq_ctrl->txq.wqe_pi_done = 0;
+ 	txq_ctrl->txq.elts_comp = 0;
+ 	return 0;
+ }
+@@ -153,6 +154,7 @@ mlx5_tx_comp_flush(struct mlx5_txq_data *__rte_restrict txq,
+ 		uint16_t tail;
+ 
+ 		txq->wqe_pi = rte_be_to_cpu_16(last_cqe->wqe_counter);
++		txq->wqe_pi_done = 1;
+ 		tail = txq->fcqs[(txq->cq_ci - 1) & txq->cqe_m];
+ 		if (likely(tail != txq->elts_tail)) {
+ 			mlx5_tx_free_elts(txq, tail);
+@@ -279,6 +281,40 @@ mlx5_tx_descriptor_status(void *tx_queue, uint16_t offset)
+ 	return RTE_ETH_TX_DESC_DONE;
+ }
+ 
++/**
++ * DPDK callback to count the used descriptors of a Tx queue.
++ *
++ * Counts WQEBBs the hardware has not completed, whether or not they hold
++ * mbufs: a fully inlined packet's mbuf is freed when it is posted, but its
++ * WQE (and the metadata in it) waits in the queue like any other. Completions
++ * are requested only every few WQEs, so the count can stay above zero on a
++ * queue that went quiet until the next completion arrives; it never reports
++ * a WQE done that the hardware has not completed.
++ *
++ * @param tx_queue
++ *   The Tx queue.
++ *
++ * @return
++ *   The number of used descriptors (WQEBBs).
++ */
++int
++mlx5_tx_queue_count(void *tx_queue)
++{
++	struct mlx5_txq_data *__rte_restrict txq = tx_queue;
++	uint16_t done;
++
++	mlx5_tx_handle_completion(txq);
++	done = txq->wqe_pi;
++	if (txq->wqe_pi_done) {
++		/* The completion names the start of its WQE: skip past it. */
++		volatile struct mlx5_wqe *wqe = txq->wqes + (done & txq->wqe_m);
++		uint32_t ds = rte_be_to_cpu_32(wqe->cseg.sq_ds) & 0x3F;
++
++		done += RTE_ALIGN(ds, 4) / 4;
++	}
++	return (uint16_t)(txq->wqe_ci - done);
++}
++
+ /*
+  * Array of declared and compiled Tx burst function and corresponding
+  * supported offloads set. The array is used to select the Tx burst
+diff --git a/drivers/net/mlx5/mlx5_tx.h b/drivers/net/mlx5/mlx5_tx.h
+index 016dba0..13a6ede 100644
+--- a/drivers/net/mlx5/mlx5_tx.h
++++ b/drivers/net/mlx5/mlx5_tx.h
+@@ -148,6 +148,7 @@ struct __rte_cache_aligned mlx5_txq_data {
+ 	uint16_t inlen_empw; /* eMPW max packet size to inline. */
+ 	uint16_t inlen_mode; /* Minimal data length to inline. */
+ 	uint8_t tx_aggr_affinity; /* TxQ affinity configuration. */
++	uint8_t wqe_pi_done; /* wqe_pi names a completed WQE. */
+ 	uint32_t qp_num_8s; /* QP number shifted by 8. */
+ 	uint32_t sq_mem_len; /* Length of TxQ for WQEs */
+ 	uint64_t offloads; /* Offloads for Tx Queue. */
+@@ -236,6 +237,7 @@ struct mlx5_external_q *mlx5_ext_txq_get(struct rte_eth_dev *dev, uint16_t idx);
+ 
+ void mlx5_tx_handle_completion(struct mlx5_txq_data *__rte_restrict txq);
+ int mlx5_tx_descriptor_status(void *tx_queue, uint16_t offset);
++int mlx5_tx_queue_count(void *tx_queue);
+ void mlx5_txq_info_get(struct rte_eth_dev *dev, uint16_t queue_id,
+ 		       struct rte_eth_txq_info *qinfo);
+ int mlx5_tx_burst_mode_get(struct rte_eth_dev *dev, uint16_t tx_queue_id,
+diff --git a/drivers/net/mlx5/mlx5_txq.c b/drivers/net/mlx5/mlx5_txq.c
+index 9275efb..bdcc7d8 100644
+--- a/drivers/net/mlx5/mlx5_txq.c
++++ b/drivers/net/mlx5/mlx5_txq.c
+@@ -210,6 +210,7 @@ mlx5_tx_queue_stop_primary(struct rte_eth_dev *dev, uint16_t idx)
+ 	/* Prevent writing new pkts to SQ by setting no free WQE.*/
+ 	txq->wqe_ci = txq->wqe_s;
+ 	txq->wqe_pi = 0;
++	txq->wqe_pi_done = 0;
+ 	txq->elts_comp = 0;
+ 	/* Set the actual queue state. */
+ 	dev->data->tx_queue_state[idx] = RTE_ETH_QUEUE_STATE_STOPPED;
+@@ -278,6 +279,7 @@ mlx5_tx_queue_start_primary(struct rte_eth_dev *dev, uint16_t idx)
+ 		return ret;
+ 	txq_ctrl->txq.wqe_ci = 0;
+ 	txq_ctrl->txq.wqe_pi = 0;
++	txq_ctrl->txq.wqe_pi_done = 0;
+ 	txq_ctrl->txq.elts_comp = 0;
+ 	/* Set the actual queue state. */
+ 	dev->data->tx_queue_state[idx] = RTE_ETH_QUEUE_STATE_STARTED;
+diff --git a/drivers/net/mlx5/windows/mlx5_os.c b/drivers/net/mlx5/windows/mlx5_os.c
+index 4952b67..aae62a6 100644
+--- a/drivers/net/mlx5/windows/mlx5_os.c
++++ b/drivers/net/mlx5/windows/mlx5_os.c
+@@ -516,6 +516,7 @@ mlx5_dev_spawn(struct rte_device *dpdk_dev,
+ 	eth_dev->dev_ops = &mlx5_dev_ops;
+ 	eth_dev->rx_descriptor_status = mlx5_rx_descriptor_status;
+ 	eth_dev->tx_descriptor_status = mlx5_tx_descriptor_status;
++	eth_dev->tx_queue_count = mlx5_tx_queue_count;
+ 	eth_dev->rx_queue_count = mlx5_rx_queue_count;
+ 	/* Register MAC address. */
+ 	claim_zero(mlx5_mac_addr_add(eth_dev, &mac, 0, 0));

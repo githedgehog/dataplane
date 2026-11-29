@@ -233,6 +233,21 @@ impl<'dev> TxQueue<'dev> {
             _ => None,
         }
     }
+
+    /// How many descriptors the NIC has yet to complete (`rte_eth_tx_queue_count`); `None` if the
+    /// driver can't say.
+    ///
+    /// On mlx5 (with our patch, `nix/pkgs/dpdk/patches/mlx5-tx-queue-count.patch`) the count is of
+    /// WQEBBs, inlined packets included. Completions are moderated, so a queue that went quiet may
+    /// keep a nonzero count until its next completion; the count never reads lower than the truth.
+    #[must_use]
+    pub fn used(&self) -> Option<u16> {
+        // SAFETY: the queue is configured and started for as long as `self` lives.
+        let count = unsafe {
+            dpdk_sys::rte_eth_tx_queue_count_w(self.dev.as_u16(), self.config.queue_index.as_u16())
+        };
+        u16::try_from(count).ok()
+    }
 }
 
 /// An exclusive transmit queue handle borrowed from a started device.
