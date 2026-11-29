@@ -281,7 +281,8 @@ impl Walk<'_> {
                         .map(|s| s.end(Verdict::Dropped))
                         .collect());
                 }
-                TemplateAction::EncapPerRule { .. } => {
+                // Plans don't share counters yet: no argument to model them by.
+                TemplateAction::EncapPerRule { .. } | TemplateAction::CountShared => {
                     return Err(ModelError::Action(action.clone()));
                 }
             }

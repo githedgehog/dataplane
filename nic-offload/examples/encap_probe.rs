@@ -228,6 +228,12 @@ fn main() {
     let context_at = flows
         .actions_template::<Egress>(&encap)
         .expect("the encap actions template");
+    let shared_at = flows
+        .actions_template::<Egress>(&[
+            TemplateAction::CountShared,
+            TemplateAction::EncapPerRule { size: OUTER },
+        ])
+        .expect("the encap actions template with a shared counter");
     let context_table: TemplateTable<'_, Egress> = flows
         .table(
             TableConfig {
@@ -236,7 +242,7 @@ fn main() {
                 capacity: 64,
             },
             &[&context_pt],
-            &[&context_at],
+            &[&context_at, &shared_at],
         )
         .expect("the context table");
     let any = Pattern::new().meta(0, 0);
@@ -324,6 +330,63 @@ fn main() {
     }
     send(5, Some(a1));
     report(&a1_rule);
+
+    // A shared counter: contexts A2 and B2 (both banks) count into it, across an in-place update
+    // of A2 and its removal.
+    let counter = flows.counter::<Egress>().expect("a shared counter");
+    let shared = |what: &str| match counter.counts() {
+        Ok(c) => println!(
+            "    shared counter ({what}): {} packet(s) {} byte(s)",
+            c.packets, c.bytes
+        ),
+        Err(e) => println!("    shared counter ({what}): unavailable: {e}"),
+    };
+    let (a2, b2) = (FLAG | 2, FLAG | BANK_B | 2);
+    let a2_outer = outer(mac1, gw_mac, local, Ipv4Addr::new(10, 99, 250, 4), 500);
+    let a2_moved = outer(mac2, gw_mac, local, Ipv4Addr::new(10, 99, 250, 5), 500);
+    let b2_outer = outer(mac1, gw_mac, local, Ipv4Addr::new(10, 99, 250, 6), 600);
+    let mut a2_rule = context_table
+        .insert(
+            0,
+            &context_pattern(a2),
+            1,
+            &[RuleArg::Counter(&counter), RuleArg::Encap(&a2_outer)],
+        )
+        .expect("context A2, counting into the shared counter");
+    let b2_rule = context_table
+        .insert(
+            0,
+            &context_pattern(b2),
+            1,
+            &[RuleArg::Counter(&counter), RuleArg::Encap(&b2_outer)],
+        )
+        .expect("context B2, counting into the shared counter");
+    shared("A2 and B2 installed");
+    send(6, Some(a2));
+    shared("16 through A2: expect 16");
+    match context_table.update(
+        &mut a2_rule,
+        1,
+        &[RuleArg::Counter(&counter), RuleArg::Encap(&a2_moved)],
+    ) {
+        Ok(()) => println!("context A2 updated in place"),
+        Err(e) => println!("context A2: in-place update FAILED: {e}"),
+    }
+    send(7, Some(a2));
+    shared("16 more through A2 after its update: expect 32");
+    send(8, Some(b2));
+    shared("16 through B2, the other bank: expect 48");
+    match a2_rule.destroy() {
+        Ok(()) => println!("context A2 removed"),
+        Err(e) => println!("context A2: removal FAILED: {e}"),
+    }
+    send(9, Some(b2));
+    shared("16 more through B2 after A2's removal: expect 64");
+    send(10, Some(a2));
+    shared("16 through A2's id, now without a rule (dropped): expect 64");
+    counts("catch-all (dropped)", &catch_all);
+    drop(b2_rule);
+    shared("every rule using it removed: expect 64");
     std::thread::sleep(Duration::from_secs(1));
     drop(root);
 }

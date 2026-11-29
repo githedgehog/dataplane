@@ -14,6 +14,7 @@
 //! Each port has at most one thread-bound context, which owns flow queue 0 and waits for each completion.
 
 mod actions;
+mod counter;
 mod lifetime;
 mod meter;
 mod pattern;
@@ -26,6 +27,7 @@ pub mod testing;
 use testing::ffi as dpdk_sys;
 
 pub use actions::{ArgumentError, MAX_MARK, RssTarget, RuleArg, TemplateAction};
+pub use counter::Counter;
 pub use meter::{
     Meter, MeterAlgorithm, MeterError, MeterProfile, MeterProfileHandle, MeterProfileId, MeterUnit,
 };
@@ -425,6 +427,16 @@ impl<'dev> TemplateFlows<'dev> {
         profile: &'p MeterProfileHandle<'dev>,
     ) -> Result<Meter<'p, D>, TemplateError> {
         Meter::new(self, profile)
+    }
+
+    /// Create a shared counter, for rules to count into through [`RuleArg::Counter`], and wait for
+    /// it to be created.
+    ///
+    /// # Errors
+    ///
+    /// Returns the PMD's error, for instance when the configured counters run out.
+    pub fn counter<'p, D: Domain>(&'p self) -> Result<Counter<'p, D>, TemplateError> {
+        Counter::new(self)
     }
 
     /// A new tag for an operation, to pass as its `user_data` and then to

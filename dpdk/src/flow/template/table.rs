@@ -132,8 +132,12 @@ impl<'t, D: Domain> TemplateTable<'t, D> {
     /// Check that `args`' meters are of this table's port.
     fn args_on_port(&self, args: &[RuleArg<'_, D>]) -> Result<(), TemplateError> {
         for arg in args {
-            if let RuleArg::Meter(meter) = arg {
-                same_port("a meter", self.flows.port, meter.port())?;
+            match arg {
+                RuleArg::Meter(meter) => same_port("a meter", self.flows.port, meter.port())?,
+                RuleArg::Counter(counter) => {
+                    same_port("a counter", self.flows.port, counter.port())?;
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -557,6 +561,7 @@ fn meter_dependencies<D: Domain>(args: &[RuleArg<'_, D>]) -> Vec<Resource> {
     args.iter()
         .filter_map(|arg| match arg {
             RuleArg::Meter(meter) => Some(meter.resource.clone()),
+            RuleArg::Counter(counter) => Some(counter.resource.clone()),
             RuleArg::Jump(_)
             | RuleArg::Mark(_)
             | RuleArg::Meta(_)

@@ -18,6 +18,7 @@ use dpdk_sys::{
 use crate::flow::{Domain, FlowGroup};
 use crate::queue::rx::RxQueueIndex;
 
+use super::counter::Counter;
 use super::meter::Meter;
 
 /// The largest per-rule mark ([`RuleArg::Mark`]) that arrives as itself.
@@ -84,6 +85,12 @@ pub enum TemplateAction {
         /// The length of every rule's headers.
         size: usize,
     },
+    /// Count into the shared [`Counter`] each rule names with [`RuleArg::Counter`].
+    ///
+    /// Unlike [`Count`](TemplateAction::Count), the count belongs to the counter, not the rule: it
+    /// survives in-place updates and removal of the rule, and rules of several tables (both banks
+    /// of a generation, say) can share it.
+    CountShared,
 }
 
 /// The queues and hash types of a [`TemplateAction::Rss`].
@@ -106,6 +113,7 @@ impl TemplateAction {
                 | TemplateAction::MetaPerRule
                 | TemplateAction::TagPerRule(_)
                 | TemplateAction::EncapPerRule { .. }
+                | TemplateAction::CountShared
         )
     }
 }
@@ -125,6 +133,8 @@ pub enum RuleArg<'a, D: Domain> {
     Tag(u32),
     /// The headers for a [`TemplateAction::EncapPerRule`], of its size.
     Encap(&'a [u8]),
+    /// The counter for a [`TemplateAction::CountShared`].
+    Counter(&'a Counter<'a, D>),
 }
 
 /// The configuration an action points at.
@@ -340,6 +350,10 @@ fn fixed(action: &TemplateAction) -> OwnedAction {
             OwnedAction::new(at::RTE_FLOW_ACTION_TYPE_VXLAN_DECAP, Conf::None)
         }
         TemplateAction::EncapPerRule { size } => raw_encap(size, None),
+        // The rule names the counter: no configuration in the template.
+        TemplateAction::CountShared => {
+            OwnedAction::new(at::RTE_FLOW_ACTION_TYPE_INDIRECT, Conf::None)
+        }
     }
 }
 
@@ -363,6 +377,10 @@ pub(crate) fn template(actions: &[TemplateAction]) -> (Vec<OwnedAction>, Vec<Own
             ),
             TemplateAction::Meter => {
                 OwnedAction::new(at::RTE_FLOW_ACTION_TYPE_METER_MARK, Conf::None)
+            }
+            // As for meters: the mask names the indirect action's type, the rule its handle.
+            TemplateAction::CountShared => {
+                OwnedAction::new(at::RTE_FLOW_ACTION_TYPE_COUNT, Conf::None)
             }
             TemplateAction::Mark(_) => OwnedAction::new(
                 at::RTE_FLOW_ACTION_TYPE_MARK,
@@ -447,6 +465,10 @@ pub(crate) fn rule<D: Domain>(
                     at::RTE_FLOW_ACTION_TYPE_INDIRECT,
                     Conf::Handle(meter.raw()),
                 )),
+                (TemplateAction::CountShared, RuleArg::Counter(counter)) => Ok(OwnedAction::new(
+                    at::RTE_FLOW_ACTION_TYPE_INDIRECT,
+                    Conf::Handle(counter.raw()),
+                )),
                 (TemplateAction::JumpPerRule, RuleArg::Jump(group)) => Ok(OwnedAction::new(
                     at::RTE_FLOW_ACTION_TYPE_JUMP,
                     Conf::Jump(rte_flow_action_jump { group: group.0 }),
@@ -518,6 +540,41 @@ mod tests {
         );
         assert!(!lowered_masks[1].conf.is_null(), "the jump target is fixed");
         assert_eq!(lowered_masks[2].type_, at::RTE_FLOW_ACTION_TYPE_END);
+    }
+
+    #[test]
+    fn a_shared_counter_leaves_its_handle_to_the_rule() {
+        let actions = [
+            TemplateAction::CountShared,
+            TemplateAction::Jump(FlowGroup(2)),
+        ];
+        let (values, masks) = template(&actions);
+        assert_eq!(
+            types(&values),
+            [
+                at::RTE_FLOW_ACTION_TYPE_INDIRECT,
+                at::RTE_FLOW_ACTION_TYPE_JUMP
+            ]
+        );
+        assert_eq!(
+            types(&masks),
+            [
+                at::RTE_FLOW_ACTION_TYPE_COUNT,
+                at::RTE_FLOW_ACTION_TYPE_JUMP
+            ]
+        );
+        assert!(lower(&values)[0].conf.is_null());
+        assert!(
+            lower(&masks)[0].conf.is_null(),
+            "a masked handle would be shared by every rule of the template"
+        );
+        assert_eq!(
+            rule::<crate::flow::Egress>(&actions, &[RuleArg::Mark(1)]).err(),
+            Some(ArgumentError::Kind {
+                index: 0,
+                action: TemplateAction::CountShared
+            })
+        );
     }
 
     #[test]
