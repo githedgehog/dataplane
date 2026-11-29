@@ -70,6 +70,9 @@ pub enum ModelError {
     /// A rule's arguments do not fit its actions template.
     #[error("a rule's arguments do not fit its actions template")]
     Arguments,
+    /// An action the model does not interpret (the receive model has no encapsulation).
+    #[error("an action the model does not interpret: {0:?}")]
+    Action(TemplateAction),
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +280,9 @@ impl Walk<'_> {
                         .into_iter()
                         .map(|s| s.end(Verdict::Dropped))
                         .collect());
+                }
+                TemplateAction::EncapPerRule { .. } => {
+                    return Err(ModelError::Action(action.clone()));
                 }
             }
         }

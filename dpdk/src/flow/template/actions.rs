@@ -10,8 +10,9 @@ use core::ptr::{from_ref, null};
 
 use dpdk_sys::{
     rte_eth_hash_function, rte_flow_action, rte_flow_action_handle, rte_flow_action_jump,
-    rte_flow_action_mark, rte_flow_action_modify_field, rte_flow_action_queue, rte_flow_action_rss,
-    rte_flow_action_type as at, rte_flow_field_id, rte_flow_modify_op,
+    rte_flow_action_mark, rte_flow_action_modify_field, rte_flow_action_queue,
+    rte_flow_action_raw_encap, rte_flow_action_rss, rte_flow_action_type as at, rte_flow_field_id,
+    rte_flow_modify_op,
 };
 
 use crate::flow::{Domain, FlowGroup};
@@ -72,6 +73,17 @@ pub enum TemplateAction {
     /// group to match ([`Pattern::tag`](super::Pattern::tag)). A modify-header action, as
     /// [`MetaPerRule`](TemplateAction::MetaPerRule).
     TagPerRule(u8),
+    /// Prepend the `size` bytes of headers each rule gives with [`RuleArg::Encap`] (a raw
+    /// encapsulation): on egress, the outer Ethernet, IP, UDP and VXLAN headers of a tunnel.
+    ///
+    /// mlx5 takes the data per rule because the template's mask carries none; every rule's data
+    /// must be `size` bytes. With an IPv4 underlay the NIC fills the outer IPv4 total length and
+    /// checksum and the UDP length, and a UDP source port of 0 is replaced by a hash of the inner
+    /// flow (`notes/hw-offload/ENCAP-DECAP.md`). mlx5 wants a count before it.
+    EncapPerRule {
+        /// The length of every rule's headers.
+        size: usize,
+    },
 }
 
 /// The queues and hash types of a [`TemplateAction::Rss`].
@@ -93,6 +105,7 @@ impl TemplateAction {
                 | TemplateAction::MarkPerRule
                 | TemplateAction::MetaPerRule
                 | TemplateAction::TagPerRule(_)
+                | TemplateAction::EncapPerRule { .. }
         )
     }
 }
@@ -110,6 +123,8 @@ pub enum RuleArg<'a, D: Domain> {
     Meta(u32),
     /// The value for a [`TemplateAction::TagPerRule`].
     Tag(u32),
+    /// The headers for a [`TemplateAction::EncapPerRule`], of its size.
+    Encap(&'a [u8]),
 }
 
 /// The configuration an action points at.
@@ -125,6 +140,12 @@ enum Conf {
     Rss {
         rss: rte_flow_action_rss,
         _queues: Box<[u16]>,
+    },
+    /// `encap.data` points into `data` (or is null, for a template), whose heap allocation does
+    /// not move with the action.
+    RawEncap {
+        encap: rte_flow_action_raw_encap,
+        _data: Option<Box<[u8]>>,
     },
 }
 
@@ -149,6 +170,7 @@ impl OwnedAction {
             Conf::Mark(mark) => from_ref(mark).cast(),
             Conf::ModifyField(ModifyField(field)) => from_ref(field).cast(),
             Conf::Rss { rss, .. } => from_ref(rss).cast(),
+            Conf::RawEncap { encap, .. } => from_ref(encap).cast(),
         };
         rte_flow_action {
             type_: self.type_,
@@ -254,6 +276,21 @@ fn set_register_mask(register: Register) -> OwnedAction {
     )
 }
 
+/// A raw encapsulation of `size` bytes: `data`'s, or none (a template's, leaving them to rules).
+fn raw_encap(size: usize, data: Option<Box<[u8]>>) -> OwnedAction {
+    // SAFETY: zero is valid for every field of this C struct.
+    let mut encap: rte_flow_action_raw_encap = unsafe { core::mem::zeroed() };
+    encap.size = size;
+    if let Some(data) = &data {
+        // The PMD only reads the data.
+        encap.data = data.as_ptr().cast_mut();
+    }
+    OwnedAction::new(
+        at::RTE_FLOW_ACTION_TYPE_RAW_ENCAP,
+        Conf::RawEncap { encap, _data: data },
+    )
+}
+
 /// The fixed part of `action`: what the template and every rule pass for it.
 fn fixed(action: &TemplateAction) -> OwnedAction {
     match *action {
@@ -302,6 +339,7 @@ fn fixed(action: &TemplateAction) -> OwnedAction {
         TemplateAction::VxlanDecap => {
             OwnedAction::new(at::RTE_FLOW_ACTION_TYPE_VXLAN_DECAP, Conf::None)
         }
+        TemplateAction::EncapPerRule { size } => raw_encap(size, None),
     }
 }
 
@@ -359,6 +397,16 @@ pub enum ArgumentError {
         /// The per-rule action in that position.
         action: TemplateAction,
     },
+    /// A rule's encapsulation headers are not the template's size.
+    #[error("per-rule argument {index} encapsulates {given} byte(s), the template {size}")]
+    EncapSize {
+        /// The argument's position.
+        index: usize,
+        /// The template's size.
+        size: usize,
+        /// The rule's.
+        given: usize,
+    },
     /// A per-rule mark would not arrive as itself; see [`MAX_MARK`].
     #[error(
         "per-rule argument {index} marks {id:#x}, above the largest deliverable mark {MAX_MARK:#x}"
@@ -414,6 +462,18 @@ pub(crate) fn rule<D: Domain>(
                 (TemplateAction::TagPerRule(index), RuleArg::Tag(value)) => {
                     Ok(set_register(Register::Tag(*index), *value))
                 }
+                (TemplateAction::EncapPerRule { size }, RuleArg::Encap(data))
+                    if data.len() != *size =>
+                {
+                    Err(ArgumentError::EncapSize {
+                        index,
+                        size: *size,
+                        given: data.len(),
+                    })
+                }
+                (TemplateAction::EncapPerRule { size }, RuleArg::Encap(data)) => {
+                    Ok(raw_encap(*size, Some(Box::from(*data))))
+                }
                 _ => Err(ArgumentError::Kind {
                     index,
                     action: action.clone(),
@@ -458,6 +518,45 @@ mod tests {
         );
         assert!(!lowered_masks[1].conf.is_null(), "the jump target is fixed");
         assert_eq!(lowered_masks[2].type_, at::RTE_FLOW_ACTION_TYPE_END);
+    }
+
+    #[test]
+    fn encapsulation_headers_are_per_rule_and_of_the_templates_size() {
+        let actions = [
+            TemplateAction::Count,
+            TemplateAction::EncapPerRule { size: 4 },
+        ];
+        let (values, masks) = template(&actions);
+        let (values, masks) = (lower(&values), lower(&masks));
+        // SAFETY: a raw encap's configuration is an `rte_flow_action_raw_encap`.
+        let (value, mask) = unsafe {
+            (
+                &*values[1].conf.cast::<rte_flow_action_raw_encap>(),
+                &*masks[1].conf.cast::<rte_flow_action_raw_encap>(),
+            )
+        };
+        assert!(
+            value.data.is_null() && mask.data.is_null(),
+            "no data in the template: mlx5 then takes it per rule"
+        );
+        assert_eq!((value.size, mask.size), (4, 4));
+        let headers = [1u8, 2, 3, 4];
+        let owned =
+            rule::<crate::flow::Egress>(&actions, &[RuleArg::Encap(&headers)]).unwrap_or_default();
+        let lowered = lower(&owned);
+        // SAFETY: as above.
+        let encap = unsafe { &*lowered[1].conf.cast::<rte_flow_action_raw_encap>() };
+        // SAFETY: the rule's data is `size` bytes, kept alive by `owned`.
+        let data = unsafe { core::slice::from_raw_parts(encap.data, encap.size) };
+        assert_eq!(data, headers);
+        assert_eq!(
+            rule::<crate::flow::Egress>(&actions, &[RuleArg::Encap(&headers[..3])]).err(),
+            Some(ArgumentError::EncapSize {
+                index: 0,
+                size: 4,
+                given: 3
+            })
+        );
     }
 
     #[test]

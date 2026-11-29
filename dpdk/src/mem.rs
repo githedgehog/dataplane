@@ -869,6 +869,19 @@ impl<'eal> Mbuf<'eal> {
         };
         Some(unsafe { ptr.read_unaligned() })
     }
+
+    /// Set the transmit metadata, which egress flow rules match
+    /// ([`Pattern::meta`](crate::flow::template::Pattern::meta)).
+    ///
+    /// The field is the one registered for receive metadata ([`Self::rx_meta`]); its flag marks it
+    /// valid for transmit too.
+    pub fn set_tx_meta(&mut self, value: u32) {
+        // SAFETY: EAL registered the field before any mbuf existed, and `self` owns this mbuf.
+        unsafe {
+            dpdk_sys::rte_flow_dynf_metadata_set(self.raw.as_ptr(), value);
+            self.raw.as_mut().ol_flags |= dpdk_sys::rte_flow_dynf_metadata_mask;
+        }
+    }
 }
 
 impl Headroom for Mbuf<'_> {

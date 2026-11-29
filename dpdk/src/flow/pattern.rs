@@ -689,6 +689,11 @@ pub enum ItemShape {
         /// Value mask.
         data: u32,
     },
+    /// The flow metadata (META): on egress, what software set for transmit.
+    Meta {
+        /// Value mask.
+        data: u32,
+    },
 }
 
 impl MatchItem {
@@ -746,6 +751,7 @@ impl MatchItem {
                 index: spec.index,
                 data: mask.data,
             },
+            MatchItem::Meta(_, mask) => ItemShape::Meta { data: mask.data },
         }
     }
 }

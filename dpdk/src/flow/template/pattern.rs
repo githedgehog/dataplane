@@ -139,6 +139,16 @@ impl<Pos> Pattern<Pos> {
         self.push(MatchItem::Tag(spec, mask))
     }
 
+    /// Also match the flow metadata (META): its bits under `mask` equal `value`'s. On egress it is
+    /// what software set for transmit ([`Mbuf::set_tx_meta`](crate::mem::Mbuf::set_tx_meta)).
+    /// Metadata, not a header: the position stays.
+    #[must_use]
+    pub fn meta(self, value: u32, mask: u32) -> Pattern<Pos> {
+        let spec = dpdk_sys::rte_flow_item_meta { data: value };
+        let mask = dpdk_sys::rte_flow_item_meta { data: mask };
+        self.push(MatchItem::Meta(spec, mask))
+    }
+
     fn push<Next>(mut self, item: MatchItem) -> Pattern<Next> {
         self.shapes.push(item.shape());
         self.items.push(item);

@@ -107,6 +107,8 @@ pub enum SharedArg<'t, D: Domain> {
     Meta(u32),
     /// The value for a [`TemplateAction::TagPerRule`](super::TemplateAction::TagPerRule).
     Tag(u32),
+    /// The headers for a [`TemplateAction::EncapPerRule`](super::TemplateAction::EncapPerRule).
+    Encap(Rc<[u8]>),
 }
 
 impl<D: Domain> Clone for SharedArg<'_, D> {
@@ -117,6 +119,7 @@ impl<D: Domain> Clone for SharedArg<'_, D> {
             SharedArg::Mark(id) => SharedArg::Mark(*id),
             SharedArg::Meta(value) => SharedArg::Meta(*value),
             SharedArg::Tag(value) => SharedArg::Tag(*value),
+            SharedArg::Encap(data) => SharedArg::Encap(Rc::clone(data)),
         }
     }
 }
@@ -137,6 +140,7 @@ fn borrowed<'a, 't, D: Domain>(
             SharedArg::Mark(id) => RuleArg::Mark(*id),
             SharedArg::Meta(value) => RuleArg::Meta(*value),
             SharedArg::Tag(value) => RuleArg::Tag(*value),
+            SharedArg::Encap(data) => RuleArg::Encap(data),
         })
         .collect();
     (args, meters)

@@ -8,7 +8,7 @@ use core::ffi::c_void;
 use core::ptr::{from_ref, null};
 
 use dpdk_sys::{
-    rte_flow_item, rte_flow_item_eth, rte_flow_item_ipv4, rte_flow_item_ipv6,
+    rte_flow_item, rte_flow_item_eth, rte_flow_item_ipv4, rte_flow_item_ipv6, rte_flow_item_meta,
     rte_flow_item_meter_color, rte_flow_item_tag, rte_flow_item_tcp, rte_flow_item_type as it,
     rte_flow_item_udp, rte_flow_item_vlan, rte_flow_item_vxlan,
 };
@@ -33,6 +33,7 @@ pub(crate) enum MatchItem {
     Vxlan(rte_flow_item_vxlan, rte_flow_item_vxlan),
     MeterColor(rte_flow_item_meter_color, rte_flow_item_meter_color),
     Tag(rte_flow_item_tag, rte_flow_item_tag),
+    Meta(rte_flow_item_meta, rte_flow_item_meta),
 }
 
 impl MatchItem {
@@ -47,6 +48,7 @@ impl MatchItem {
             MatchItem::Vxlan(..) => it::RTE_FLOW_ITEM_TYPE_VXLAN,
             MatchItem::MeterColor(..) => it::RTE_FLOW_ITEM_TYPE_METER_COLOR,
             MatchItem::Tag(..) => it::RTE_FLOW_ITEM_TYPE_TAG,
+            MatchItem::Meta(..) => it::RTE_FLOW_ITEM_TYPE_META,
         }
     }
 
@@ -62,6 +64,7 @@ impl MatchItem {
             MatchItem::Vxlan(spec, _) => from_ref(spec).cast(),
             MatchItem::MeterColor(spec, _) => from_ref(spec).cast(),
             MatchItem::Tag(spec, _) => from_ref(spec).cast(),
+            MatchItem::Meta(spec, _) => from_ref(spec).cast(),
         }
     }
 
@@ -77,6 +80,7 @@ impl MatchItem {
             MatchItem::Vxlan(_, mask) => from_ref(mask).cast(),
             MatchItem::MeterColor(_, mask) => from_ref(mask).cast(),
             MatchItem::Tag(_, mask) => from_ref(mask).cast(),
+            MatchItem::Meta(_, mask) => from_ref(mask).cast(),
         }
     }
 
