@@ -7,6 +7,7 @@
 mod cpus;
 mod frr;
 mod hugepages;
+mod isolate;
 mod kernel_interfaces;
 mod netns_names;
 mod socket;
@@ -860,6 +861,10 @@ enum HandoffError {
     #[error("could not duplicate the datapath network namespace descriptor: {0}")]
     DuplicateNetns(#[source] std::io::Error),
 
+    /// The isolated cgroup's threads descriptor could not be duplicated for the dataplane.
+    #[error("could not duplicate the isolated cgroup's threads descriptor: {0}")]
+    DuplicateThreads(#[source] std::io::Error),
+
     /// Two descriptors wanted the same number in the child.
     #[error("could not place the dataplane's descriptors: {0}")]
     PlaceDescriptors(#[source] command_fds::FdMappingCollision),
@@ -926,6 +931,18 @@ fn dataplane_process(
         },
     ];
 
+    let mut mappings = mappings;
+    if let Some(isolation) = ISOLATION.get() {
+        mappings.push(FdMapping {
+            parent_fd: isolation
+                .threads
+                .try_clone()
+                .map_err(HandoffError::DuplicateThreads)?
+                .into(),
+            child_fd: LaunchConfiguration::STANDARD_ISOLATED_THREADS_FD,
+        });
+    }
+
     let mut command = std::process::Command::new(DATAPLANE_BINARY);
     command
         .fd_mappings(mappings)
@@ -971,6 +988,13 @@ fn reserve(
     .unwrap_or_else(|e| fail("hugepage configuration is unusable", &e))
 }
 
+/// Set to `1` to isolate the busy CPUs from the host (`isolate`).
+const ISOLATE_ENV: &str = "DATAPLANE_ISOLATE";
+
+/// The CPU isolation in force, if any: its threads descriptor goes to every dataplane started, and
+/// it is undone at exit.
+static ISOLATION: std::sync::OnceLock<isolate::Isolation> = std::sync::OnceLock::new();
+
 /// The CPUs this process may use, ascending.
 fn allowed_cpus() -> nix::Result<Vec<usize>> {
     use nix::sched::{CpuSet, sched_getaffinity};
@@ -991,7 +1015,9 @@ fn place_cpus(
     let allowed = match allowed_cpus() {
         Ok(allowed) => allowed,
         Err(e) => {
-            warn!("cannot read the CPUs this process may use ({e}); not placing the dataplane's threads");
+            warn!(
+                "cannot read the CPUs this process may use ({e}); not placing the dataplane's threads"
+            );
             return None;
         }
     };
@@ -1016,6 +1042,37 @@ fn place_cpus(
     // Everything init does and starts from here on (FRR, the dataplane and all of its threads but
     // the workers, which move to their own CPUs) runs on the housekeeping CPUs.
     keep_to(&planned.plan.housekeeping);
+    if std::env::var_os(ISOLATE_ENV).is_some_and(|v| v == "1") {
+        // Only the busy cores (workers', control's and their SMT siblings) are isolated, and the
+        // isolated cgroup keeps no pressure-stall accounting: isolated idle spare cores hand their
+        // timers to the worker's CPU, and PSI re-arms its averaging work there (measured,
+        // RESULTS.md). `DATAPLANE_ISOLATE_SPARES=1` / `DATAPLANE_ISOLATE_PSI=1` turn either back on.
+        let off = |name: &str| std::env::var_os(name).is_none_or(|v| v != "1");
+        let plan = &planned.plan;
+        let mut cores: Vec<u32> = plan.workers.clone();
+        cores.push(plan.control);
+        let core_of = |cpu: u32| {
+            topology
+                .pus
+                .iter()
+                .find(|p| p.os == cpu as usize)
+                .map(|p| p.core)
+        };
+        let busy_cores: Vec<Option<u64>> = cores.iter().map(|&c| core_of(c)).collect();
+        let mut busy = cores.clone();
+        busy.extend(
+            plan.idle
+                .iter()
+                .copied()
+                .filter(|&c| !off("DATAPLANE_ISOLATE_SPARES") || busy_cores.contains(&core_of(c))),
+        );
+        match isolate::isolate(plan, &busy, !off("DATAPLANE_ISOLATE_PSI")) {
+            Ok(isolation) => {
+                let _ = ISOLATION.set(isolation);
+            }
+            Err(e) => warn!("CPU ISOLATION IS OFF: {e}"),
+        }
+    }
     Some(planned.plan)
 }
 
@@ -1132,7 +1189,7 @@ fn supervise_gateway(
         Err(e) => fail("could not start the gateway", &e.to_string()),
     };
 
-    match runtime.block_on(run_gateway(config, netns, host_netns, supervise_frr)) {
+    let code = match runtime.block_on(run_gateway(config, netns, host_netns, supervise_frr)) {
         Ok(Outcome::Exited { name, report }) => {
             error!("{name} {report}");
             report.as_exit_code()
@@ -1143,7 +1200,11 @@ fn supervise_gateway(
             0
         }
         Err(e) => fail("the gateway failed", &e.to_string()),
+    };
+    if let Some(isolation) = ISOLATION.get() {
+        isolation.undo();
     }
+    code
 }
 
 /// Report an initialization failure and exit.

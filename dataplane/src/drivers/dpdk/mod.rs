@@ -18,7 +18,7 @@ mod classes;
 mod control;
 mod idle;
 mod inject;
-mod placement;
+pub(crate) mod placement;
 mod port;
 mod worker;
 mod xstats;

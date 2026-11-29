@@ -95,8 +95,29 @@ fn allowed() -> nix::Result<Vec<usize>> {
         .collect())
 }
 
+/// The isolated cgroup's `cgroup.threads`, if init isolated the busy CPUs: the workers and the
+/// control worker join it before pinning, as only it may use their CPUs.
+static ISOLATED: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Have the workers and the control worker join the isolated cgroup whose `cgroup.threads` this is.
+pub(crate) fn isolate_with(threads: std::fs::File) {
+    let _ = ISOLATED.set(threads);
+}
+
+/// Move the calling thread into the isolated cgroup, if there is one.
+fn join_isolated(what: &str) {
+    use std::io::Write;
+    if let Some(mut threads) = ISOLATED.get() {
+        // `0` is the calling thread; one write per move.
+        if let Err(e) = threads.write_all(b"0") {
+            warn!("{what} could not join the isolated CPUs' cgroup: {e}");
+        }
+    }
+}
+
 /// Keep the calling thread to `cpus`, logging (as `what`) if it cannot be.
 pub(crate) fn pin(what: &str, cpus: &[usize]) {
+    join_isolated(what);
     let mut set = CpuSet::new();
     for &cpu in cpus {
         if let Err(e) = set.set(cpu) {

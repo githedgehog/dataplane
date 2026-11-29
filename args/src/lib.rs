@@ -1221,6 +1221,30 @@ impl LaunchConfiguration {
     /// or not `/proc` is mounted the way this process expects.
     pub const STANDARD_HOST_NETNS_FD: RawFd = 60;
 
+    /// Standard file descriptor number for the isolated cgroup's `cgroup.threads`, open for
+    /// writing, when init isolated the busy CPUs from the host. Optional: absent, nothing is
+    /// isolated. The dataplane's workers and control worker write themselves into it (`0`, the
+    /// calling thread) before pinning to their CPUs, which only that cgroup may use.
+    pub const STANDARD_ISOLATED_THREADS_FD: RawFd = 70;
+
+    /// Claim the isolated cgroup's threads descriptor, if init passed one.
+    ///
+    /// # Safety
+    ///
+    /// Call only once, at startup, before other components can reuse FD 70.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the descriptor cannot be checked or marked close-on-exec.
+    #[allow(unsafe_code)]
+    pub unsafe fn inherit_isolated_threads() -> std::io::Result<Option<OwnedFd>> {
+        if !descriptor_is_open(Self::STANDARD_ISOLATED_THREADS_FD)? {
+            return Ok(None);
+        }
+        // SAFETY: the caller guarantees exclusive ownership of the inherited descriptor.
+        unsafe { take_inherited_fd(Self::STANDARD_ISOLATED_THREADS_FD) }.map(Some)
+    }
+
     /// Claim the host network namespace descriptor.
     /// The caller must validate its namespace type before using it.
     ///

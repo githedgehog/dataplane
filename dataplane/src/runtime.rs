@@ -836,6 +836,13 @@ pub fn main() {
             std::process::exit(1);
         });
 
+    // SAFETY: init owns the reserved isolated-threads FD; no other startup component has run yet.
+    match unsafe { LaunchConfiguration::inherit_isolated_threads() } {
+        Ok(Some(fd)) => crate::drivers::dpdk::placement::isolate_with(std::fs::File::from(fd)),
+        Ok(None) => {}
+        Err(e) => eprintln!("Ignoring the isolated cgroup handoff: {e}"),
+    }
+
     let gwname = match init_name(&config) {
         Ok(name) => name,
         Err(e) => {

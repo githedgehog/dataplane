@@ -247,7 +247,9 @@ mod tests {
             (16..23).chain(48..55).map(|c| c as u32).collect::<Vec<_>>()
         );
         // The workers' and control's siblings, and the workers' CCD's spare cores.
-        assert!(p.plan.idle.contains(&40) && p.plan.idle.contains(&55) && p.plan.idle.contains(&12));
+        assert!(
+            p.plan.idle.contains(&40) && p.plan.idle.contains(&55) && p.plan.idle.contains(&12)
+        );
     }
 
     #[test]
@@ -259,9 +261,12 @@ mod tests {
                 let smt = if smt { 2 } else { 1 };
                 let per_llc = usize::from(per_llc % 8) + 1;
                 let t = topology(cores, smt, per_llc);
-                let allowed: Vec<usize> = (0..cores * smt).filter(|&c| mask >> c & 1 == 1).collect();
+                let allowed: Vec<usize> =
+                    (0..cores * smt).filter(|&c| mask >> c & 1 == 1).collect();
                 let near: Vec<usize> = (0..cores * smt)
-                    .filter(|&c| (c % cores) / per_llc == usize::from(near) % cores.div_ceil(per_llc))
+                    .filter(|&c| {
+                        (c % cores) / per_llc == usize::from(near) % cores.div_ceil(per_llc)
+                    })
                     .collect();
                 let workers = usize::from(workers % 12) + 1;
                 let ask = Ask {
@@ -286,7 +291,10 @@ mod tests {
                     .collect();
                 assert_eq!(p_.workers.len(), workers);
                 assert_ne!(p_.housekeeping, Vec::<u32>::new());
-                assert!(all.iter().all(|c| allowed_set.contains(c)), "{p_:?} outside {allowed:?}");
+                assert!(
+                    all.iter().all(|c| allowed_set.contains(c)),
+                    "{p_:?} outside {allowed:?}"
+                );
                 let distinct: BTreeSet<u32> = all.iter().copied().collect();
                 let core_of = |c: u32| c as usize % cores;
                 let used_cores: BTreeSet<usize> = allowed.iter().map(|&c| c % cores).collect();
@@ -302,7 +310,12 @@ mod tests {
                     busy.push(core_of(p_.control));
                     let unique: BTreeSet<usize> = busy.iter().copied().collect();
                     assert_eq!(unique.len(), busy.len(), "{p_:?}");
-                    assert!(p_.housekeeping.iter().all(|&c| !unique.contains(&core_of(c))), "{p_:?}");
+                    assert!(
+                        p_.housekeeping
+                            .iter()
+                            .all(|&c| !unique.contains(&core_of(c))),
+                        "{p_:?}"
+                    );
                 } else {
                     assert_ne!(p.warnings, Vec::<String>::new());
                 }
