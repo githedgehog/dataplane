@@ -210,6 +210,29 @@ impl<'dev> TxQueue<'dev> {
             })
         }
     }
+
+    /// Whether the descriptor `offset` places from the queue's tail is still the NIC's
+    /// (`rte_eth_tx_descriptor_status`); `None` if the driver can't say.
+    ///
+    /// The meaning of `offset` is the driver's. mlx5 counts it from the oldest mbuf it holds, so
+    /// `pending(0) == Some(false)` there means it holds none, after it has reaped completions. It
+    /// frees fully inlined mbufs when it posts them, so those never count.
+    #[must_use]
+    pub fn pending(&self, offset: u16) -> Option<bool> {
+        // SAFETY: the queue is configured and started for as long as `self` lives.
+        let status = unsafe {
+            dpdk_sys::rte_eth_tx_descriptor_status_w(
+                self.dev.as_u16(),
+                self.config.queue_index.as_u16(),
+                offset,
+            )
+        };
+        match u32::try_from(status) {
+            Ok(dpdk_sys::RTE_ETH_TX_DESC_FULL) => Some(true),
+            Ok(dpdk_sys::RTE_ETH_TX_DESC_DONE) => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// An exclusive transmit queue handle borrowed from a started device.
