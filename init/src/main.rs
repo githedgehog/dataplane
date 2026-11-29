@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 #![deny(clippy::pedantic, missing_docs)]
 
+mod cpus;
 mod frr;
 mod hugepages;
 mod kernel_interfaces;
@@ -952,6 +953,87 @@ fn dataplane_process(
     Ok(Process::new("dataplane", command))
 }
 
+/// The hugepages `dpdk` needs on the NICs' nodes, or fail.
+fn reserve(
+    dpdk: &args::DpdkDriverConfigSection,
+    devices: &[ResolvedDevice],
+    scan: Option<&hardware::Node>,
+) -> hugepages::Reservation {
+    hugepages::reserve_for(
+        &devices
+            .iter()
+            .map(|d| (d.address, d.rx_descriptors))
+            .collect::<Vec<_>>(),
+        scan,
+        dpdk.num_workers.get(),
+        dpdk.hugepages_gib,
+    )
+    .unwrap_or_else(|e| fail("hugepage configuration is unusable", &e))
+}
+
+/// The CPUs this process may use, ascending.
+fn allowed_cpus() -> nix::Result<Vec<usize>> {
+    use nix::sched::{CpuSet, sched_getaffinity};
+    let set = sched_getaffinity(nix::unistd::Pid::from_raw(0))?;
+    Ok((0..CpuSet::count())
+        .filter(|&cpu| set.is_set(cpu).unwrap_or(false))
+        .collect())
+}
+
+/// Where the dataplane's roles run (`cpus`), from the scan, this process's CPUs and the NICs, or
+/// `None` (placing over the process's CPUs as they are) if those can't be read. Keeps this process
+/// to the plan's housekeeping CPUs.
+fn place_cpus(
+    scan: Option<&hardware::Node>,
+    devices: &[ResolvedDevice],
+    workers: u16,
+) -> Option<args::CpuPlan> {
+    let allowed = match allowed_cpus() {
+        Ok(allowed) => allowed,
+        Err(e) => {
+            warn!("cannot read the CPUs this process may use ({e}); not placing the dataplane's threads");
+            return None;
+        }
+    };
+    let topology = scan.map_or_else(Default::default, hardware::cpu::CpuTopology::of);
+    let mut near: Vec<usize> = devices
+        .iter()
+        .filter_map(|d| scan.and_then(|s| hardware::cpu::CpuTopology::near(s, d.address)))
+        .flatten()
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    let planned = cpus::plan(&cpus::Ask {
+        topology: &topology,
+        allowed: &allowed,
+        near: &near,
+        workers: usize::from(workers),
+    })?;
+    for warning in &planned.warnings {
+        warn!("CPU PLACEMENT IS DEGRADED: {warning}");
+    }
+    info!("CPU placement: {}", planned.plan);
+    // Everything init does and starts from here on (FRR, the dataplane and all of its threads but
+    // the workers, which move to their own CPUs) runs on the housekeeping CPUs.
+    keep_to(&planned.plan.housekeeping);
+    Some(planned.plan)
+}
+
+/// Keep this process (its calling thread, and so everything it starts after) to `cpus`.
+fn keep_to(cpus: &[u32]) {
+    use nix::sched::{CpuSet, sched_setaffinity};
+    let mut set = CpuSet::new();
+    for &cpu in cpus {
+        if let Err(e) = set.set(cpu as usize) {
+            warn!("cannot keep init to CPU {cpu}: {e}");
+            return;
+        }
+    }
+    if let Err(e) = sched_setaffinity(nix::unistd::Pid::from_raw(0), &set) {
+        warn!("cannot keep init and what it starts to CPUs {cpus:?}: {e}");
+    }
+}
+
 /// Remove socket filesystem entries
 fn clean_up_endpoints(
     config: &LaunchConfiguration,
@@ -1093,7 +1175,7 @@ fn main() {
     };
 
     // Record the plan after the driver borrow ends and before sealing the configuration.
-    let mut hugepage_plan = None;
+    let (mut hugepage_plan, mut cpu_plan) = (None, None);
     let mut chosen_rx_descriptors = std::collections::BTreeMap::new();
     let (netns, host_netns) = match &config.driver {
         DriverConfigSection::Dpdk(dpdk) => {
@@ -1118,18 +1200,10 @@ fn main() {
                 );
             }
             // Check hugepage capacity on the NICs' nodes before changing device bindings.
-            let reservation = hugepages::reserve_for(
-                &devices
-                    .iter()
-                    .map(|d| (d.address, d.rx_descriptors))
-                    .collect::<Vec<_>>(),
-                scan.as_ref(),
-                dpdk.num_workers.get(),
-                dpdk.hugepages_gib,
-            )
-            .unwrap_or_else(|e| fail("hugepage configuration is unusable", &e));
+            let reservation = reserve(dpdk, &devices, scan.as_ref());
             hugepage_plan = Some(reservation.plan);
             chosen_rx_descriptors = reservation.rx_descriptors;
+            cpu_plan = place_cpus(scan.as_ref(), &devices, dpdk.num_workers.get());
             if let Err(e) = prepare_devices(&devices) {
                 fail("failed to prepare a network device for DPDK", &e);
             }
@@ -1192,6 +1266,7 @@ fn main() {
     // Pass the checked per-node requirement to EAL before sealing the configuration.
     if let DriverConfigSection::Dpdk(dpdk) = &mut config.driver {
         dpdk.hugepages = hugepage_plan;
+        dpdk.cpus = cpu_plan;
         name_rx_descriptors(&mut dpdk.interfaces, &chosen_rx_descriptors);
     }
 

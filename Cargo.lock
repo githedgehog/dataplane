@@ -1763,6 +1763,7 @@ dependencies = [
 name = "dataplane-init"
 version = "0.39.0"
 dependencies = [
+ "bolero",
  "caps",
  "command-fds",
  "dataplane-args",

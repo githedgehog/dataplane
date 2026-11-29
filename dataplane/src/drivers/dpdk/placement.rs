@@ -3,9 +3,10 @@
 
 //! Which CPUs the DPDK driver's threads run on.
 //!
-//! For now the only placement is the control worker's: it busy-polls, alone, on the last CPU the
-//! process may use, and the data workers keep to the others. Everything else still floats over the
-//! process's mask; topology-aware placement of the data workers is to come.
+//! Init places them (`args::CpuPlan`): each data worker and the control worker on a CPU of its
+//! own, chosen from the machine's topology, and everything else on the housekeeping CPUs, which the
+//! process inherits from init. Without a plan, the control worker busy-polls alone on the last CPU
+//! the process may use, and the data workers keep to the others.
 
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::unistd::Pid;
@@ -18,6 +19,8 @@ pub(crate) struct Placement {
     pub(crate) control: Option<usize>,
     /// The data workers' CPUs, if they are kept off the control worker's.
     pub(crate) data: Option<Vec<usize>>,
+    /// Each data worker's own CPU, by worker index, from init's plan.
+    pub(crate) workers: Option<Vec<usize>>,
 }
 
 impl Placement {
@@ -29,15 +32,38 @@ impl Placement {
             None => Placement {
                 control: None,
                 data: None,
+                workers: None,
             },
             Some((&control, [])) => Placement {
                 control: Some(control),
                 data: None,
+                workers: None,
             },
             Some((&control, rest)) => Placement {
                 control: Some(control),
                 data: Some(rest.to_vec()),
+                workers: None,
             },
+        }
+    }
+
+    /// Placement as init planned it.
+    pub(crate) fn of_plan(plan: &args::CpuPlan) -> Placement {
+        let cpu = |c: u32| c as usize;
+        info!("placing the dataplane's workers as init planned: {plan}");
+        Placement {
+            control: Some(cpu(plan.control)),
+            data: None,
+            workers: Some(plan.workers.iter().copied().map(cpu).collect()),
+        }
+    }
+
+    /// Where data worker `id` runs: its own CPU if planned, else the data workers' CPUs, else
+    /// anywhere.
+    pub(crate) fn worker(&self, id: usize) -> Option<Vec<usize>> {
+        match self.workers.as_ref().and_then(|w| w.get(id)) {
+            Some(&cpu) => Some(vec![cpu]),
+            None => self.data.clone(),
         }
     }
 

@@ -65,3 +65,7 @@ dpdk-sysroot-helper = { workspace = true }
 # Opt-in VM tests that require 1 GiB host hugepages.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(host_hugepage_tests)'] }
+
+[[example]]
+name = "scan_dump"
+required-features = ["scan", "serde"]

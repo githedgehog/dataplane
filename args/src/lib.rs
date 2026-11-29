@@ -610,6 +610,46 @@ impl std::fmt::Display for HugepagePlan {
     }
 }
 
+/// Which CPUs init gave each of the dataplane's roles, by OS index.
+///
+/// The data workers and the control worker each have a CPU; everything else (EAL's main lcore,
+/// tokio, the NIC offload and its planner, FRR) runs on `housekeeping`, which init narrows itself
+/// to before starting them, so they inherit it. A plan made from too few CPUs shares them, and
+/// init says so when it makes it.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    rkyv::Archive,
+    CheckBytes,
+)]
+#[rkyv(attr(derive(Debug, PartialEq, Eq)))]
+pub struct CpuPlan {
+    /// Each data worker's CPU, by worker index.
+    pub workers: Vec<u32>,
+    /// The control worker's CPU.
+    pub control: u32,
+    /// Where everything else runs; never empty.
+    pub housekeeping: Vec<u32>,
+    /// CPUs left idle on purpose: SMT siblings of the workers' and control worker's cores, and
+    /// cores sharing the workers' last-level cache, kept quiet for them.
+    pub idle: Vec<u32>,
+}
+
+impl std::fmt::Display for CpuPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "workers on CPUs {:?}, the control worker on {}, everything else on {:?}, idle {:?}",
+            self.workers, self.control, self.housekeeping, self.idle
+        )
+    }
+}
+
 /// Configuration for the DPDK (Data Plane Development Kit) driver.
 ///
 /// DPDK provides kernel-bypass networking for high-performance packet processing.
@@ -635,6 +675,8 @@ pub struct DpdkDriverConfigSection {
     pub num_workers: NonZero<u16>,
     /// Hugepage placement selected by init, or `None` for EAL defaults.
     pub hugepages: Option<HugepagePlan>,
+    /// CPU placement selected by init, or `None` to place over the process's CPUs as they are.
+    pub cpus: Option<CpuPlan>,
     /// Hugepage memory to require on each NIC NUMA node, in GiB, overriding what init computes
     /// from the ports and workers (`--hugepages-gib`).
     pub hugepages_gib: Option<u32>,
@@ -1039,6 +1081,16 @@ impl DriverConfigSection {
     pub fn hugepages(&self) -> Option<&HugepagePlan> {
         match self {
             DriverConfigSection::Dpdk(dpdk) => dpdk.hugepages.as_ref(),
+            DriverConfigSection::Kernel(_) => None,
+        }
+    }
+
+    /// The CPUs init placed the dataplane's roles on; `None` for the kernel driver, or to place
+    /// over the process's CPUs as they are.
+    #[must_use]
+    pub fn cpus(&self) -> Option<&CpuPlan> {
+        match self {
+            DriverConfigSection::Dpdk(dpdk) => dpdk.cpus.as_ref(),
             DriverConfigSection::Kernel(_) => None,
         }
     }
@@ -1654,6 +1706,7 @@ impl TryFrom<CmdArgs> for LaunchConfiguration {
                     interfaces: value.interfaces().collect(),
                     eal_args,
                     hugepages: None,
+                    cpus: None,
                     hugepages_gib: value.hugepages_gib,
                     num_workers: value.num_workers,
                     idle: value.idle(),

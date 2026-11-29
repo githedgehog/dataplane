@@ -88,6 +88,7 @@ impl DriverDpdk {
         bridge: Option<&mut DatapathEnds>,
         control_plane: watch::Receiver<ControlPlane>,
         offload: &nic_offload::Policy,
+        cpus: Option<&args::CpuPlan>,
     ) -> Result<(), DriverError>
     where
         'p: 'scope,
@@ -116,14 +117,14 @@ impl DriverDpdk {
             ports.len()
         );
 
-        let placement = Placement::of_this_process();
+        let placement = cpus.map_or_else(Placement::of_this_process, Placement::of_plan);
         let mut monitors = Vec::with_capacity(dealt.workers.len() + 1);
         for (id, queues) in dealt.workers.into_iter().enumerate() {
             monitors.push(spawn_worker(
                 scope,
                 workers_subsystem,
                 id,
-                placement.data.clone(),
+                placement.worker(id),
                 queues,
                 idle,
                 setup_pipeline,

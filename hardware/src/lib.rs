@@ -24,6 +24,7 @@ pub mod netns;
 #[cfg(unix)]
 pub mod nic;
 pub mod os;
+pub mod cpu;
 pub mod pci;
 pub mod support;
 #[cfg(unix)]

@@ -775,6 +775,7 @@ fn run_dpdk_driver(
             bridge.as_mut(),
             control_plane,
             &offload,
+            config.driver.cpus(),
         ) {
             Ok(()) => {
                 // Inside the scope: it waits for every worker, so after it this would only run at
