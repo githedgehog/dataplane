@@ -19,7 +19,9 @@
 //!
 //! `drain_probe <pci> <frame bytes> <descriptors> [<extra mlx5 devargs>]`, e.g.
 //! `,txqs_min_inline=0` to make mlx5 inline whole frames. `DRAIN_EVIDENCE=count` waits on
-//! `TxQueue::used` (`rte_eth_tx_queue_count`) instead of descriptor status.
+//! `TxQueue::used` (`rte_eth_tx_queue_count`), `DRAIN_EVIDENCE=mark` on an mlx5 drain mark
+//! (`TxQueue::mlx5_drain_mark`/`mlx5_drained`) instead of descriptor status; `DRAIN_LOAD=1` keeps
+//! posting frames for no context while waiting, as a busy worker would.
 
 use std::time::{Duration, Instant};
 
@@ -102,7 +104,11 @@ fn main() {
     let descriptors: u16 = args.get(3).expect(usage).parse().expect(usage);
     let extra = args.get(4).cloned().unwrap_or_default();
     // Evidence: `count` (rte_eth_tx_queue_count) or, by default, descriptor status.
-    let by_count = std::env::var("DRAIN_EVIDENCE").is_ok_and(|v| v == "count");
+    let evidence = std::env::var("DRAIN_EVIDENCE").unwrap_or_default();
+    let by_count = evidence == "count";
+    let by_mark = evidence == "mark";
+    // Keep posting frames for no context while waiting for the evidence.
+    let load = std::env::var("DRAIN_LOAD").is_ok_and(|v| v == "1");
     let eal = dpdk::eal::init([
         "--in-memory".to_string(),
         "--lcores".to_string(),
@@ -249,7 +255,9 @@ fn main() {
 
     println!(
         "frame {frame_len} B, {descriptors} descriptors, devargs '{extra}', {ROUNDS} rounds per arm, evidence by {}",
-        if by_count {
+        if by_mark {
+            "mlx5 drain mark"
+        } else if by_count {
             "queue count"
         } else {
             "descriptor status"
@@ -268,6 +276,7 @@ fn main() {
         let mut full = 0;
         let mut timeouts = 0;
         let mut last_used = None;
+        let mut background = 0usize;
         let mut drain_us = Vec::new();
         let mut destroy_us = Vec::new();
         for _ in 0..ROUNDS {
@@ -308,14 +317,31 @@ fn main() {
             }
             if matches!(arm, Arm::Evidence | Arm::EvidenceReuse) {
                 let start = Instant::now();
-                let busy = |tx: &dpdk::queue::tx::TxQueue<'_>| {
-                    if by_count {
-                        tx.used().is_none_or(|n| n > 0)
-                    } else {
-                        tx.pending(0) == Some(true)
-                    }
+                let mark = if by_mark {
+                    Some(tx.mlx5_drain_mark().expect("an mlx5 queue"))
+                } else {
+                    None
                 };
-                while busy(&tx) && start.elapsed() < WAIT {}
+                loop {
+                    let busy = match mark {
+                        Some(mark) => !tx.mlx5_drained(mark).expect("an mlx5 queue"),
+                        None if by_count => tx.used().is_none_or(|n| n > 0),
+                        None => tx.pending(0) == Some(true),
+                    };
+                    if !busy || start.elapsed() >= WAIT {
+                        break;
+                    }
+                    if load {
+                        // Keep the queue busy with frames for no context, as a worker would.
+                        let mut batch: MbufArray<'_, 64> = MbufArray::new_empty();
+                        for mut mbuf in pool.alloc_bulk(64).expect("mbufs").drain_all() {
+                            mbuf.append(frame_bytes).expect("room for the frame")[..HEAD]
+                                .copy_from_slice(&frame[..HEAD]);
+                            assert!(batch.try_push(mbuf).is_ok(), "room in the batch");
+                        }
+                        background += tx.transmit_from(&mut batch);
+                    }
+                }
                 if start.elapsed() >= WAIT {
                     timeouts += 1;
                     last_used = tx.used();
@@ -350,7 +376,7 @@ fn main() {
         println!(
             "{arm:?}: posted {posted}, delivered {delivered}, caught {caught}, leaked {leaked}, \
              unaccounted {}; ring filled in {full}/{ROUNDS} rounds, pending right after the fill in {pending_after_fill}; \
-             drain wait median {:?} us (max {:?}), {timeouts} timed out (count then {last_used:?}); \
+             drain wait median {:?} us (max {:?}), {timeouts} timed out (count then {last_used:?}), {background} background frames; \
              rule removal median {:?} us",
             i128::from(u32::try_from(posted).unwrap_or(u32::MAX))
                 - i128::from(delivered)

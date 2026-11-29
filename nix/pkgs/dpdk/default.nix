@@ -56,6 +56,12 @@ stdenv.mkDerivation {
     # posted, so a queue of inlined packets reads as done. Count uncompleted WQEBBs instead, for
     # evidence that a TX queue drained (retiring NIC encap contexts, slice 2). Not upstreamed yet.
     ./patches/mlx5-tx-queue-count.patch
+    # mlx5: a drain mark and check for a Tx queue (rte_pmd_mlx5_txq_drain_mark/_drained): whether
+    # everything posted before the mark was completed. A queue count of zero is the wrong test
+    # (steady load never empties the queue; moderated completions leave an idle tail), so this
+    # tracks a 64-bit completed position and asks for a completion with a NOP when none reaches
+    # the mark. Not upstreamed yet.
+    ./patches/mlx5-txq-drain.patch
   ];
 
   postPatch = ''

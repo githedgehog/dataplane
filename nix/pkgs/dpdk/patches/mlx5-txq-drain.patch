@@ -1,0 +1,283 @@
+diff --git a/drivers/net/mlx5/mlx5_devx.c b/drivers/net/mlx5/mlx5_devx.c
+index 3ef1e07..c8ab76b 100644
+--- a/drivers/net/mlx5/mlx5_devx.c
++++ b/drivers/net/mlx5/mlx5_devx.c
+@@ -1656,6 +1656,8 @@ mlx5_txq_devx_obj_new(struct rte_eth_dev *dev, uint16_t idx)
+ 	txq_data->wqe_ci = 0;
+ 	txq_data->wqe_pi = 0;
+ 	txq_data->wqe_pi_done = 0;
++	txq_data->wqe_done_pos = 0;
++	txq_data->wqe_req_end = 0;
+ 	txq_data->wqe_comp = 0;
+ 	txq_data->wqe_thres = txq_data->wqe_s / MLX5_TX_COMP_THRESH_INLINE_DIV;
+ 	txq_data->qp_db = &txq_obj->sq_obj.db_rec[MLX5_SND_DBR];
+diff --git a/drivers/net/mlx5/mlx5_tx.c b/drivers/net/mlx5/mlx5_tx.c
+index 6b6f7ec..4737422 100644
+--- a/drivers/net/mlx5/mlx5_tx.c
++++ b/drivers/net/mlx5/mlx5_tx.c
+@@ -26,6 +26,7 @@
+ #include "mlx5_utils.h"
+ #include "mlx5_rxtx.h"
+ #include "mlx5_tx.h"
++#include "rte_pmd_mlx5.h"
+ 
+ #define MLX5_TXOFF_INFO(func, olx) {mlx5_tx_burst_##func, olx},
+ 
+@@ -51,6 +52,9 @@ tx_recover_qp(struct mlx5_txq_ctrl *txq_ctrl)
+ 	txq_ctrl->txq.wqe_ci = 0;
+ 	txq_ctrl->txq.wqe_pi = 0;
+ 	txq_ctrl->txq.wqe_pi_done = 0;
++	/* Flushed WQEs are never sent: every drain mark is reached. */
++	txq_ctrl->txq.wqe_done_pos += UINT16_MAX + 1;
++	txq_ctrl->txq.wqe_req_end = 0;
+ 	txq_ctrl->txq.elts_comp = 0;
+ 	return 0;
+ }
+@@ -151,9 +155,11 @@ mlx5_tx_comp_flush(struct mlx5_txq_data *__rte_restrict txq,
+ 		   volatile struct mlx5_cqe *last_cqe)
+ {
+ 	if (likely(last_cqe != NULL)) {
++		uint16_t wqe_pi = rte_be_to_cpu_16(last_cqe->wqe_counter);
+ 		uint16_t tail;
+ 
+-		txq->wqe_pi = rte_be_to_cpu_16(last_cqe->wqe_counter);
++		txq->wqe_done_pos += (uint16_t)(wqe_pi - txq->wqe_pi);
++		txq->wqe_pi = wqe_pi;
+ 		txq->wqe_pi_done = 1;
+ 		tail = txq->fcqs[(txq->cq_ci - 1) & txq->cqe_m];
+ 		if (likely(tail != txq->elts_tail)) {
+@@ -281,6 +287,23 @@ mlx5_tx_descriptor_status(void *tx_queue, uint16_t offset)
+ 	return RTE_ETH_TX_DESC_DONE;
+ }
+ 
++/*
++ * WQEBBs of the last WQE the hardware completed, if any: a completion names
++ * the start of its WQE (wqe_pi), and the WQE ends this much further on.
++ */
++static uint16_t
++mlx5_tx_done_size(struct mlx5_txq_data *__rte_restrict txq)
++{
++	volatile struct mlx5_wqe *wqe;
++	uint32_t ds;
++
++	if (!txq->wqe_pi_done)
++		return 0;
++	wqe = txq->wqes + (txq->wqe_pi & txq->wqe_m);
++	ds = rte_be_to_cpu_32(wqe->cseg.sq_ds) & 0x3F;
++	return RTE_ALIGN(ds, 4) / 4;
++}
++
+ /**
+  * DPDK callback to count the used descriptors of a Tx queue.
+  *
+@@ -301,18 +324,94 @@ int
+ mlx5_tx_queue_count(void *tx_queue)
+ {
+ 	struct mlx5_txq_data *__rte_restrict txq = tx_queue;
+-	uint16_t done;
+ 
+ 	mlx5_tx_handle_completion(txq);
+-	done = txq->wqe_pi;
+-	if (txq->wqe_pi_done) {
+-		/* The completion names the start of its WQE: skip past it. */
+-		volatile struct mlx5_wqe *wqe = txq->wqes + (done & txq->wqe_m);
+-		uint32_t ds = rte_be_to_cpu_32(wqe->cseg.sq_ds) & 0x3F;
++	return (uint16_t)(txq->wqe_ci - txq->wqe_pi - mlx5_tx_done_size(txq));
++}
++
++/* The Tx queue of a port, if it is an mlx5 one sending packets. */
++static struct mlx5_txq_data *
++mlx5_tx_drain_txq(uint16_t port_id, uint16_t queue_id)
++{
++	struct rte_eth_dev *dev;
++	struct mlx5_txq_data *txq;
+ 
+-		done += RTE_ALIGN(ds, 4) / 4;
++	if (rte_eth_dev_is_valid_port(port_id) < 0) {
++		rte_errno = ENODEV;
++		return NULL;
++	}
++	dev = &rte_eth_devices[port_id];
++	if (dev->dev_ops != &mlx5_dev_ops &&
++	    dev->dev_ops != &mlx5_dev_ops_isolate) {
++		rte_errno = ENOTSUP;
++		return NULL;
++	}
++	if (queue_id >= dev->data->nb_tx_queues ||
++	    dev->data->tx_queues == NULL ||
++	    (txq = dev->data->tx_queues[queue_id]) == NULL ||
++	    container_of(txq, struct mlx5_txq_ctrl, txq)->is_hairpin) {
++		rte_errno = EINVAL;
++		return NULL;
+ 	}
+-	return (uint16_t)(txq->wqe_ci - done);
++	return txq;
++}
++
++RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_pmd_mlx5_txq_drain_mark, 26.03)
++int
++rte_pmd_mlx5_txq_drain_mark(uint16_t port_id, uint16_t queue_id,
++			    uint64_t *mark)
++{
++	struct mlx5_txq_data *txq = mlx5_tx_drain_txq(port_id, queue_id);
++
++	if (txq == NULL)
++		return -rte_errno;
++	/* The end of the last WQE posted, as a never reused position. */
++	*mark = txq->wqe_done_pos + (uint16_t)(txq->wqe_ci - txq->wqe_pi);
++	return 0;
++}
++
++RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_pmd_mlx5_txq_drained, 26.03)
++int
++rte_pmd_mlx5_txq_drained(uint16_t port_id, uint16_t queue_id, uint64_t mark)
++{
++	struct mlx5_txq_data *txq = mlx5_tx_drain_txq(port_id, queue_id);
++	volatile struct mlx5_wqe *wqe;
++
++	if (txq == NULL)
++		return -rte_errno;
++	mlx5_tx_handle_completion(txq);
++	if (txq->wqe_done_pos + mlx5_tx_done_size(txq) >= mark)
++		return 1;
++	/* Will a completion already asked for reach the mark? */
++	if (txq->wqe_done_pos + (uint16_t)(txq->wqe_req_end - txq->wqe_pi) >= mark)
++		return 0;
++	/*
++	 * No: the WQEs up to the mark were posted after the last completion
++	 * request (completions are moderated). Ask for one with a NOP, unless
++	 * the queue is full, in which case completions are coming anyway.
++	 */
++	if ((uint16_t)(txq->wqe_ci - txq->wqe_pi) >= txq->wqe_s ||
++	    (uint16_t)(txq->cq_pi - txq->cq_ci) >= txq->cqe_s)
++		return 0;
++	wqe = txq->wqes + (txq->wqe_ci & txq->wqe_m);
++	wqe->cseg.opcode = rte_cpu_to_be_32((txq->wqe_ci << 8) |
++					    MLX5_OPCODE_NOP);
++	wqe->cseg.sq_ds = rte_cpu_to_be_32(txq->qp_num_8s | 1);
++	wqe->cseg.flags = RTE_BE32(MLX5_COMP_ALWAYS << MLX5_COMP_MODE_OFFSET);
++	wqe->cseg.misc = RTE_BE32(0);
++	++txq->wqe_ci;
++	txq->wqe_comp = txq->wqe_ci;
++	txq->wqe_req_end = txq->wqe_ci;
++	txq->elts_comp = txq->elts_head;
++#ifdef RTE_PMD_MLX5_DEBUG
++	txq->fcqs[txq->cq_pi++ & txq->cqe_m] = txq->elts_head |
++		(wqe->cseg.opcode >> 8) << 16;
++#else
++	txq->fcqs[txq->cq_pi++ & txq->cqe_m] = txq->elts_head;
++#endif
++	mlx5_doorbell_ring(mlx5_tx_bfreg(txq), *(volatile uint64_t *)wqe,
++			   txq->wqe_ci, txq->qp_db, true);
++	return 0;
+ }
+ 
+ /*
+diff --git a/drivers/net/mlx5/mlx5_tx.h b/drivers/net/mlx5/mlx5_tx.h
+index 13a6ede..65a590d 100644
+--- a/drivers/net/mlx5/mlx5_tx.h
++++ b/drivers/net/mlx5/mlx5_tx.h
+@@ -151,6 +151,8 @@ struct __rte_cache_aligned mlx5_txq_data {
+ 	uint8_t wqe_pi_done; /* wqe_pi names a completed WQE. */
+ 	uint32_t qp_num_8s; /* QP number shifted by 8. */
+ 	uint32_t sq_mem_len; /* Length of TxQ for WQEs */
++	uint64_t wqe_done_pos; /* wqe_pi extended to 64 bits, never reused. */
++	uint16_t wqe_req_end; /* End of the last WQE requesting a completion. */
+ 	uint64_t offloads; /* Offloads for Tx Queue. */
+ 	struct mlx5_mr_ctrl mr_ctrl; /* MR control descriptor. */
+ 	struct mlx5_wqe *wqes; /* Work queue. */
+@@ -736,6 +738,7 @@ mlx5_tx_request_completion(struct mlx5_txq_data *__rte_restrict txq,
+ 		txq->elts_comp = head;
+ 		if (MLX5_TXOFF_CONFIG(INLINE))
+ 			txq->wqe_comp = txq->wqe_ci;
++		txq->wqe_req_end = txq->wqe_ci;
+ 		/* Request unconditional completion on last WQE. */
+ 		last->cseg.flags = RTE_BE32(MLX5_COMP_ALWAYS <<
+ 					    MLX5_COMP_MODE_OFFSET);
+@@ -797,6 +800,7 @@ mlx5_tx_request_completion_trace(struct mlx5_txq_data *__rte_restrict txq,
+ 		wqe_n = rte_be_to_cpu_32(wqe->cseg.sq_ds) & 0x3F;
+ 		txq->wqe_comp += RTE_ALIGN(wqe_n, 4) / 4;
+ 	}
++	txq->wqe_req_end = txq->wqe_ci;
+ }
+ 
+ /**
+diff --git a/drivers/net/mlx5/mlx5_txq.c b/drivers/net/mlx5/mlx5_txq.c
+index bdcc7d8..90bf1c4 100644
+--- a/drivers/net/mlx5/mlx5_txq.c
++++ b/drivers/net/mlx5/mlx5_txq.c
+@@ -211,6 +211,8 @@ mlx5_tx_queue_stop_primary(struct rte_eth_dev *dev, uint16_t idx)
+ 	txq->wqe_ci = txq->wqe_s;
+ 	txq->wqe_pi = 0;
+ 	txq->wqe_pi_done = 0;
++	txq->wqe_done_pos += UINT16_MAX + 1;
++	txq->wqe_req_end = 0;
+ 	txq->elts_comp = 0;
+ 	/* Set the actual queue state. */
+ 	dev->data->tx_queue_state[idx] = RTE_ETH_QUEUE_STATE_STOPPED;
+@@ -280,6 +282,8 @@ mlx5_tx_queue_start_primary(struct rte_eth_dev *dev, uint16_t idx)
+ 	txq_ctrl->txq.wqe_ci = 0;
+ 	txq_ctrl->txq.wqe_pi = 0;
+ 	txq_ctrl->txq.wqe_pi_done = 0;
++	txq_ctrl->txq.wqe_done_pos += UINT16_MAX + 1;
++	txq_ctrl->txq.wqe_req_end = 0;
+ 	txq_ctrl->txq.elts_comp = 0;
+ 	/* Set the actual queue state. */
+ 	dev->data->tx_queue_state[idx] = RTE_ETH_QUEUE_STATE_STARTED;
+diff --git a/drivers/net/mlx5/rte_pmd_mlx5.h b/drivers/net/mlx5/rte_pmd_mlx5.h
+index 7acfdae..84a6d85 100644
+--- a/drivers/net/mlx5/rte_pmd_mlx5.h
++++ b/drivers/net/mlx5/rte_pmd_mlx5.h
+@@ -679,6 +679,52 @@ __rte_experimental
+ int
+ rte_pmd_mlx5_rss_tir_unregister(uint16_t port_id, void *handle);
+ 
++/**
++ * Mark the end of what was posted to a Tx queue so far, to learn later when
++ * the hardware has read all of it (rte_pmd_mlx5_txq_drained()): unlike
++ * rte_eth_tx_descriptor_status(), this covers packets inlined into WQEs,
++ * whose mbufs are freed when posted.
++ *
++ * Call on the thread that transmits on the queue.
++ *
++ * @param[in] port_id
++ *   The port identifier of the Ethernet device.
++ * @param[in] queue_id
++ *   The Tx queue.
++ * @param[out] mark
++ *   The mark, a position that is never reused.
++ *
++ * @return
++ *   0 on success, a negative errno value otherwise and rte_errno is set.
++ */
++__rte_experimental
++int
++rte_pmd_mlx5_txq_drain_mark(uint16_t port_id, uint16_t queue_id,
++			    uint64_t *mark);
++
++/**
++ * Whether the hardware has completed everything posted to a Tx queue before
++ * @p mark was taken (or flushed it, on a queue error or stop).
++ *
++ * Completions are moderated: if no completion already requested would
++ * reach the mark, this posts a NOP WQE requesting one, so that an idle queue
++ * reports drained shortly after. Call on the thread that transmits on the
++ * queue, and again until it returns 1.
++ *
++ * @param[in] port_id
++ *   The port identifier of the Ethernet device.
++ * @param[in] queue_id
++ *   The Tx queue.
++ * @param[in] mark
++ *   From rte_pmd_mlx5_txq_drain_mark().
++ *
++ * @return
++ *   1 if drained, 0 if not yet, a negative errno value otherwise and
++ *   rte_errno is set.
++ */
++__rte_experimental
++int
++rte_pmd_mlx5_txq_drained(uint16_t port_id, uint16_t queue_id, uint64_t mark);
+ 
+ #ifdef __cplusplus
+ }

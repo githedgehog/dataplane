@@ -248,6 +248,42 @@ impl<'dev> TxQueue<'dev> {
         };
         u16::try_from(count).ok()
     }
+
+    /// mlx5 only (our DPDK patch `mlx5-txq-drain.patch`): a mark at the end of what was posted so
+    /// far, for [`TxQueue::mlx5_drained`]. `None` if the queue isn't an mlx5 one.
+    #[must_use]
+    pub fn mlx5_drain_mark(&self) -> Option<u64> {
+        let mut mark = 0;
+        // SAFETY: the queue is configured and started for as long as `self` lives; the output
+        // outlives the call.
+        let ret = unsafe {
+            dpdk_sys::rte_pmd_mlx5_txq_drain_mark(
+                self.dev.as_u16(),
+                self.config.queue_index.as_u16(),
+                &raw mut mark,
+            )
+        };
+        (ret == 0).then_some(mark)
+    }
+
+    /// mlx5 only: whether the NIC has completed (or flushed) everything posted before `mark`,
+    /// inlined packets included. If no completion already requested would tell, this posts a NOP
+    /// asking for one (hence `&mut`): call again until it says yes. `None` on error.
+    pub fn mlx5_drained(&mut self, mark: u64) -> Option<bool> {
+        // SAFETY: as for `mlx5_drain_mark`; `&mut self` makes this the queue's only user.
+        let ret = unsafe {
+            dpdk_sys::rte_pmd_mlx5_txq_drained(
+                self.dev.as_u16(),
+                self.config.queue_index.as_u16(),
+                mark,
+            )
+        };
+        match ret {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// An exclusive transmit queue handle borrowed from a started device.
