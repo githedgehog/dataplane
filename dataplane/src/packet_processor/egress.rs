@@ -100,6 +100,12 @@ impl Egress {
             packet.done(DoneReason::InterfaceOperDown);
             return;
         }
+        // Bench proof of concept: the NIC encapsulates it, with the underlay MACs of its encap
+        // context; the frame's own Ethernet header is the inner one, which the IP forwarder set.
+        if packet.meta().nic_encap().is_some() {
+            packet.done(DoneReason::Delivered);
+            return;
+        }
         if !matches!(interface.iftype, IfType::Ethernet(_) | IfType::Dot1q(_)) {
             packet.done(DoneReason::InterfaceUnsupported);
             return;

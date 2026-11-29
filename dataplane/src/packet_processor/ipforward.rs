@@ -411,6 +411,20 @@ impl IpForwarder {
             packet.refresh_transport_checksum();
         }
 
+        // Bench proof of concept: the NIC encapsulates for a context it has, from the transmit
+        // metadata the worker sets.
+        if nic_offload::encap::enabled()
+            && let (UnicastIpAddr::V4(_), IpAddr::V4(remote)) = (vtep.ip(), &vxlan.remote)
+            && let Some(id) = nic_offload::encap::lookup(nic_offload::encap::Key {
+                vni: vxlan.vni.as_u32(),
+                remote: *remote,
+            })
+        {
+            packet.meta_mut().set_nic_encap(id);
+            packet.meta_mut().dst_vpcd = Some(VpcDiscriminant::from_vni(vxlan.vni));
+            return;
+        }
+
         // build vxlan headers for encapsulation
         match Self::build_vxlan_headers(vxlan, vtep) {
             Err(e) => {
@@ -539,6 +553,9 @@ impl IpForwarder {
 impl<Buf: PacketBufferMut> NetworkFunction<Buf> for IpForwarder {
     #[tracing::instrument(level = "trace", skip(self, burst))]
     fn process_burst(&mut self, burst: &mut Vec<Packet<Buf>>) {
+        if nic_offload::encap::enabled() {
+            nic_offload::encap::refresh();
+        }
         let mut memo = FibMemo::default();
         for packet in burst.iter_mut() {
             if !packet.is_done() {

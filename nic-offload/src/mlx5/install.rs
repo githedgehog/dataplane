@@ -1750,6 +1750,8 @@ impl Round<'_> {
 /// Follow the policy `round`'s readers publish, in bank A, until `stop`.
 fn run_following(flows: &TemplateFlows<'_>, round: &Round<'_>, stop: &dyn Fn() -> bool) {
     let mut port = Port::new(flows);
+    // Bench proof of concept: NIC encap contexts, served while idle.
+    let mut egress = crate::encap::EgressState::default();
     while !stop() {
         let inputs = crate::Inputs::load(round.policy);
         let (vnis, vteps) = round.vteps(&inputs);
@@ -1761,6 +1763,7 @@ fn run_following(flows: &TemplateFlows<'_>, round: &Round<'_>, stop: &dyn Fn() -
         round.install(&mut port, &inputs, &vteps, &changed);
         let mut next_report = clock::deadline(REPORT);
         while !changed() {
+            crate::encap::serve(flows, round.port_name, &mut egress);
             std::thread::sleep(POLL);
             if clock::now() >= next_report {
                 report(round.port_name, &port);
@@ -1784,6 +1787,8 @@ fn run_banked(
     let applied = stamping.register();
     let (first, _) = stamping.wanted();
     let mut port = Port::new(flows).stamping(first);
+    // Bench proof of concept: NIC encap contexts, served while idle.
+    let mut egress = crate::encap::EgressState::default();
     // The generation the active bank holds, and the VTEPs it was installed with.
     let mut served: Option<(net::packet::Stamp, BTreeMap<Vni, Ipv4Addr>)> = None;
     let mut next_report = clock::deadline(REPORT);
@@ -1828,6 +1833,7 @@ fn run_banked(
             report(port_name, &port);
             next_report = clock::deadline(REPORT);
         }
+        crate::encap::serve(flows, port_name, &mut egress);
         std::thread::sleep(STAMP_POLL);
     }
 }

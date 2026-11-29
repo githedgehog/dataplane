@@ -20,6 +20,7 @@
 //! Failed offload probes fall back to software. Currently supports mlx5 only.
 
 pub mod acl;
+pub mod encap;
 pub mod mlx5;
 pub mod model;
 pub mod program;

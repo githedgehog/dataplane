@@ -461,9 +461,24 @@ impl<'p> Worker<'p> {
                 continue;
             };
 
+            // Bench proof of concept: the NIC encapsulates a packet tagged with a context; one
+            // software encapsulated reports its outer headers for the NIC to learn.
+            let nic_id = packet.meta().nic_encap();
+            let learned = (nic_id.is_none()
+                && nic_offload::encap::enabled()
+                && packet.meta().dst_vpcd.is_some())
+            .then(|| nic_encap_outer(&packet))
+            .flatten();
+
             // Serialize rewritten headers into the original mbuf.
             match packet.serialize() {
-                Ok(mbuf) => {
+                Ok(mut mbuf) => {
+                    if let Some(id) = nic_id {
+                        mbuf.set_tx_meta(nic_offload::encap::FLAG | u32::from(id.get()));
+                    }
+                    if let Some(outer) = learned {
+                        nic_offload::encap::learn(outer);
+                    }
                     if tx_batches[out_slot].try_push(mbuf).is_err() {
                         // A pipeline that duplicates packets can exceed one transmit burst.
                         log_sparsely!(error!(
@@ -608,6 +623,26 @@ fn more_head_lines(decapsulated: bool, frame: &[u8]) -> core::ops::Range<usize> 
     } else {
         0..0
     }
+}
+
+/// Bench proof of concept: the outer headers of a packet software encapsulated in VXLAN, as
+/// built.
+fn nic_encap_outer<Buf: PacketBufferMut>(
+    packet: &Packet<Buf>,
+) -> Option<nic_offload::encap::Outer> {
+    use net::headers::{TryEth, TryIpv4, TryVxlan};
+    let eth = packet.try_eth()?;
+    let ip = packet.try_ipv4()?;
+    let vxlan = packet.try_vxlan()?;
+    Some(nic_offload::encap::Outer {
+        key: nic_offload::encap::Key {
+            vni: vxlan.vni().as_u32(),
+            remote: ip.destination(),
+        },
+        eth_src: eth.source().inner().0,
+        eth_dst: eth.destination().inner().0,
+        ip_src: ip.source().inner(),
+    })
 }
 
 /// What the NIC tells about a received frame beyond its bytes (`nic_offload::mlx5`'s layout,

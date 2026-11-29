@@ -148,6 +148,7 @@ bitflags! {
         const FORCE_FLOW_TRACKING = 1 << 8; /* We need to track this flow, e.g. to apply stateful user ACLs */
         const NEED_ARPND          = 1 << 9; /* Need ARP/ND resolution */
         const NIC_DECAP           = 1 << 10; /* The NIC decapsulated it; `src_vpcd` is its VNI, until the first IP forwarder takes it */
+        const NIC_ENCAP           = 1 << 11; /* Bench proof of concept: the NIC encapsulates it; `outer_ip_len` holds its context */
     }
 }
 
@@ -600,6 +601,24 @@ impl PacketMeta {
         let vni = self.nic_decap();
         self.set_flag(MetaFlags::NIC_DECAP, false);
         vni
+    }
+
+    /// Bench proof of concept: the NIC encapsulates this packet in VXLAN with its encap context
+    /// `id`. The id is kept in `outer_ip_len`, which nothing reads once a packet is being
+    /// encapsulated: a packet's size has no room for another field.
+    pub fn set_nic_encap(&mut self, id: NonZero<u16>) {
+        self.outer_ip_len = Some(id);
+        self.set_flag(MetaFlags::NIC_ENCAP, true);
+    }
+
+    /// Bench proof of concept: the encap context the NIC encapsulates this packet with, if any.
+    #[must_use]
+    pub fn nic_encap(&self) -> Option<NonZero<u16>> {
+        if self.flags.contains(MetaFlags::NIC_ENCAP) {
+            self.outer_ip_len
+        } else {
+            None
+        }
     }
 
     #[must_use]
