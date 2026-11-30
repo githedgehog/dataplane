@@ -127,6 +127,9 @@ let
   link-time.thin.RUSTFLAGS = [
     "-Clinker-plugin-lto"
     "-Cembed-bitcode=yes"
+    # DPDK builds fat LTO objects. By default, lld uses their machine code.
+    # Select the embedded bitcode so ThinLTO can optimize across Rust and C.
+    "-Clink-arg=-Wl,--fat-lto-objects"
   ]
   ++ (map (flag: "-Clink-arg=${flag}") link-time.thin.NIX_CFLAGS_LINK);
   secure.NIX_CFLAGS_COMPILE = [
