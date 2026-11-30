@@ -145,7 +145,7 @@ afpacket = { version = "0.2.3", default-features = false, features = [] }
 ahash = { version = "0.8.15", default-features = false, features = [] }
 anyhow = { version = "1.0.105", default-features = false, features = [] }
 arc-swap = { version = "1.9.5", default-features = false, features = [] }
-arrayvec = { version = "0.7.8", default-features = false, features = [] }
+arrayvec = { version = "0.7.9", default-features = false, features = [] }
 async-trait = { version = "0.1.92", default-features = false, features = [] }
 atomic-instant-full = { version = "0.1.1", default-features = false, features = [] }
 axum = { version = "0.8.9", default-features = false, features = [] }
