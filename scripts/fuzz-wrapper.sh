@@ -28,6 +28,12 @@ printf '%s\t%s\n' "${NEXTEST_BINARY_ID}" "${NEXTEST_TEST_NAME}" > "${dir}/id"
 # Bolero splits on spaces. The recipe checks the root and slug handles the rest.
 export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
 
+# Libtest's 60-second warning can inflate process-wide coverage.
+# Use one test thread on the host and in guests to suppress it.
+# Nextest still runs separate processes in parallel.
+export RUST_TEST_THREADS=1
+export N_VM_FORWARD_ENV="${N_VM_FORWARD_ENV:+${N_VM_FORWARD_ENV},}RUST_TEST_THREADS"
+
 # Save libFuzzer's stderr and Bolero's stdout for fuzz-stats.
 # Redirect stderr first so its tee still writes to nextest's stderr.
 exec 2> >(tee "${dir}/stderr.log" >&2)
