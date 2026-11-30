@@ -1436,28 +1436,16 @@ let
         cargo-features == [ ]
         && !(builtins.elem "coverage" instrumentations)
         && (package == null || package == "dataplane-init");
-      # Under cross-language ThinLTO every test binary's link optimizes the whole program, and
-      # cargo cannot see how many of those overlap. Bound them (nix/scripts/link-slots.sh): two at a
-      # time, four backend threads each. Measured building `tests.all` at `profile=release` with
-      # line-table debug info on 8 cores, three runs each:
-      #
-      #     links unbounded (10 cores, full debug info)  514 s   36.2 GiB peak
-      #     2 slots x 4 threads                          614 s   13.2-14.1 GiB
-      #     1 slot  x 8 threads                          924 s   10.4-12.1 GiB
-      #
-      # One slot makes the links the critical path for little memory; two keep the peak bounded
-      # without that.
-      #
-      # A link waiting for its slot still has its rustc resident, compilation session and all, so
-      # link in a separate rustc (nix/scripts/rustc-split-link.sh). With two slots on 8 cores that
-      # took the peak from 13.2-14.1 to 11.3 GiB and the mean from 6.5-6.8 to 4.2 GiB, at the same
-      # 620 s. `RUSTC_WRAPPER` stays out of cargo's fingerprint, so the dependency artifacts built
-      # without it are reused.
+      # Cargo limits concurrent jobs, but each ThinLTO link uses several threads.
+      # Cap concurrent links to bound memory use (nix/scripts/link-slots.sh).
+      # Run the linker in a separate rustc process so jobs waiting for a slot
+      # can release the compiler's memory. RUSTC_WRAPPER preserves Cargo's
+      # dependency fingerprints.
       lto-link-slots =
         pkgs.lib.optionalAttrs (builtins.elem "-Clinker-plugin-lto" profile-tests'.RUSTFLAGS)
           {
             LINK_SLOTS = "2";
-            LINK_THINLTO_JOBS = "4";
+            LINK_THINLTO_JOBS = "5";
             RUSTC_WRAPPER = "${rustc-split-link}/bin/rustc-split-link";
           };
     in

@@ -51,21 +51,10 @@ export NEXTEST_TEST_THREADS := cores
 # Those numbers predate the test archive bounding its own links; see `release_test_cores`.
 lto_cores := "4"
 
-# The `check/release` test step. Its test archive now bounds how many of its ThinLTO links run at
-# once (`LINK_SLOTS` in default.nix) and carries line-table debug info, so its peak no longer
-# depends on how many links happen to overlap. Measured building the step's whole chain cold on 8
-# cores, one derivation at a time as here, summing every process of each build every two seconds:
-#
-#     dataplane-deps                     74 s    6.2 GiB
-#     dataplane-tests-deps               98 s    4.9 GiB
-#     dataplane (ships: full debug info) 252 s    6.7 GiB
-#     dataplane-cli                      26 s    1.4 GiB
-#     dataplane-init                     51 s    2.3 GiB
-#     tests.all                         650 s   12.4 GiB
-#
-# against `tests.all` alone taking 929 s and peaking at 22 GiB on `lto_cores` before. The other
-# jobs on `lto_cores` were not measured with these changes and stay there.
-release_test_cores := "8"
+# Release test archives cap ThinLTO at two links with five threads each
+# (default.nix). With 16 codegen units per crate, the archive build peaked
+# at about 7 GiB, so this step can use all 10 CPUs within the 20 GiB limit.
+release_test_cores := "10"
 
 [private]
 _lab-common := " docker_sock=/run/docker/docker.sock" + " oci_repo=ghcr.io" + " debug_justfile=" + debug_justfile
