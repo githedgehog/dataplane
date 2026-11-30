@@ -157,7 +157,6 @@ in
     ((dataplane-dep prev.rdma-core).override {
       docutils = null;
       libnl = final.fancy.libnl;
-      pandoc = null;
       udev = null;
       udevCheckHook = null;
     }).overrideAttrs
