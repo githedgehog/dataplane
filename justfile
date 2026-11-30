@@ -1604,7 +1604,10 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
 
     # Let nextest handle parallelism. libFuzzer's -jobs and -fork would
     # restart the test binary outside nextest's filter.
-    export FUZZ_LIBFUZZER_FLAGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }}"
+    #
+    # `-print_final_stats=1` adds the executions, rate, peak RSS and slowest
+    # input to what scripts/fuzz-stats.ts reads back from each property's log.
+    export FUZZ_LIBFUZZER_FLAGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -print_final_stats=1"
 
     # VM tests need the same host paths as `just test`.
     if [[ -e testroot && -e vmroot ]]; then
@@ -1633,8 +1636,19 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
         --no-tests pass \
         {{ filter }} {{ args }} || status="$?"
 
-    # Remove empty directories left by tests without fuzz properties.
+    # Discard logs for tests that never started libFuzzer unless they
+    # have saved inputs or artifacts.
+    declare test_dir
+    while IFS= read -r -d '' test_dir; do
+        if ! grep -q 'INFO: Seed:' "${test_dir}/stderr.log" 2>/dev/null \
+            && [ -z "$(find "${test_dir}" -mindepth 2 -type f -print -quit)" ]; then
+            rm -f "${test_dir}/stderr.log" "${test_dir}/stdout.log" "${test_dir}/id"
+        fi
+    done < <(find "${campaign_root}" -mindepth 2 -maxdepth 2 -type d -print0)
     find "${campaign_root}" -mindepth 1 -type d -empty -delete
+
+    # Preserve nextest's exit status if reporting fails.
+    ./scripts/fuzz-stats.ts "${campaign_root}" || >&2 echo "::warning::fuzz-stats could not summarise ${campaign_root}"
 
     # Exclude slow inputs from the list of failure reproducers.
     declare -a findings=()
@@ -1644,6 +1658,11 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
         printf '  %s\n' "${findings[@]}"
     fi
     exit "${status}"
+
+# Regenerate the report from the saved logs.
+[doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
+fuzz-stats package="tests.all" *args:
+    ./scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]

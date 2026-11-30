@@ -233,12 +233,21 @@ seed replay and VM startup and shutdown. For VM tests with `CorpusPolicy::Fuzz`,
 n-vm mounts the corpus and artifact directories writable in the guest and sets
 the VM deadline from the property's budget.
 
-#### Inputs
+#### Inputs and reports
 
 Each property reuses its own inputs under
 `.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
 replaying other tests' inputs. The adjacent `artifacts` directory holds crash
 inputs. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+
+The wrapper saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`.
+The recipe writes `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
+Run `just fuzz-stats [package]` to regenerate them from the logs. Nextest writes
+its JUnit report to `target/nextest/fuzz/junit.xml`.
+
+Each row records the execution rate, coverage growth, generator validity when
+available, corpus size and peak memory. The report flags slow runs, low generator
+validity, flat coverage and large late jumps.
 
 #### CI campaigns
 

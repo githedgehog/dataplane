@@ -6,7 +6,7 @@
 # properties time out replaying other tests' inputs before fuzzing starts.
 #
 # Create a separate corpus for each test because libFuzzer needs the
-# directory at startup. The recipe removes empty directories afterward.
+# directory at startup. The recipe cleans up unused logs afterward.
 
 set -euo pipefail
 
@@ -22,8 +22,15 @@ slug() {
 
 declare -r dir="${FUZZ_CAMPAIGN_ROOT}/$(slug "${NEXTEST_BINARY_ID}")/$(slug "${NEXTEST_TEST_NAME}")"
 mkdir -p "${dir}/corpus" "${dir}/artifacts"
+# Keep the original names for the report.
+printf '%s\t%s\n' "${NEXTEST_BINARY_ID}" "${NEXTEST_TEST_NAME}" > "${dir}/id"
 
 # Bolero splits on spaces. The recipe checks the root and slug handles the rest.
 export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
+
+# Save libFuzzer's stderr and Bolero's stdout for fuzz-stats.
+# Redirect stderr first so its tee still writes to nextest's stderr.
+exec 2> >(tee "${dir}/stderr.log" >&2)
+exec > >(tee "${dir}/stdout.log")
 
 exec "$@"
