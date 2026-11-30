@@ -31,8 +31,8 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use rtnetlink::{LinkUnspec, LinkVeth};
 
-/// The unpacked gateway image, compiled in by the nix test build.
-const ROOTFS: Option<&str> = option_env!("DATAPLANE_TEST_GATEWAY_ROOTFS");
+/// `just test` sets the gateway image path and n-vm forwards it to the guest.
+const ROOTFS_ENV: &str = "DATAPLANE_TEST_GATEWAY_ROOTFS";
 
 /// FRR, the agent and the dataplane together outgrow the default guest.
 const VM: VmConfig = VmConfig::DEFAULT
@@ -72,11 +72,12 @@ const STARTUP: Duration = Duration::from_secs(120);
 const SHUTDOWN: Duration = Duration::from_secs(20);
 
 fn rootfs() -> PathBuf {
-    PathBuf::from(ROOTFS.expect(
-        "built without DATAPLANE_TEST_GATEWAY_ROOTFS; run this through `just test init`, which \
-         builds the gateway image, or set it to the output of \
-         `nix build -f default.nix gateway-rootfs`",
-    ))
+    std::env::var_os(ROOTFS_ENV).map(PathBuf::from).unwrap_or_else(|| {
+        panic!(
+            "{ROOTFS_ENV} is not set; run this through `just test`, which builds the gateway image \
+             and sets it, or set it to the output of `nix build -f default.nix gateway-rootfs`"
+        )
+    })
 }
 
 fn bind(source: &Path, target: &Path, flags: MsFlags) {
@@ -294,7 +295,7 @@ fn gateway_processes() -> Vec<String> {
 
 #[cfg_attr(
     instrumented,
-    ignore = "instrumented builds leave the gateway image out (see `wants-gateway` in default.nix)"
+    ignore = "instrumented runs leave the gateway image out (see `_test-gateway` in the justfile)"
 )]
 #[cfg_attr(
     all(emulated, not(instrumented)),

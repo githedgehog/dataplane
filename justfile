@@ -114,6 +114,11 @@ filter := if features =~ "^shuttle" { "shuttle" } else if features =~ "^loom" { 
 # instrumentation to add, comma-separated (none/coverage/fuzz)
 instrument := "none"
 
+# Use the same conditions to build and export the gateway image.
+# Coverage skips init's VM tests. The default Loom and Shuttle filters exclude them.
+_gateway_settings := if filter != "" { "" } else if instrument =~ "coverage" { "" } else { "true" }
+_gateway_archives := "^tests[.](all|pkg|pkg[.]init)$"
+
 # target platform (x86-64-v3/bluefield2)
 platform := "x86-64-v3"
 
@@ -210,7 +215,7 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     echo "pre flight checks pass"
 
 [script]
-test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args)
+test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args) (_test-gateway (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args)
     {{ _just_debuggable_ }}
     declare -r target="{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}"
     # Export the scratch-container roots `setup-roots` just built, so that
@@ -221,7 +226,14 @@ test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" 
         export N_VM_TEST_ROOT="$(pwd)/testroot"
         export N_VM_VM_ROOT="$(pwd)/vmroot"
     fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras
+    # An existing results/gateway-rootfs may belong to a previous run.
+    declare -r gateway="{{ if _gateway_settings == "" { "" } else if (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) =~ _gateway_archives { "true" } else { "" } }}"
+    if [[ -n "${gateway}" ]]; then
+        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
+    else
+        unset DATAPLANE_TEST_GATEWAY_ROOTFS
+    fi
+    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
     # `trybuild` (n-vm-macros' compile-fail suite) shells out to
     # `cargo --offline` for a scratch project under `target/tests/trybuild`,
     # which resolves against the local registry cache rather than the nix
@@ -396,7 +408,7 @@ check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
 [script]
-test-each *args: (setup-roots) (build "tests.pkg" args)
+test-each *args: (setup-roots) (build "tests.pkg" args) (_test-gateway "tests.pkg" args)
     {{ _just_debuggable_ }}
     # Same two requirements as `test`: the per-package archives include
     # `dataplane-n-vm`'s guest-booting suite, and n-vm-macros' trybuild suite
@@ -405,7 +417,13 @@ test-each *args: (setup-roots) (build "tests.pkg" args)
         export N_VM_TEST_ROOT="$(pwd)/testroot"
         export N_VM_VM_ROOT="$(pwd)/vmroot"
     fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras
+    declare -r gateway="{{ if _gateway_settings == "" { "" } else { "true" } }}"
+    if [[ -n "${gateway}" ]]; then
+        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
+    else
+        unset DATAPLANE_TEST_GATEWAY_ROOTFS
+    fi
+    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
     cargo fetch --locked
     declare -a fail=()
     for test_archive in results/tests.pkg*/*.tar.zst; do
@@ -522,20 +540,20 @@ setup-roots *args:
       just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots
     fi
 
-# Export what test archives link beyond the scratch roots (init's gateway image), which is built
-# with the archives and so after `setup-roots` has exported the rest. A no-op without the share.
+# Build the gateway separately so its commit tag stays out of the archive.
+# When the image is unnecessary, request the archive again. `just` runs it only once.
+[private]
+_test-gateway archive *args: (build (if _gateway_settings == "" { archive } else if archive =~ _gateway_archives { "gateway-rootfs" } else { archive }) args)
+
+# The gateway image is built after setup-roots exports the other files to the Docker host.
 [private]
 [script]
-_export-test-extras:
+_export-test-extras gateway:
     {{ _just_debuggable_ }}
-    if [ -z "{{ n_vm_host_share }}" ]; then
+    if [ -z "{{ n_vm_host_share }}" ] || [ -z "{{ gateway }}" ]; then
       exit 0
     fi
-    shopt -s nullglob
-    declare -a extras=( results/tests*/gateway-rootfs )
-    if (( ${#extras[@]} > 0 )); then
-      just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots "${extras[@]}"
-    fi
+    just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots results/gateway-rootfs
 
 # Copy the scratch roots' nix closure somewhere the Docker daemon can read it.
 # See `n_vm_host_share`; a no-op unless that is set.
@@ -1004,6 +1022,19 @@ check-deps-reuse:
         check_reuse "${attr}" "${targets[${attr}]}" || failures=$(( failures + 1 ))
     done
 
+    # Changing only the git tag must leave the test archive derivation unchanged.
+    declare archive_dev archive_tagged
+    archive_dev="$(nix-instantiate default.nix -A tests.all --argstr tag dev | tail -1)"
+    archive_tagged="$(nix-instantiate default.nix -A tests.all --argstr tag v0.25.2-15-gdeadbee-dirty | tail -1)"
+    if [ -z "${archive_dev}" ] || [ "${archive_dev}" != "${archive_tagged}" ]; then
+        >&2 echo "::error::tests.all depends on the git version"
+        >&2 echo "  tag=dev  -> ${archive_dev:-<none>}"
+        >&2 echo "  tag=v0.. -> ${archive_tagged:-<none>}"
+        failures=$(( failures + 1 ))
+    else
+        printf 'tests.all is reusable across versions: %s\n' "${archive_dev}"
+    fi
+
     if [ "${failures}" -ne 0 ]; then
         exit 1
     fi
@@ -1228,8 +1259,6 @@ coverage *args: (setup-roots)
       export N_VM_TEST_ROOT="$(pwd)/testroot"
       export N_VM_VM_ROOT="$(pwd)/vmroot"
     fi
-    # init's end-to-end test runs the gateway image. Nix builds compile its path in; this build is
-    # cargo's own, so it is handed over here.
     just build gateway-rootfs
     export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
     # See the `test` recipe: trybuild resolves its scratch project against the
@@ -1387,7 +1416,6 @@ coverage-archive package="tests.all" *args: (setup-roots)
         export N_VM_TEST_ROOT="${root}/testroot"
         export N_VM_VM_ROOT="${root}/vmroot"
     fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras
     # See the `test` recipe: trybuild resolves its scratch project against the
     # local registry cache, which a nix-only CI job never populates.
     cargo fetch --locked
