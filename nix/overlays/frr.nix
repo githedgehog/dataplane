@@ -172,6 +172,12 @@ in
         xxhash = final.fancy.xxhash;
       }).overrideAttrs
         (orig: {
+          # Pinned to libyang 3.x (see the libyang pin in scripts/gen-pins.sh).  nixpkgs moved to libyang 6, which
+          # FRR 10.7 does not build against (`LYD_ANYDATA_VALUETYPE` is gone); FRR master gained libyang 6 support
+          # after 10.7 branched.
+          # TODO: drop this pin (and the npins entry) once we move to an FRR release which supports libyang >= 6.
+          version = final.lib.removePrefix "v" sources.libyang.version;
+          src = sources.libyang.outPath;
           cmakeFlags = (orig.cmakeFlags or [ ]) ++ [ "-DBUILD_SHARED_LIBS=OFF" ];
           propagatedBuildInputs = [
             final.fancy.pcre2
