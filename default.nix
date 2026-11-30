@@ -1427,15 +1427,9 @@ let
     }:
     let
       pname = if package != null then package else "all";
-      # init's VM test runs the real image. Its path is compiled into the test, and linked from the
-      # archive's output, since nix cannot read references out of the compressed archive itself.
-      # Not under a model checker's features: the image's own crates do not have them, and only
-      # model-checked tests run then anyway.  Not in instrumented builds either, whose image
-      # closure carries the whole toolchain.
-      wants-gateway =
-        cargo-features == [ ]
-        && !(builtins.elem "coverage" instrumentations)
-        && (package == null || package == "dataplane-init");
+      # The gateway image embeds the commit. Pass its path to init at runtime
+      # so the merge queue can reuse the PR's archive for the same source tree.
+      #
       # Cargo limits concurrent jobs, but each ThinLTO link uses several threads.
       # Cap concurrent links to bound memory use (nix/scripts/link-slots.sh).
       # Run the linker in a separate rustc process so jobs waiting for a slot
@@ -1454,9 +1448,6 @@ let
       profile = profile-tests';
       args = {
         inherit pname cargoArtifacts;
-      }
-      // pkgs.lib.optionalAttrs wants-gateway {
-        DATAPLANE_TEST_GATEWAY_ROOTFS = "${gateway-rootfs}";
       }
       // lto-link-slots
       // {
@@ -1480,8 +1471,7 @@ let
               "; echo -n '${src-prefix}' > $out/source-prefix"
             else
               ""
-          )
-          + (if wants-gateway then "; ln -s ${gateway-rootfs} $out/gateway-rootfs" else "");
+          );
       };
     };
 

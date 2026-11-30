@@ -910,7 +910,15 @@ pub const GUEST_ENV_FILE: &str = "/test-env/environ";
 /// its brief random driver when it does not see them.  In a guest that
 /// received no environment at all, that fallback is indistinguishable from
 /// a successful fuzzing run -- it passes, quickly, having fuzzed nothing.
-pub const FORWARDED_ENV_PREFIXES: &[&str] = &["BOLERO_"];
+///
+/// `DATAPLANE_TEST_*` supplies runtime inputs such as the gateway image path.
+pub const FORWARDED_ENV_PREFIXES: &[&str] = &["BOLERO_", "DATAPLANE_TEST_"];
+
+/// Keep these variables on the host unless explicitly listed in [`ENV_FORWARD`].
+///
+/// Cross tests use the host's `qemu-user` to re-execute themselves. The guest
+/// runs the test binary natively.
+pub const HOST_ONLY_ENV: &[&str] = &["DATAPLANE_TEST_EMULATOR"];
 
 /// Comma-separated extra variable names to forward, beyond
 /// [`FORWARDED_ENV_PREFIXES`].
@@ -921,7 +929,8 @@ pub const ENV_FORWARD: &str = "N_VM_FORWARD_ENV";
 /// `extra` is the raw value of [`ENV_FORWARD`], if set.
 #[must_use]
 pub fn is_forwarded(name: &str, extra: Option<&str>) -> bool {
-    if FORWARDED_ENV_PREFIXES.iter().any(|p| name.starts_with(p)) {
+    if !HOST_ONLY_ENV.contains(&name) && FORWARDED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+    {
         return true;
     }
     extra.is_some_and(|list| {
@@ -1585,6 +1594,12 @@ mod environ_test {
     fn forwards_by_prefix_and_explicit_name() {
         assert!(is_forwarded("BOLERO_LIBFUZZER_ARGS", None));
         assert!(is_forwarded("BOLERO_TEST_NAME", None));
+        assert!(is_forwarded("DATAPLANE_TEST_GATEWAY_ROOTFS", None));
+        assert!(!is_forwarded("DATAPLANE_TEST_EMULATOR", None));
+        assert!(is_forwarded(
+            "DATAPLANE_TEST_EMULATOR",
+            Some("DATAPLANE_TEST_EMULATOR")
+        ));
         assert!(!is_forwarded("PATH", None));
         assert!(!is_forwarded("HOME", None));
         assert!(is_forwarded("RUST_LOG", Some("RUST_LOG, MY_VAR")));
