@@ -247,7 +247,9 @@ its JUnit report to `target/nextest/fuzz/junit.xml`.
 
 Each row records the execution rate, coverage growth, generator validity when
 available, corpus size and peak memory. The report flags slow runs, low generator
-validity, flat coverage and large late jumps.
+validity, flat coverage and large late jumps. Coverage counters are shared across threads, so a late jump can come
+from a background task. The wrapper sets `RUST_TEST_THREADS=1` on the host and in
+guests to keep libtest's 60-second warning out of the counts.
 
 #### CI campaigns
 
