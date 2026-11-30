@@ -1006,7 +1006,6 @@ let
       no-bins ? false,
       profile,
       cargo-nextest,
-      hwloc,
       llvmPackages',
       pkg-config,
     }:
@@ -1033,9 +1032,11 @@ let
           pkg-config
         ];
 
-        buildInputs = [
-          hwloc
-        ];
+        # No `buildInputs`: every prebuilt native library the workspace links comes from the
+        # sysroot (see `LIBRARY_PATH`/`PKG_CONFIG_PATH` below); crates like `aws-lc-sys` compile
+        # theirs from vendored source.  A library added here would be a second copy
+        # on the linker's search path, and which one gets linked would depend on search order --
+        # as nixpkgs' stock hwloc sat here beside the sysroot's `fancy.hwloc`, unused.
 
         env = {
           # Dependencies do not read VERSION, so keep their derivation stable, and so do the
