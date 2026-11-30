@@ -345,17 +345,17 @@
       "version_upper_bound": null,
       "release_prefix": "mermaid@",
       "submodules": false,
-      "version": "mermaid@12.3.0",
-      "revision": "4053a7e59fa57169fa39f26119e74688d14d10f3",
-      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@12.3.0",
-      "hash": "sha256-jlmwLpdwT7ko6Hmf5iLfntueK7bZrDCbtMBGYdzHGkg="
+      "version": "mermaid@12.4.0",
+      "revision": "36d2f322483700dfd060c02f3c73a7f68c1435dc",
+      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@12.4.0",
+      "hash": "sha256-G9Wud+ruW9Osqr10cK96tEFlFWFi26i8x1dNcIZfznY="
     },
     "nixpkgs": {
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-26.11pre1126808.619c39f6eac5/nixexprs.tar.xz",
-      "hash": "sha256-3Xq+XlDu5l+UJ0cc+Jigs84+tz7Qu92NgXVHgJwC52M="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1132592.d9479961b0aa/nixexprs.tar.xz",
+      "hash": "sha256-5EFZaov0q2rc2+iyo6SZwY8qZcJ/TjB0v9i/UniJoZI="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -411,10 +411,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "1.100.0",
-      "revision": "6b503e798d0cc01ca1052eeefaccee43893b0ff6",
-      "url": "https://api.github.com/repos/rust-lang/rust/tarball/refs/tags/1.100.0",
-      "hash": "sha256-iI5kQSSc66EAB736f0mvecZqd0CChMJXbTgkgk31JK4="
+      "version": "1.100.1",
+      "revision": "cb66036c61403d002f3e093b9952d660eab7892c",
+      "url": "https://api.github.com/repos/rust-lang/rust/tarball/refs/tags/1.100.1",
+      "hash": "sha256-7yYqPtaOe47WOauVxPpJpHXrUutd/DTjN5o5AhXHjVQ="
     },
     "rust-overlay": {
       "type": "Git",
@@ -425,9 +425,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "639e209cc8eecd0c307fd95c8aabc011bf047c41",
-      "url": "https://github.com/oxalica/rust-overlay/archive/639e209cc8eecd0c307fd95c8aabc011bf047c41.tar.gz",
-      "hash": "sha256-2UgrrjTeYt4UMmsjdcUjhxSnCGYOlzMuGuk7dRB5Kq4="
+      "revision": "2218bb2a9ebb59adb5280d7be8e67ac792d26a01",
+      "url": "https://github.com/oxalica/rust-overlay/archive/2218bb2a9ebb59adb5280d7be8e67ac792d26a01.tar.gz",
+      "hash": "sha256-B/eSq/sL/JDRiuIJ9gm/SbcbWR+e637Rq1VoD1mBy84="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
