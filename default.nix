@@ -80,6 +80,19 @@ let
     inherit (platform') arch target-cpu;
     for-tests = true;
   };
+  # Benchmarks need test unwinding and production codegen settings.
+  profile-benches' = import ./nix/profiles.nix {
+    inherit
+      sanitizers
+      instrumentations
+      profile
+      cargo-features
+      host-arch
+      ;
+    inherit (platform') arch target-cpu;
+    for-tests = true;
+    for-benches = true;
+  };
   cargo-profile =
     {
       "debug" = "dev";
@@ -1196,6 +1209,13 @@ let
     deps-profile = profile-tests';
   };
 
+  # Only release benchmarks need separate dependency artifacts.
+  cargo-artifacts-benches = mk-cargo-artifacts {
+    for-tests = true;
+    cmd-prefix = cargo-cmd-prefix-tests;
+    deps-profile = profile-benches';
+  };
+
   workspace-builder =
     {
       pname ? null,
@@ -1491,14 +1511,14 @@ let
   bench-builder =
     {
       package ? null,
-      cargoArtifacts ? cargo-artifacts-tests,
+      cargoArtifacts ? cargo-artifacts-benches,
     }:
     let
       pname = if package != null then package else "all";
     in
     pkgs.callPackage invoke {
       builder = craneLib.mkCargoDerivation;
-      profile = profile-tests';
+      profile = profile-benches';
       args = {
         inherit pname cargoArtifacts;
         buildPhaseCargoCommand =
