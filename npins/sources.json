@@ -327,6 +327,22 @@
       "url": "https://api.github.com/repos/kube-rs/kopium/tarball/refs/tags/0.24.1",
       "hash": "sha256-CU2j3VDZfq9DcDyAeZ8v6rRwE4YStUH7ugbmx2jW9+U="
     },
+    "libyang": {
+      "type": "GitRelease",
+      "repository": {
+        "type": "GitHub",
+        "owner": "CESNET",
+        "repo": "libyang"
+      },
+      "pre_releases": false,
+      "version_upper_bound": "4",
+      "release_prefix": null,
+      "submodules": false,
+      "version": "v3.13.6",
+      "revision": "c2ddd01b9b810a30d6a7d6749a3bc9adeb7b01fb",
+      "url": "https://api.github.com/repos/CESNET/libyang/tarball/refs/tags/v3.13.6",
+      "hash": "sha256-rc/WdBCVZDwensqnVMrQXCPevLg0INidzN9Qwhqw2Mk="
+    },
     "linux-fancy": {
       "type": "Url",
       "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz",
