@@ -9,6 +9,8 @@
   instrumentations,
   cargo-features ? [ ],
   for-tests ? false,
+  # Criterion benchmarks keep the release codegen settings.
+  for-benches ? false,
 }:
 let
   # The `loom` and `shuttle` features compile in concurrency model
@@ -318,6 +320,10 @@ let
     # A release test archive's ThinLTO links peaked about 27% lower this way.
     "-Cdebuginfo=line-tables-only"
   ];
+  # Smaller LLVM modules reduce peak ThinLTO memory use. Cargo appends
+  # RUSTFLAGS after its own flags, so this overrides the release profile
+  # for tests and their dependencies.
+  codegen.tests.RUSTFLAGS = [ "-Ccodegen-units=16" ];
   combine-profiles =
     features:
     builtins.foldl' (
@@ -356,4 +362,5 @@ combine-profiles (
   ++ (map (i: instrument.${i}) instrumentations)
   ++ (map (s: sanitize.${s}) sanitizers)
   ++ (if line-tables-only then [ debug-info.line-tables ] else [ ])
+  ++ (if for-tests && !for-benches && profile == "release" then [ codegen.tests ] else [ ])
 )
