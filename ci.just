@@ -99,6 +99,10 @@ cross-test platform libc:
     NEXTEST_PROFILE=cross-qemu just {{ _lab }} platform={{ platform }} libc={{ libc }} profile=debug test
 
 # Publish both content-derived and discoverable per-commit tags.
+#
+# An image is checked here, where it is published, rather than by a separate CI step: the check
+# once ran only on the cross builds, and the amd64 image that shipped went out with the whole
+# clang/LLVM/gcc toolchain in it.  The validator (`workspace.validator`, wasm) has no closure-check.
 [script]
 push-container target profile version:
     declare platform="x86-64-v3"
@@ -106,5 +110,8 @@ push-container target profile version:
       platform="wasm32-wasip1"
     fi
     declare -ra base=( {{ _lab }} profile="{{ profile }}" platform="${platform}" )
+    if [ "{{ target }}" != "validator" ]; then
+      just "${base[@]}" build "closure-check.{{ target }}"
+    fi
     just "${base[@]}" push-container "{{ target }}"
     just "${base[@]}" version="{{ version }}-{{ profile }}" push-container "{{ target }}"
