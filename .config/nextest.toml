@@ -1,6 +1,9 @@
 # This is the default config used by nextest. It is embedded in the binary at
 # build time. It may be used as a template for .config/nextest.toml.
 
+# Only the fuzz profile uses a wrapper.
+experimental = ["wrapper-scripts"]
+
 [store]
 # The directory under the workspace root at which nextest-related files are
 # written. Profile-specific storage is currently written to dir/<profile-name>.
@@ -164,14 +167,19 @@ global-timeout = "300s"
 fail-fast = false
 final-status-level = "all"
 
-# Allow ten minutes for seed replay and VM startup beyond the default
-# 60-second budget. Keep running other properties after a failure.
+# `just fuzz-archive` sets slow-timeout from the campaign budget via
+# `--tool-config-file`. A timeout here would override that setting.
+# Inherit fail-fast = false so one finding doesn't end the campaign.
 [profile.fuzz]
-slow-timeout = { period = "660s", terminate-after = 1 }
 failure-output = "immediate-final"
 # Leave the gateway VM tests to `just test`. They require a full gateway
 # image and have no fuzz properties.
 default-filter = "not (binary_id(dataplane-init::integration) & test(/^supervise_frr_in_vm::/))"
+
+# Give each property a separate corpus.
+[[profile.fuzz.scripts]]
+filter = "all()"
+run-wrapper = "fuzz-corpus"
 
 [profile.fuzz.junit]
 path = "junit.xml"
@@ -184,3 +192,8 @@ slow-timeout = { period = "500s" }
 slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 failure-output = "immediate-final"
+
+[scripts.wrapper.fuzz-corpus]
+command = { command-line = "scripts/fuzz-wrapper.sh", relative-to = "workspace-root" }
+# Keep the target runner inside the wrapper so emulated tests use QEMU.
+target-runner = "within-wrapper"

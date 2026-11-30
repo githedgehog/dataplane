@@ -814,24 +814,24 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
         exit 1
     fi
 
-    # Bolero reads both paths from one environment variable shared by
-    # every test in this campaign.
-    declare -r fuzz_dir="{{ fuzz_corpus_root }}/${target}"
-    declare -r corpus="${fuzz_dir}/corpus"
-    declare -r artifacts="${fuzz_dir}/artifacts"
-    mkdir -p "${corpus}" "${artifacts}"
+    # The nextest wrapper creates separate corpus and artifact directories
+    # for each property so slow tests avoid replaying unrelated inputs.
+    declare -r campaign_root="{{ fuzz_corpus_root }}/${target}"
+    mkdir -p "${campaign_root}"
 
-    # Bolero splits arguments on spaces without quoting.
-    case "${corpus}${artifacts}" in
+    # Bolero splits arguments on spaces without quoting. The wrapper
+    # sanitizes the test name, so check the root here.
+    case "${campaign_root}" in
         *[[:space:]]*)
-            >&2 echo "::error::${fuzz_dir} contains whitespace; BOLERO_LIBFUZZER_ARGS cannot quote it"
+            >&2 echo "::error::${campaign_root} contains whitespace; BOLERO_LIBFUZZER_ARGS cannot quote it"
             exit 1
             ;;
     esac
+    export FUZZ_CAMPAIGN_ROOT="${campaign_root}"
 
     # Let nextest handle parallelism. libFuzzer's -jobs and -fork would
     # restart the test binary outside nextest's filter.
-    export BOLERO_LIBFUZZER_ARGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -artifact_prefix=${artifacts}/ ${corpus}"
+    export FUZZ_LIBFUZZER_FLAGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }}"
 
     # VM tests need the same host paths as `just test`.
     if [[ -e testroot && -e vmroot ]]; then
@@ -840,19 +840,37 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
     fi
     cargo fetch --locked
 
-    echo "corpus:    ${corpus}"
-    echo "artifacts: ${artifacts}"
+    echo "campaign:  ${campaign_root}/<binary>/<test>/{corpus,artifacts}"
 
     # Allow ten extra minutes for seed replay and VM startup and shutdown.
+    # Pass the timeout via --tool-config-file because --config goes to Cargo.
     declare -ri deadline=$(( seconds + 600 ))
+    declare tool_config
+    tool_config="$(mktemp --suffix=.toml)"
+    declare -r tool_config
+    trap 'rm -f "${tool_config}"' EXIT
+    printf '[profile.fuzz]\nslow-timeout = { period = "%ds", terminate-after = 1 }\n' "${deadline}" > "${tool_config}"
+
+    declare -i status=0
     cargo nextest run \
         --profile fuzz \
-        --config "profile.fuzz.slow-timeout.period=\"${deadline}s\"" \
-        --config "profile.fuzz.slow-timeout.terminate-after=1" \
+        --tool-config-file "fuzz-archive:${tool_config}" \
         --archive-file "${archive}" \
         --workspace-remap "${root}" \
         --no-tests pass \
-        {{ filter }} {{ args }}
+        {{ filter }} {{ args }} || status="$?"
+
+    # Remove empty directories left by tests without fuzz properties.
+    find "${campaign_root}" -mindepth 1 -type d -empty -delete
+
+    # Exclude slow inputs from the list of failure reproducers.
+    declare -a findings=()
+    mapfile -t findings < <(find "${campaign_root}" -path '*/artifacts/*' -type f ! -name 'slow-unit-*' | sort)
+    if (( ${#findings[@]} > 0 )); then
+        printf 'reproducers (BOLERO_LIBFUZZER_ARGS=<file> <test binary> --exact <test>):\n'
+        printf '  %s\n' "${findings[@]}"
+    fi
+    exit "${status}"
 
 # Regenerate the dependency graph for the project
 [script]

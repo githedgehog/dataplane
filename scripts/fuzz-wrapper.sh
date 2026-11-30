@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Open Network Fabric Authors
+
+# Nextest runs this wrapper once per test. A shared corpus can make slow
+# properties time out replaying other tests' inputs before fuzzing starts.
+#
+# Create a separate corpus for each test because libFuzzer needs the
+# directory at startup. The recipe removes empty directories afterward.
+
+set -euo pipefail
+
+: "${FUZZ_CAMPAIGN_ROOT:?set by just fuzz-archive: where per-property directories go}"
+: "${FUZZ_LIBFUZZER_FLAGS:?set by just fuzz-archive: libFuzzer flags shared by the run}"
+: "${NEXTEST_BINARY_ID:?set by nextest for each test}"
+: "${NEXTEST_TEST_NAME:?set by nextest for each test}"
+
+# Map binary IDs and test names to directory names.
+slug() {
+    printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
+}
+
+declare -r dir="${FUZZ_CAMPAIGN_ROOT}/$(slug "${NEXTEST_BINARY_ID}")/$(slug "${NEXTEST_TEST_NAME}")"
+mkdir -p "${dir}/corpus" "${dir}/artifacts"
+
+# Bolero splits on spaces. The recipe checks the root and slug handles the rest.
+export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
+
+exec "$@"
