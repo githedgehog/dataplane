@@ -7,7 +7,8 @@ use jiff::Timestamp;
 
 use k8s_intf::gateway_agent_crd::{
     GatewayAgentStatus, GatewayAgentStatusState, GatewayAgentStatusStateBgp,
-    GatewayAgentStatusStateDataplane, GatewayAgentStatusStateFrr, GatewayAgentStatusStatePeerings,
+    GatewayAgentStatusStateDataplane, GatewayAgentStatusStateFrr,
+    GatewayAgentStatusStateLoadBalancers, GatewayAgentStatusStatePeerings,
     GatewayAgentStatusStateVpcs,
 };
 
@@ -65,6 +66,14 @@ impl TryFrom<&DataplaneStatusForK8sConversion<'_>> for GatewayAgentStatus {
             })
             .transpose()?;
 
+        let load_balancers = status.status.map(|status| {
+            status
+                .load_balancers
+                .iter()
+                .map(|(name, lb)| (name.clone(), GatewayAgentStatusStateLoadBalancers::from(lb)))
+                .collect::<BTreeMap<_, _>>()
+        });
+
         let peerings = status
             .status
             .map(|status| {
@@ -98,8 +107,7 @@ impl TryFrom<&DataplaneStatusForK8sConversion<'_>> for GatewayAgentStatus {
                 }),
                 frr: frr_status,
                 last_collected_time: status.last_collected_time.map(to_k8s_time),
-                // TODO report the load balancers once they are configured in the dataplane
-                load_balancers: None,
+                load_balancers: load_balancers.filter(|c| !c.is_empty()),
                 peerings: peerings.filter(|c| !c.is_empty()),
                 vpcs: vpcs.filter(|c| !c.is_empty()),
             }),

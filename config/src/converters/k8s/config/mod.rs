@@ -14,6 +14,7 @@ pub mod gateway_config;
 pub mod gwgroups;
 pub mod ingress;
 pub mod interface;
+pub mod loadbalancer;
 pub mod offload;
 pub mod overlay;
 pub mod peering;

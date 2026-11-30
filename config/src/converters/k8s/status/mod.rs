@@ -6,5 +6,6 @@
 pub mod bgp;
 pub mod dataplane_status;
 pub mod frr;
+pub mod loadbalancers;
 pub mod peerings;
 pub mod vpcs;

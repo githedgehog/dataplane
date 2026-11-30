@@ -394,6 +394,14 @@ impl ConfigProcessor {
             );
         }
 
+        // Load balancers as configured; their backends stay unknown until they are probed
+        status.set_load_balancers(
+            self.config_db
+                .get_current_config()
+                .external()
+                .load_balancers(),
+        );
+
         // FRR minimal info
         populate_status_with_frr(&mut status, &self.proc_params.router_ctl).await;
 

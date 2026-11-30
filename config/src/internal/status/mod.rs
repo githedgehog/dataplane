@@ -5,7 +5,11 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+
+use jiff::Timestamp;
+
+use crate::external::loadbalancer::{LoadBalancer, LoadBalancerTable};
 
 #[cfg(test)]
 use bolero::TypeGenerator;
@@ -354,6 +358,66 @@ pub struct VpcPeeringCounters {
     pub bps: f64,
 }
 
+/// The health of a load-balancer backend, as probed by this gateway
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LbBackendHealth {
+    /// Not probed yet
+    #[default]
+    Unknown,
+    Healthy,
+    Unhealthy,
+}
+
+/// The TCP connections to a load-balancer backend through this gateway, by state
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LbConnections {
+    pub established: u64,
+    pub half_open: u64,
+    pub closing: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LbBackendStatus {
+    pub health: LbBackendHealth,
+    /// Why the last probe failed
+    pub reason: Option<String>,
+    /// When the health last changed
+    pub last_transition: Option<Timestamp>,
+    pub connections: LbConnections,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LbListenerStatus {
+    /// By backend key, see `LbBackend::key`
+    pub backends: BTreeMap<String, LbBackendStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadBalancerStatus {
+    /// By listener name
+    pub listeners: BTreeMap<String, LbListenerStatus>,
+}
+
+impl LoadBalancerStatus {
+    /// The status of a load balancer as configured: every backend of every listener, not probed yet
+    #[must_use]
+    pub fn configured(lb: &LoadBalancer) -> Self {
+        let listeners = lb
+            .listeners
+            .iter()
+            .map(|listener| {
+                let backends = listener
+                    .backends
+                    .iter()
+                    .map(|backend| (backend.key(), LbBackendStatus::default()))
+                    .collect();
+                (listener.name.clone(), LbListenerStatus { backends })
+            })
+            .collect();
+        Self { listeners }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DataplaneStatus {
     pub interface_statuses: Vec<InterfaceStatus>,
@@ -364,6 +428,8 @@ pub struct DataplaneStatus {
     pub vpcs: HashMap<String, VpcStatus>,
     pub vpc_peering_counters: HashMap<String, VpcPeeringCounters>,
     pub vpc_counters: HashMap<String, VpcCounters>,
+    /// By load balancer name
+    pub load_balancers: BTreeMap<String, LoadBalancerStatus>,
 }
 
 impl DataplaneStatus {
@@ -394,6 +460,13 @@ impl DataplaneStatus {
     }
     pub fn set_bgp(&mut self, b: BgpStatus) {
         self.bgp = Some(b);
+    }
+    /// Report the load balancers of `table`, replacing the ones reported before
+    pub fn set_load_balancers(&mut self, table: &LoadBalancerTable) {
+        self.load_balancers = table
+            .values()
+            .map(|lb| (lb.name.clone(), LoadBalancerStatus::configured(lb)))
+            .collect();
     }
 }
 
@@ -540,6 +613,7 @@ pub(crate) mod contract {
                 interface_runtime: HashMap::new(), // FIXME implement when tests need this field
                 interface_statuses: Vec::new(),    // FIXME implement when tests need this field
                 vpcs: HashMap::new(),              // FIXME implement when tests need this field
+                load_balancers: BTreeMap::new(),   // FIXME implement when tests need this field
             }))
         }
     }

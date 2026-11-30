@@ -8,6 +8,7 @@ use k8s_intf::gateway_agent_crd::{GatewayAgent, GatewayAgentSpec};
 use crate::converters::k8s::FromK8sConversionError;
 use crate::external::communities::PriorityCommunityTable;
 use crate::external::gwgroup::GwGroupTable;
+use crate::external::loadbalancer::LoadBalancerTable;
 use crate::external::overlay::Overlay;
 use crate::external::underlay::Underlay;
 use crate::external::{ExternalConfig, ExternalConfigBuilder};
@@ -114,6 +115,7 @@ impl TryFrom<&GatewayAgent> for ExternalConfig {
         let overlay = Overlay::try_from(&ga.spec)?;
         let gwgroup_table = GwGroupTable::try_from(&ga.spec)?;
         let comtable = PriorityCommunityTable::try_from(&ga.spec)?;
+        let load_balancers = LoadBalancerTable::try_from(&ga.spec)?;
 
         let flow_table_capacity = ga_spec_gw
             .flow_table_capacity
@@ -139,6 +141,7 @@ impl TryFrom<&GatewayAgent> for ExternalConfig {
             .gwgroups(gwgroup_table)
             .communities(comtable)
             .flow_table_capacity(flow_table_capacity)
+            .load_balancers(load_balancers)
             .build()
             .map_err(|e| {
                 FromK8sConversionError::InternalError(format!(
