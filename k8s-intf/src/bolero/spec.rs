@@ -243,6 +243,8 @@ impl ValueGenerator for GatewayAgentSpecs {
             gateway: Some(d.produce::<LegalValue<GatewayAgentGateway>>()?.take()),
             vpcs: Some(vpcs).filter(|v| !v.is_empty()),
             peerings: Some(peerings).filter(|p| !p.is_empty()),
+            // TODO generate load balancers once the dataplane supports them
+            load_balancers: None,
         })
     }
 }

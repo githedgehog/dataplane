@@ -11,9 +11,30 @@
   kernel ? "linux",
   tag ? "dev",
   nightly ? "false",
+  # Absolute path of a fabric checkout to take the gateway CRDs from instead of the pinned release, to build against
+  # unreleased fabric API changes. Empty means the pinned release.
+  fabric ? "",
 }:
 let
-  sources = import ./npins;
+  # not named `npins`, which would shadow the npins tool in the `with pkgs;` package lists below
+  pinned-sources = import ./npins;
+  # Only the CRDs of a local fabric checkout are copied to the store.
+  local-fabric =
+    let
+      root = toString (/. + fabric);
+      crds = "config/crd/bases";
+    in
+    builtins.path {
+      name = "fabric-local";
+      path = /. + fabric;
+      filter =
+        path: _type:
+        let
+          rel = lib.removePrefix "${root}/" (toString path);
+        in
+        rel == "config" || rel == "config/crd" || rel == crds || lib.hasPrefix "${crds}/" rel;
+    };
+  sources = if fabric == "" then pinned-sources else pinned-sources // { fabric = local-fabric; };
   # helper method to work around nix's contrived builtin string split function.
   split-str =
     split-on: string:
@@ -21,7 +42,7 @@ let
       [ ]
     else
       builtins.filter (elm: builtins.isString elm) (builtins.split split-on string);
-  lib = (import sources.nixpkgs { }).lib;
+  lib = (import pinned-sources.nixpkgs { }).lib;
   host-arch = (import sources.nixpkgs { }).stdenv.hostPlatform.parsed.cpu.name;
   platform' = import ./nix/platforms.nix {
     inherit

@@ -68,6 +68,7 @@ impl ValueGenerator for LegalValuePeeringsPeeringGenerator<'_> {
 
         Some(GatewayAgentPeeringsPeering {
             expose: Some(expose).filter(|e| !e.is_empty()),
+            listeners: None,
         })
     }
 }

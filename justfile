@@ -168,6 +168,10 @@ docker_sock := "/var/run/docker.sock"
 # so rpaths in the guest are unaffected.
 n_vm_host_share := env("N_VM_HOST_SHARE_DIR", "")
 
+# A fabric checkout to build against instead of the pinned release, e.g. `just fabric=../fabric setup-roots`
+fabric := env("FABRIC_SRC", "")
+_fabric_abs := if fabric == "" { "" } else { absolute_path(fabric) }
+
 # Build a nix derivation with standard build arguments
 [script]
 build target="containers.dataplane" *args:
@@ -185,6 +189,7 @@ build target="containers.dataplane" *args:
       --argstr platform '{{ platform }}' \
       --argstr tag '{{version}}' \
       --argstr nightly '{{nightly}}' \
+      --argstr fabric '{{ _fabric_abs }}' \
       --print-build-logs \
       --show-trace \
       --out-link "results/${target}" \
@@ -507,6 +512,7 @@ setup-roots *args:
         --argstr kernel '{{ kernel }}' \
         --argstr libc '{{ libc }}' \
         --argstr nightly '{{nightly}}' \
+        --argstr fabric '{{ _fabric_abs }}' \
         --argstr platform '{{ platform }}' \
         --argstr profile '{{ profile }}' \
         --argstr sanitize '{{ sanitize }}' \
@@ -1590,6 +1596,7 @@ shell:
       --argstr kernel '{{ kernel }}' \
       --argstr libc '{{ libc }}' \
       --argstr nightly '{{nightly}}' \
+      --argstr fabric '{{ _fabric_abs }}' \
       --argstr platform '{{ platform }}' \
       --argstr profile '{{ profile }}' \
       --argstr sanitize '{{ sanitize }}' \

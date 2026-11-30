@@ -98,6 +98,8 @@ impl TryFrom<&DataplaneStatusForK8sConversion<'_>> for GatewayAgentStatus {
                 }),
                 frr: frr_status,
                 last_collected_time: status.last_collected_time.map(to_k8s_time),
+                // TODO report the load balancers once they are configured in the dataplane
+                load_balancers: None,
                 peerings: peerings.filter(|c| !c.is_empty()),
                 vpcs: vpcs.filter(|c| !c.is_empty()),
             }),

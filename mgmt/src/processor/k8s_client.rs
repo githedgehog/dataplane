@@ -94,6 +94,7 @@ pub(crate) fn build_init_status() -> GatewayAgentStatus {
             }),
             frr: None,
             last_collected_time: None,
+            load_balancers: None,
             peerings: None,
             vpcs: None,
         }),

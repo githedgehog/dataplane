@@ -206,6 +206,7 @@ mod test {
 
         let peering_side = GatewayAgentPeeringsPeering {
             expose: Some(vec![]),
+            listeners: None,
         };
         let peerings_map = BTreeMap::from([
             ("vpc0".to_string(), peering_side.clone()),
