@@ -441,12 +441,15 @@ impl Drop for Eal {
         info!("waiting on EAL threads");
         unsafe { dpdk_sys::rte_eal_mp_wait_lcore() };
 
-        // DPDK waits for ROLE_RTE lcores, but LCore registers ROLE_NON_EAL threads.
+        // DPDK waits for RTE_LCORE_ROLE_RTE lcores, but LCore registers RTE_LCORE_ROLE_NON_EAL threads.
         // Callers must join those before cleanup detaches memory and frees per-lcore storage.
         // Scoped workers borrowing EAL-branded ports satisfy this ordering.
         let stragglers = (0..dpdk_sys::RTE_MAX_LCORE)
             .filter(|id| unsafe {
-                dpdk_sys::rte_lcore_has_role(*id, dpdk_sys::rte_lcore_role_t::ROLE_NON_EAL) != 0
+                dpdk_sys::rte_lcore_has_role(
+                    *id,
+                    dpdk_sys::rte_lcore_role_t::RTE_LCORE_ROLE_NON_EAL,
+                ) != 0
             })
             .count();
         if stragglers > 0 {

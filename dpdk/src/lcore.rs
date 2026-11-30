@@ -81,7 +81,7 @@ struct LCoreIndexIterator {
     inner: LCoreIdIterator,
 }
 
-/// A scoped OS thread registered as `ROLE_NON_EAL` for its lifetime.
+/// A scoped OS thread registered as `RTE_LCORE_ROLE_NON_EAL` for its lifetime.
 /// The body borrows its [`LCore`] token; this is not a DPDK service core.
 #[allow(unused)]
 pub struct RegisteredThread<'scope> {

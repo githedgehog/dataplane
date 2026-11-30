@@ -145,9 +145,7 @@
 #include <rte_vdpa.h>
 #include <rte_vect.h>
 #include <rte_version.h>
-#include <rte_vfio.h>
 #include <rte_vhost.h>
-#include <rte_vhost_async.h>
 #include <rte_vhost_crypto.h>
 #include <rte_vxlan.h>
 
@@ -304,52 +302,6 @@ int rte_errno_get();
 // Static wrappers
 
 void rte_atomic_thread_fence_w(rte_memory_order memorder);
-int rte_atomic16_cmpset_w(uint16_t *dst, uint16_t exp, uint16_t src);
-uint16_t rte_atomic16_exchange_w(uint16_t *dst, uint16_t val);
-void rte_atomic16_init_w(rte_atomic16_t *v);
-int16_t rte_atomic16_read_w(const rte_atomic16_t *v);
-void rte_atomic16_set_w(rte_atomic16_t *v, int16_t new_value);
-void rte_atomic16_add_w(rte_atomic16_t *v, int16_t inc);
-void rte_atomic16_sub_w(rte_atomic16_t *v, int16_t dec);
-void rte_atomic16_inc_w(rte_atomic16_t *v);
-void rte_atomic16_dec_w(rte_atomic16_t *v);
-int16_t rte_atomic16_add_return_w(rte_atomic16_t *v, int16_t inc);
-int16_t rte_atomic16_sub_return_w(rte_atomic16_t *v, int16_t dec);
-int rte_atomic16_inc_and_test_w(rte_atomic16_t *v);
-int rte_atomic16_dec_and_test_w(rte_atomic16_t *v);
-int rte_atomic16_test_and_set_w(rte_atomic16_t *v);
-void rte_atomic16_clear_w(rte_atomic16_t *v);
-int rte_atomic32_cmpset_w(uint32_t *dst, uint32_t exp, uint32_t src);
-uint32_t rte_atomic32_exchange_w(uint32_t *dst, uint32_t val);
-void rte_atomic32_init_w(rte_atomic32_t *v);
-int32_t rte_atomic32_read_w(const rte_atomic32_t *v);
-void rte_atomic32_set_w(rte_atomic32_t *v, int32_t new_value);
-void rte_atomic32_add_w(rte_atomic32_t *v, int32_t inc);
-void rte_atomic32_sub_w(rte_atomic32_t *v, int32_t dec);
-void rte_atomic32_inc_w(rte_atomic32_t *v);
-void rte_atomic32_dec_w(rte_atomic32_t *v);
-int32_t rte_atomic32_add_return_w(rte_atomic32_t *v, int32_t inc);
-int32_t rte_atomic32_sub_return_w(rte_atomic32_t *v, int32_t dec);
-int rte_atomic32_inc_and_test_w(rte_atomic32_t *v);
-int rte_atomic32_dec_and_test_w(rte_atomic32_t *v);
-int rte_atomic32_test_and_set_w(rte_atomic32_t *v);
-void rte_atomic32_clear_w(rte_atomic32_t *v);
-int rte_atomic64_cmpset_w(uint64_t *dst, uint64_t exp, uint64_t src);
-uint64_t rte_atomic64_exchange_w(uint64_t *dst, uint64_t val);
-void rte_atomic64_init_w(rte_atomic64_t *v);
-int64_t rte_atomic64_read_w(rte_atomic64_t *v);
-void rte_atomic64_set_w(rte_atomic64_t *v, int64_t new_value);
-void rte_atomic64_add_w(rte_atomic64_t *v, int64_t inc);
-void rte_atomic64_sub_w(rte_atomic64_t *v, int64_t dec);
-void rte_atomic64_inc_w(rte_atomic64_t *v);
-void rte_atomic64_dec_w(rte_atomic64_t *v);
-int64_t rte_atomic64_add_return_w(rte_atomic64_t *v, int64_t inc);
-int64_t rte_atomic64_sub_return_w(rte_atomic64_t *v, int64_t dec);
-int rte_atomic64_inc_and_test_w(rte_atomic64_t *v);
-int rte_atomic64_dec_and_test_w(rte_atomic64_t *v);
-int rte_atomic64_test_and_set_w(rte_atomic64_t *v);
-void rte_atomic64_clear_w(rte_atomic64_t *v);
-void rte_smp_mb_w(void);
 uint64_t rte_get_tsc_cycles_w(void);
 uint64_t rte_get_timer_cycles_w(void);
 uint64_t rte_get_timer_hz_w(void);
