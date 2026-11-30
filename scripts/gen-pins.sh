@@ -60,6 +60,11 @@ npins freeze fabric
 npins add github FRRouting frr --upper-bound 10.8 --release-prefix frr- # floats within 10.7.x on pin bump
 npins add github --name frr-dp githedgehog frr --branch hh-master-10.7.1 # floats with branch on pin bump
 
+# FRR 10.7 does not build against libyang >= 6 (which nixpkgs now ships), so keep libyang on 3.x.
+# TODO: remove this pin (and the libyang src override in nix/overlays/frr.nix) once we move to an FRR release which
+# supports libyang >= 6.
+npins add github CESNET libyang --upper-bound 4 # floats within 3.x on pin bump
+
 npins add github githedgehog frr-agent --branch master # floats with branch on pin bump
 npins add github githedgehog dplane-rpc --branch hh-master-10.7 # floats with branch on pin bump
 npins add github githedgehog dplane-plugin --branch pr/daniel-noland/addr-install-no-hold # floats with branch on pin bump
