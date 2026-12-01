@@ -563,9 +563,9 @@ mod tests {
         masquerade.client = VpcManifest::new("vpc-a");
         masquerade.client.add_exposes([VpcExpose::empty()
             .ip(v4("10.0.1.0/24"))
-            .as_range(v4("192.168.0.1/32"))
-            .unwrap()
             .make_masquerade(None)
+            .unwrap()
+            .as_range(v4("192.168.0.1/32"))
             .unwrap()]);
         assert_invalid(
             validate_peerings(vec![masquerade]),
