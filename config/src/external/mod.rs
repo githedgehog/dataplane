@@ -13,6 +13,7 @@ pub mod underlay;
 use crate::ValidatedGwConfig;
 use crate::external::overlay::vpc::ValidatedPeering;
 use crate::internal::device::DeviceConfig;
+use crate::internal::routing::evpn::VtepConfig;
 use crate::{ConfigError, ConfigResult};
 use communities::PriorityCommunityTable;
 use derive_builder::Builder;
@@ -61,7 +62,7 @@ impl ExternalConfig {
         }
     }
 
-    fn validate_gw_groups(&mut self) -> ConfigResult {
+    fn validate_gw_groups(&mut self, vtep: Option<&VtepConfig>) -> ConfigResult {
         // sort the groups
         self.gwgroups.sort();
 
@@ -75,6 +76,17 @@ impl ExternalConfig {
                 self.communities
                     .get_community(rank)
                     .ok_or(ConfigError::NoCommunityAvailable(rank))?;
+
+                // check that the ip that appears in the gateway group matches our vtep ip
+                if member.name.as_str() == self.gwname
+                    && let Some(vtep) = vtep
+                    && vtep.address != member.ipaddress
+                {
+                    return Err(ConfigError::InconsistentMemberAddress(
+                        member.ipaddress,
+                        vtep.address,
+                    ));
+                }
             }
         }
         Ok(())
@@ -132,8 +144,8 @@ impl ExternalConfig {
         debug!("Validating external config with genid {} ..", self.genid);
         let gwname = GatewayName::new(&self.gwname)?;
         self.device.validate()?;
-        self.validate_gw_groups()?;
         let underlay = self.underlay.validate()?;
+        self.validate_gw_groups(underlay.vtep.as_ref())?;
         let overlay = self.overlay.validate()?;
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
