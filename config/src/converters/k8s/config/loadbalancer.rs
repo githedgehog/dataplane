@@ -395,7 +395,7 @@ mod tests {
 
     use super::*;
 
-    fn table(lb: Value) -> Result<LoadBalancerTable, FromK8sConversionError> {
+    fn table(lb: &Value) -> Result<LoadBalancerTable, FromK8sConversionError> {
         let spec: GatewayAgentSpec =
             serde_json::from_value(json!({ "loadBalancers": { "web": lb } })).unwrap();
         LoadBalancerTable::try_from(&spec)
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn assert_refused(lb: Value, what: &str) {
+    fn assert_refused(lb: &Value, what: &str) {
         let err = table(lb).expect_err("should be refused");
         assert!(
             err.to_string().contains(what),
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_minimal_load_balancer_gets_the_defaults() {
-        let table = table(minimal()).unwrap();
+        let table = table(&minimal()).unwrap();
         let lb = table.get("web").unwrap();
 
         assert_eq!(lb.vip, Ipv4Addr::new(144, 100, 0, 5));
@@ -453,7 +453,7 @@ mod tests {
         lb["listeners"][0]["protocol"]["tcp"] = json!({ "idleTimeout": "5m" });
         lb["listeners"][0]["backends"][0]["probe"] = json!({ "ip": "10.0.2.50", "port": 9000 });
 
-        let table = table(lb).unwrap();
+        let table = table(&lb).unwrap();
         let lb = table.get("web").unwrap();
         assert_eq!(lb.probe.kind, LbProbeKind::Icmp);
         assert_eq!(lb.probe.period, Duration::from_secs(10));
@@ -472,44 +472,44 @@ mod tests {
     fn reserved_members_are_refused() {
         let mut udp = minimal();
         udp["listeners"][0]["protocol"] = json!({ "udp": {} });
-        assert_refused(udp, "udp listener");
+        assert_refused(&udp, "udp listener");
         let mut weight = minimal();
         weight["listeners"][0]["backends"][0]["weight"] = json!(2);
-        assert_refused(weight, "backend weight");
+        assert_refused(&weight, "backend weight");
         let mut params = minimal();
         params["listeners"][0]["backends"][0]["params"] = json!({});
-        assert_refused(params, "backend params");
+        assert_refused(&params, "backend params");
         let mut proxy = minimal();
         proxy["type"] = json!({ "proxy": {} });
-        assert_refused(proxy, "proxy type");
+        assert_refused(&proxy, "proxy type");
         let mut weighted = minimal();
         weighted["method"] = json!({ "weighted": {} });
-        assert_refused(weighted, "weighted method");
+        assert_refused(&weighted, "weighted method");
         let mut http = minimal();
         http["probe"] = json!({ "http": { "path": "/health" } });
-        assert_refused(http, "http probe");
+        assert_refused(&http, "http probe");
     }
 
     #[test]
     fn bad_values_are_refused() {
         let mut v6 = minimal();
         v6["vip"] = json!("2001:db8::1");
-        assert_refused(v6, "vip");
+        assert_refused(&v6, "vip");
         let mut big_port = minimal();
         big_port["listeners"][0]["port"] = json!(70000);
-        assert_refused(big_port, "listener port 70000");
+        assert_refused(&big_port, "listener port 70000");
         let mut zero_port = minimal();
         zero_port["listeners"][0]["backends"][0]["port"] = json!(0);
-        assert_refused(zero_port, "backend port 0");
+        assert_refused(&zero_port, "backend port 0");
         let mut both = minimal();
         both["probe"] = json!({ "tcp": {}, "icmp": {} });
-        assert_refused(both, "both tcp and icmp");
+        assert_refused(&both, "both tcp and icmp");
         let mut no_vip = minimal();
         no_vip.as_object_mut().unwrap().remove("vip");
-        assert_refused(no_vip, "load balancer web: vip");
+        assert_refused(&no_vip, "load balancer web: vip");
     }
 
-    fn lb_peerings(peerings: Value) -> Result<LbPeeringTable, FromK8sConversionError> {
+    fn lb_peerings(peerings: &Value) -> Result<LbPeeringTable, FromK8sConversionError> {
         let spec: GatewayAgentSpec = serde_json::from_value(json!({
             "vpcs": { "vpc-a": { "subnets": { "frontend": { "cidr": "10.0.1.0/24" } } } },
             "peerings": peerings,
@@ -529,8 +529,8 @@ mod tests {
     }
 
     #[track_caller]
-    fn assert_peering_refused(peering: Value, what: &str) {
-        let err = lb_peerings(json!({ "vpc-a--web": peering })).expect_err("should be refused");
+    fn assert_peering_refused(peering: &Value, what: &str) {
+        let err = lb_peerings(&json!({ "vpc-a--web": peering })).expect_err("should be refused");
         assert!(
             err.to_string().contains(what),
             "{err} should mention {what}"
@@ -539,17 +539,17 @@ mod tests {
 
     #[test]
     fn a_load_balancer_has_its_group() {
-        let table = table(minimal()).unwrap();
+        let table = table(&minimal()).unwrap();
         assert_eq!(table.get("web").unwrap().gwgroup.to_string(), "default");
 
         let mut no_group = minimal();
         no_group.as_object_mut().unwrap().remove("gatewayGroup");
-        assert_refused(no_group, "gateway group");
+        assert_refused(&no_group, "gateway group");
     }
 
     #[test]
     fn only_peerings_with_a_load_balancer_are_taken() {
-        let table = lb_peerings(json!({
+        let table = lb_peerings(&json!({
             "vpc-a--web": client_of_web(),
             "vpc-a--vpc-b": {
                 "gatewayGroup": "default",
@@ -574,7 +574,7 @@ mod tests {
         let mut peering = client_of_web();
         peering["peering"]["lb.web"]["expose"] =
             json!([{ "as": [{ "cidr": "10.99.0.5/32" }], "nat": { "static": {} } }]);
-        let table = lb_peerings(json!({ "vpc-a--web": peering })).unwrap();
+        let table = lb_peerings(&json!({ "vpc-a--web": peering })).unwrap();
         assert_eq!(
             table.get("vpc-a--web").unwrap().presented,
             Some(Ipv4Addr::new(10, 99, 0, 5))
@@ -586,14 +586,14 @@ mod tests {
         let mut prefix = client_of_web();
         prefix["peering"]["lb.web"]["expose"] =
             json!([{ "as": [{ "cidr": "10.99.0.0/24" }], "nat": { "static": {} } }]);
-        assert_peering_refused(prefix, "has to be an IPv4 /32");
+        assert_peering_refused(&prefix, "has to be an IPv4 /32");
 
         let mut two = client_of_web();
         two["peering"] = json!({ "lb.web": {}, "lb.dns": {} });
-        assert_peering_refused(two, "has two load balancers");
+        assert_peering_refused(&two, "has two load balancers");
 
         let mut no_group = client_of_web();
         no_group.as_object_mut().unwrap().remove("gatewayGroup");
-        assert_peering_refused(no_group, "gateway group of peering vpc-a--web");
+        assert_peering_refused(&no_group, "gateway group of peering vpc-a--web");
     }
 }
