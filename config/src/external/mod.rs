@@ -239,3 +239,64 @@ impl ValidatedExternalConfig {
         self.flow_table_capacity.as_ref()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ExternalConfig;
+    use super::gwgroup::{GwGroup, GwGroupMember};
+    use super::names::{GatewayName, GroupName};
+    use crate::ConfigError;
+    use crate::internal::interfaces::interface::{IfVtepConfig, InterfaceConfig, InterfaceType};
+    use net::eth::mac::Mac;
+    use net::ip::UnicastIpAddr;
+    use std::net::Ipv4Addr;
+    use std::str::FromStr;
+
+    /// The config of gw1, with VTEP address 10.0.0.1, in a group with gw2, where gw1 has `address`
+    fn config(address: &str) -> ExternalConfig {
+        let mut config = ExternalConfig::new("gw1");
+        let vtep = InterfaceType::Vtep(IfVtepConfig {
+            mac: Some(Mac([0x02, 0, 0, 0, 0, 1])),
+            vni: None,
+            ttl: None,
+            local: Ipv4Addr::new(10, 0, 0, 1),
+        });
+        config
+            .underlay
+            .vrf
+            .add_interface_config(InterfaceConfig::new(
+                "vtep".try_into().unwrap(),
+                vtep,
+                false,
+            ));
+
+        let mut group = GwGroup::new(GroupName::new("g1").unwrap());
+        for (i, (name, address)) in [("gw1", address), ("gw2", "10.0.0.2")]
+            .into_iter()
+            .enumerate()
+        {
+            let member = GatewayName::new(name).unwrap();
+            let address = UnicastIpAddr::from_str(address).unwrap();
+            let priority = u32::try_from(i).unwrap();
+            group
+                .add_member(GwGroupMember::new(member, priority, address))
+                .unwrap();
+        }
+        config.gwgroups.add_group(group).unwrap();
+        config.communities.insert(0, "65000:800").unwrap();
+        config.communities.insert(1, "65000:801").unwrap();
+        config
+    }
+
+    #[test]
+    fn our_group_address_must_be_our_vtep_address() {
+        config("10.0.0.1").validate().unwrap();
+
+        let err = config("10.0.0.3").validate().unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InconsistentMemberAddress(a, v)
+                if a.to_string() == "10.0.0.3" && v.to_string() == "10.0.0.1"),
+            "{err}"
+        );
+    }
+}

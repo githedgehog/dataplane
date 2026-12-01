@@ -735,7 +735,7 @@ mod peering_chain {
             .add_member(GwGroupMember::new(
                 GatewayName::new(GW_NAME).unwrap(),
                 1,
-                ip("172.128.0.9"),
+                ip("7.0.0.100"), // the vtep address of `sample_underlay_config`
             ))
             .unwrap_or_else(|e| unreachable!("{e}"));
         groups
