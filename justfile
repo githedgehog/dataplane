@@ -142,6 +142,10 @@ oci_image_frr_host := oci_repo + "/" + oci_frr_prefix + "-host:" + version
 
 [private]
 _skopeo_dest_insecure := if oci_insecure == "true" { "--dest-tls-verify=false" } else { "" }
+[private]
+_skopeo_insecure_policy := if oci_insecure == "true" { "--insecure-policy" } else { "" }
+[private]
+_oras_insecure := if oci_insecure == "true" { "--plain-http" } else { "" }
 
 [private]
 nightly := "false"
@@ -760,7 +764,7 @@ push-container target="dataplane" *args: (build-container target args) && versio
     push_image() {
         declare -r image="$1"
         retry "push of ${image}" \
-            skopeo copy --retry-times=3 --src-daemon-host="${DOCKER_HOST}" \
+            skopeo {{ _skopeo_insecure_policy }} copy --retry-times=3 --src-daemon-host="${DOCKER_HOST}" \
                 {{ _skopeo_dest_insecure }} "docker-daemon:${image}" "docker://${image}"
         echo "Pushed ${image}"
     }
@@ -789,7 +793,7 @@ push-container target="dataplane" *args: (build-container target args) && versio
             fi
             pushd ./results/workspace.validator/bin
             retry "push of {{ oci_image_dataplane_validator }}" \
-                oras push --annotation version="{{ version }}" "{{ oci_image_dataplane_validator }}" ./validator.wasm
+                oras push {{ _oras_insecure }} --annotation version="{{ version }}" "{{ oci_image_dataplane_validator }}" ./validator.wasm
             popd
             echo "Pushed {{ oci_image_dataplane_validator }}"
             ;;
@@ -799,7 +803,7 @@ push-container target="dataplane" *args: (build-container target args) && versio
     esac
 
 # Note: deliberately ignores all recipe parameters save version, debug_justfile,
-# oci_repo, and the jobs/cores build-parallelism caps.
+# oci_repo, oci_insecure, and the jobs/cores build-parallelism caps.
 # Pushes all release container images.
 [script]
 push:
@@ -810,7 +814,7 @@ push:
         else
           platform="x86-64-v3"
         fi
-        just jobs="{{jobs}}" cores="{{cores}}" debug_justfile="{{debug_justfile}}" oci_repo="{{oci_repo}}" version="{{version}}" profile=release platform="${platform}" sanitize= instrument=none push-container "${container}"
+        just jobs="{{jobs}}" cores="{{cores}}" debug_justfile="{{debug_justfile}}" oci_repo="{{oci_repo}}" oci_insecure="{{oci_insecure}}" version="{{version}}" profile=release platform="${platform}" sanitize= instrument=none push-container "${container}"
     done
 
 # Print names of container images to build or push
