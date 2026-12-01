@@ -17,7 +17,7 @@ use crate::{ConfigError, ConfigResult};
 use communities::PriorityCommunityTable;
 use derive_builder::Builder;
 use gwgroup::GwGroupTable;
-use loadbalancer::LoadBalancerTable;
+use loadbalancer::{LbPeeringTable, LoadBalancerTable};
 use names::GatewayName;
 use overlay::{Overlay, ValidatedOverlay};
 use std::num::NonZero;
@@ -41,6 +41,8 @@ pub struct ExternalConfig {
     pub flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
     #[builder(default)]
     pub load_balancers: LoadBalancerTable, /* load balancers of this gateway's groups */
+    #[builder(default)]
+    pub lb_peerings: LbPeeringTable, /* peerings of clients with the load balancers */
 }
 impl ExternalConfig {
     pub const BLANK_GENID: GenId = 0;
@@ -58,6 +60,7 @@ impl ExternalConfig {
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
             load_balancers: LoadBalancerTable::new(),
+            lb_peerings: LbPeeringTable::new(),
         }
     }
 
@@ -135,8 +138,9 @@ impl ExternalConfig {
         self.validate_gw_groups()?;
         let underlay = self.underlay.validate()?;
         let overlay = self.overlay.validate()?;
+        self.load_balancers.validate(overlay.vpc_table())?;
         self.load_balancers
-            .validate(|vpc| overlay.vpc_table().get_vpc(vpc).is_some())?;
+            .validate_peerings(&self.lb_peerings, overlay.vpc_table())?;
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
             &overlay,
@@ -161,6 +165,7 @@ impl ExternalConfig {
             communities: self.communities,
             flow_table_capacity: self.flow_table_capacity,
             load_balancers: self.load_balancers,
+            lb_peerings: self.lb_peerings,
         };
         debug!("Community table:\n{}", validated_external.communities());
         debug!("Gateway-groups are:\n{}", validated_external.gwgroups);
@@ -179,6 +184,7 @@ pub struct ValidatedExternalConfig {
     communities: PriorityCommunityTable, /* priority-to-community table */
     flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
     load_balancers: LoadBalancerTable, /* load balancers of this gateway's groups */
+    lb_peerings: LbPeeringTable, /* peerings of clients with the load balancers */
 }
 
 impl ValidatedExternalConfig {
@@ -194,6 +200,7 @@ impl ValidatedExternalConfig {
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
             load_balancers: LoadBalancerTable::new(),
+            lb_peerings: LbPeeringTable::new(),
         }
     }
 
@@ -235,6 +242,11 @@ impl ValidatedExternalConfig {
     #[must_use]
     pub fn load_balancers(&self) -> &LoadBalancerTable {
         &self.load_balancers
+    }
+
+    #[must_use]
+    pub fn lb_peerings(&self) -> &LbPeeringTable {
+        &self.lb_peerings
     }
 
     #[must_use]

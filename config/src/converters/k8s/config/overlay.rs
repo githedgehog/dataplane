@@ -53,6 +53,10 @@ fn make_peering_table(
 ) -> Result<VpcPeeringTable, FromK8sConversionError> {
     let mut peering_table = VpcPeeringTable::new();
     for (peering_name, k8s_peering) in peerings {
+        // peerings with a load balancer are converted with the load balancers
+        if super::loadbalancer::is_lb_peering(k8s_peering) {
+            continue;
+        }
         let peering = VpcPeering::try_from((vpc_subnets, peering_name.as_str(), k8s_peering))?;
         peering_table.add(peering).map_err(|e| {
             FromK8sConversionError::InternalError(format!("Cannot add peering {peering_name}: {e}"))
@@ -118,5 +122,22 @@ mod test {
                 );
                 // Other assertions are from the conversion unwrap and type system
             });
+    }
+
+    #[test]
+    fn peerings_with_a_load_balancer_are_not_vpc_peerings() {
+        let peerings: BTreeMap<String, GatewayAgentPeerings> =
+            serde_json::from_value(serde_json::json!({
+                "vpc-a--web": {
+                    "gatewayGroup": "default",
+                    "peering": {
+                        "vpc-a": { "expose": [{ "ips": [{ "cidr": "10.0.1.0/24" }] }] },
+                        "lb.web": {},
+                    },
+                },
+            }))
+            .unwrap();
+        let table = make_peering_table(&VpcSubnetMap::new(), &peerings).unwrap();
+        assert_eq!(table.len(), 0);
     }
 }

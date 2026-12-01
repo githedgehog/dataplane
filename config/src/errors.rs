@@ -83,6 +83,9 @@ pub enum ConfigError {
     RateLimitNoSuchVpc { limit: String, vpc: String },
     #[error("Invalid ingress policy: {0}")]
     InvalidIngressPolicy(String),
+    // Load balancers
+    #[error("Invalid load balancer: {0}")]
+    InvalidLoadBalancer(String),
     // NAT-specific
     #[error(
         "Mismatched sizes for static NAT: the exposed prefixes and the range they translate to \

@@ -10,14 +10,24 @@ use std::time::Duration;
 
 use k8s_intf::gateway_agent_crd::{
     GatewayAgentLoadBalancers, GatewayAgentLoadBalancersListeners,
-    GatewayAgentLoadBalancersListenersBackends, GatewayAgentLoadBalancersProbe, GatewayAgentSpec,
+    GatewayAgentLoadBalancersListenersBackends, GatewayAgentLoadBalancersProbe,
+    GatewayAgentPeerings, GatewayAgentPeeringsPeering, GatewayAgentSpec,
 };
+use lpm::prefix::Prefix;
 
 use crate::converters::k8s::FromK8sConversionError;
+use crate::converters::k8s::config::{SubnetMap, VpcSubnetMap};
 use crate::converters::strings::parse_address_v4;
 use crate::external::loadbalancer::{
-    LbBackend, LbListener, LbProbe, LbProbeKind, LbProbeTarget, LoadBalancer, LoadBalancerTable,
+    LbBackend, LbListener, LbPeering, LbPeeringTable, LbProbe, LbProbeKind, LbProbeTarget,
+    LoadBalancer, LoadBalancerTable,
 };
+use crate::external::names::GroupName;
+use crate::external::overlay::acl::Acl;
+use crate::external::overlay::vpcpeering::VpcManifest;
+
+/// The prefix of a load-balancer member of a peering, as "ext." is of an External
+pub(crate) const LB_PEER_PREFIX: &str = "lb.";
 
 // The defaults fabric fills in, for an agent written without them
 const DEFAULT_TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -237,8 +247,15 @@ fn load_balancer(
         .collect::<Result<_, FromK8sConversionError>>()
         .map_err(in_lb)?;
 
+    let gwgroup = lb
+        .gateway_group
+        .as_ref()
+        .ok_or_else(|| FromK8sConversionError::MissingData("gateway group".to_string()))
+        .map_err(in_lb)?;
+
     Ok(LoadBalancer {
         name: name.to_string(),
+        gwgroup: GroupName::new(gwgroup)?,
         vip: ipv4(lb.vip.as_ref(), "vip").map_err(in_lb)?,
         listeners: lb
             .listeners
@@ -250,6 +267,112 @@ fn load_balancer(
         probe: probe(lb.probe.as_ref()).map_err(in_lb)?,
         probe_sources,
     })
+}
+
+/// Tell if a peering has a load-balancer member; such peerings aren't VPC peerings
+pub(crate) fn is_lb_peering(peering: &GatewayAgentPeerings) -> bool {
+    peering
+        .peering
+        .iter()
+        .flatten()
+        .any(|(member, _)| member.starts_with(LB_PEER_PREFIX))
+}
+
+/// The address the client sees the load balancer at, from the as of the load-balancer member
+fn presented(
+    name: &str,
+    entry: &GatewayAgentPeeringsPeering,
+) -> Result<Option<Ipv4Addr>, FromK8sConversionError> {
+    let Some(cidr) = entry
+        .expose
+        .iter()
+        .flatten()
+        .flat_map(|expose| expose.r#as.iter().flatten())
+        .find_map(|r#as| r#as.cidr.as_ref())
+    else {
+        return Ok(None);
+    };
+    let prefix = cidr.parse::<Prefix>().map_err(|e| {
+        FromK8sConversionError::InvalidData(format!("as {cidr} of peering {name}: {e}"))
+    })?;
+    match prefix.as_address() {
+        std::net::IpAddr::V4(addr) if prefix.length() == 32 => Ok(Some(addr)),
+        _ => Err(FromK8sConversionError::InvalidData(format!(
+            "as {cidr} of peering {name} has to be an IPv4 /32"
+        ))),
+    }
+}
+
+fn lb_peering(
+    vpc_subnets: &VpcSubnetMap,
+    name: &str,
+    peering: &GatewayAgentPeerings,
+) -> Result<LbPeering, FromK8sConversionError> {
+    let gwgroup = peering.gateway_group.as_ref().ok_or_else(|| {
+        FromK8sConversionError::MissingData(format!("gateway group of peering {name}"))
+    })?;
+    let members = peering
+        .peering
+        .as_ref()
+        .ok_or_else(|| FromK8sConversionError::MissingData(format!("members of peering {name}")))?;
+    if members.len() != 2 {
+        return Err(FromK8sConversionError::MissingData(format!(
+            "peering {name} must have 2 members, found {}",
+            members.len()
+        )));
+    }
+    let (lb_member, lb_entry) = members
+        .iter()
+        .find(|(member, _)| member.starts_with(LB_PEER_PREFIX))
+        .ok_or_else(|| {
+            FromK8sConversionError::MissingData(format!("load balancer of peering {name}"))
+        })?;
+    let (client, client_entry) = members
+        .iter()
+        .find(|(member, _)| !member.starts_with(LB_PEER_PREFIX))
+        .ok_or_else(|| {
+            FromK8sConversionError::NotAllowed(format!("peering {name} has two load balancers"))
+        })?;
+
+    let empty = SubnetMap::new();
+    let subnets = vpc_subnets.get(client).unwrap_or(&empty);
+    let acl = peering
+        .acl
+        .as_ref()
+        .map(|acl| Acl::try_from((vpc_subnets, client.as_str(), lb_member.as_str(), acl)))
+        .transpose()?;
+
+    Ok(LbPeering {
+        name: name.to_string(),
+        gwgroup: GroupName::new(gwgroup)?,
+        load_balancer: lb_member.trim_start_matches(LB_PEER_PREFIX).to_string(),
+        client: VpcManifest::try_from((subnets, client.as_str(), client_entry))?,
+        listeners: lb_entry.listeners.clone().unwrap_or_default(),
+        presented: presented(name, lb_entry)?,
+        acl,
+    })
+}
+
+impl TryFrom<&GatewayAgentSpec> for LbPeeringTable {
+    type Error = FromK8sConversionError;
+
+    fn try_from(spec: &GatewayAgentSpec) -> Result<Self, Self::Error> {
+        let mut table = LbPeeringTable::new();
+        let Some(peerings) = spec.peerings.as_ref() else {
+            return Ok(table);
+        };
+        let vpc_subnets = match spec.vpcs.as_ref() {
+            Some(vpcs) => super::overlay::extract_subnets(vpcs)?,
+            None => VpcSubnetMap::new(),
+        };
+        for (name, peering) in peerings
+            .iter()
+            .filter(|(_, peering)| is_lb_peering(peering))
+        {
+            table.add(lb_peering(&vpc_subnets, name, peering)?)?;
+        }
+        Ok(table)
+    }
 }
 
 impl TryFrom<&GatewayAgentSpec> for LoadBalancerTable {
@@ -266,6 +389,8 @@ impl TryFrom<&GatewayAgentSpec> for LoadBalancerTable {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -278,6 +403,7 @@ mod tests {
 
     fn minimal() -> Value {
         json!({
+            "gatewayGroup": "default",
             "vip": "144.100.0.5",
             "listeners": [{
                 "name": "http",
@@ -381,5 +507,93 @@ mod tests {
         let mut no_vip = minimal();
         no_vip.as_object_mut().unwrap().remove("vip");
         assert_refused(no_vip, "load balancer web: vip");
+    }
+
+    fn lb_peerings(peerings: Value) -> Result<LbPeeringTable, FromK8sConversionError> {
+        let spec: GatewayAgentSpec = serde_json::from_value(json!({
+            "vpcs": { "vpc-a": { "subnets": { "frontend": { "cidr": "10.0.1.0/24" } } } },
+            "peerings": peerings,
+        }))
+        .unwrap();
+        LbPeeringTable::try_from(&spec)
+    }
+
+    fn client_of_web() -> Value {
+        json!({
+            "gatewayGroup": "default",
+            "peering": {
+                "vpc-a": { "expose": [{ "ips": [{ "vpcSubnet": "frontend" }] }] },
+                "lb.web": { "listeners": ["http"] },
+            },
+        })
+    }
+
+    #[track_caller]
+    fn assert_peering_refused(peering: Value, what: &str) {
+        let err = lb_peerings(json!({ "vpc-a--web": peering })).expect_err("should be refused");
+        assert!(
+            err.to_string().contains(what),
+            "{err} should mention {what}"
+        );
+    }
+
+    #[test]
+    fn a_load_balancer_has_its_group() {
+        let table = table(minimal()).unwrap();
+        assert_eq!(table.get("web").unwrap().gwgroup.to_string(), "default");
+
+        let mut no_group = minimal();
+        no_group.as_object_mut().unwrap().remove("gatewayGroup");
+        assert_refused(no_group, "gateway group");
+    }
+
+    #[test]
+    fn only_peerings_with_a_load_balancer_are_taken() {
+        let table = lb_peerings(json!({
+            "vpc-a--web": client_of_web(),
+            "vpc-a--vpc-b": {
+                "gatewayGroup": "default",
+                "peering": {
+                    "vpc-a": { "expose": [{ "ips": [{ "cidr": "10.0.1.0/24" }] }] },
+                    "vpc-b": { "expose": [{ "ips": [{ "cidr": "10.0.2.0/24" }] }] },
+                },
+            },
+        }))
+        .unwrap();
+
+        assert_eq!(table.len(), 1);
+        let peering = table.get("vpc-a--web").unwrap();
+        assert_eq!(peering.load_balancer, "web");
+        assert_eq!(peering.client.name, "vpc-a");
+        assert_eq!(peering.listeners, vec!["http".to_string()]);
+        assert_eq!(peering.presented, None);
+    }
+
+    #[test]
+    fn a_load_balancer_may_be_presented_as_another_address() {
+        let mut peering = client_of_web();
+        peering["peering"]["lb.web"]["expose"] =
+            json!([{ "as": [{ "cidr": "10.99.0.5/32" }], "nat": { "static": {} } }]);
+        let table = lb_peerings(json!({ "vpc-a--web": peering })).unwrap();
+        assert_eq!(
+            table.get("vpc-a--web").unwrap().presented,
+            Some(Ipv4Addr::new(10, 99, 0, 5))
+        );
+    }
+
+    #[test]
+    fn bad_peerings_are_refused() {
+        let mut prefix = client_of_web();
+        prefix["peering"]["lb.web"]["expose"] =
+            json!([{ "as": [{ "cidr": "10.99.0.0/24" }], "nat": { "static": {} } }]);
+        assert_peering_refused(prefix, "has to be an IPv4 /32");
+
+        let mut two = client_of_web();
+        two["peering"] = json!({ "lb.web": {}, "lb.dns": {} });
+        assert_peering_refused(two, "has two load balancers");
+
+        let mut no_group = client_of_web();
+        no_group.as_object_mut().unwrap().remove("gatewayGroup");
+        assert_peering_refused(no_group, "gateway group of peering vpc-a--web");
     }
 }

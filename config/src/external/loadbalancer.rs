@@ -8,6 +8,10 @@ use std::net::Ipv4Addr;
 use std::num::NonZero;
 use std::time::Duration;
 
+use crate::external::names::GroupName;
+use crate::external::overlay::acl::Acl;
+use crate::external::overlay::vpc::ValidatedVpcTable;
+use crate::external::overlay::vpcpeering::{VpcExposeNatConfig, VpcManifest};
 use crate::{ConfigError, ConfigResult};
 
 /// What a health probe checks
@@ -68,6 +72,7 @@ pub struct LbListener {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadBalancer {
     pub name: String,
+    pub gwgroup: GroupName,
     pub vip: Ipv4Addr,
     pub listeners: Vec<LbListener>,
     pub probe: LbProbe,
@@ -87,11 +92,11 @@ impl LoadBalancer {
     }
 
     fn invalid(&self, what: &str) -> ConfigError {
-        ConfigError::Invalid(format!("load balancer {}: {what}", self.name))
+        ConfigError::InvalidLoadBalancer(format!("{}: {what}", self.name))
     }
 
-    /// Check the load balancer on its own and against the VPCs, `vpc_exists` tells if a VPC is configured
-    fn validate(&self, vpc_exists: &impl Fn(&str) -> bool) -> ConfigResult {
+    /// Check the load balancer on its own and against the VPCs
+    fn validate(&self, vpcs: &ValidatedVpcTable) -> ConfigResult {
         if self.listeners.is_empty() {
             return Err(self.invalid("no listeners"));
         }
@@ -114,7 +119,7 @@ impl LoadBalancer {
                 if !backends.insert(backend.key()) {
                     return Err(self.invalid(&format!("duplicate backend {}", backend.key())));
                 }
-                if !vpc_exists(backend.vpc.as_str()) {
+                if vpcs.get_vpc(&backend.vpc).is_none() {
                     return Err(
                         self.invalid(&format!("backend VPC {} does not exist", backend.vpc))
                     );
@@ -157,7 +162,7 @@ impl LoadBalancerTable {
     /// Fails if a load balancer with the same name exists already.
     pub fn add(&mut self, lb: LoadBalancer) -> ConfigResult {
         if self.0.contains_key(&lb.name) {
-            return Err(ConfigError::Invalid(format!(
+            return Err(ConfigError::InvalidLoadBalancer(format!(
                 "duplicate load balancer {}",
                 lb.name
             )));
@@ -185,17 +190,95 @@ impl LoadBalancerTable {
         self.0.is_empty()
     }
 
-    /// Validate every load balancer, and that no two share a VIP; `vpc_exists` tells if a VPC is configured
+    /// The VPCs of the backends of the listeners a peering may reach, all listeners if `listeners` is empty
+    fn reachable_backend_vpcs<'a>(lb: &'a LoadBalancer, listeners: &[String]) -> BTreeSet<&'a str> {
+        lb.listeners
+            .iter()
+            .filter(|listener| listeners.is_empty() || listeners.contains(&listener.name))
+            .flat_map(|listener| &listener.backends)
+            .map(|backend| backend.vpc.as_str())
+            .collect()
+    }
+
+    /// Validate the peerings of clients with the load balancers
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::Invalid`] naming the load balancer at fault.
-    pub fn validate(&self, vpc_exists: impl Fn(&str) -> bool) -> ConfigResult {
+    /// Returns [`ConfigError::InvalidLoadBalancer`] naming the peering at fault.
+    pub fn validate_peerings(
+        &self,
+        peerings: &LbPeeringTable,
+        vpcs: &ValidatedVpcTable,
+    ) -> ConfigResult {
+        let mut presented = BTreeMap::new();
+        for peering in peerings.values() {
+            let invalid = |what: String| {
+                ConfigError::InvalidLoadBalancer(format!("peering {}: {what}", peering.name))
+            };
+
+            let lb = self.get(&peering.load_balancer).ok_or_else(|| {
+                invalid(format!(
+                    "load balancer {} does not exist",
+                    peering.load_balancer
+                ))
+            })?;
+            if lb.gwgroup != peering.gwgroup {
+                return Err(invalid(format!(
+                    "load balancer {} is on gateway group {}",
+                    lb.name, lb.gwgroup
+                )));
+            }
+            for listener in &peering.listeners {
+                if !lb.listeners.iter().any(|l| &l.name == listener) {
+                    return Err(invalid(format!(
+                        "load balancer {} has no listener {listener}",
+                        lb.name
+                    )));
+                }
+            }
+
+            let client = &peering.client.name;
+            if vpcs.get_vpc(client).is_none() {
+                return Err(invalid(format!("client {client} does not exist")));
+            }
+            if Self::reachable_backend_vpcs(lb, &peering.listeners).contains(client.as_str()) {
+                return Err(invalid(format!(
+                    "client {client} is a backend VPC of load balancer {}",
+                    lb.name
+                )));
+            }
+            let manifest = peering.client.validate()?;
+            if manifest.valexp().iter().any(|expose| {
+                matches!(
+                    expose.nat_config(),
+                    Some(VpcExposeNatConfig::Masquerade(_) | VpcExposeNatConfig::PortForwarding(_))
+                )
+            }) {
+                return Err(invalid(format!("client {client} can only use static NAT")));
+            }
+
+            let address = peering.presented.unwrap_or(lb.vip);
+            if let Some(other) = presented.insert((client.as_str(), address), peering.name.as_str())
+            {
+                return Err(invalid(format!(
+                    "{address} is already presented to {client} by peering {other}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate every load balancer against the VPCs, and that no two share a VIP
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::InvalidLoadBalancer`] naming the load balancer at fault.
+    pub fn validate(&self, vpcs: &ValidatedVpcTable) -> ConfigResult {
         let mut vips = BTreeMap::new();
         for lb in self.values() {
-            lb.validate(&vpc_exists)?;
+            lb.validate(vpcs)?;
             if let Some(other) = vips.insert(lb.vip, lb.name.as_str()) {
-                return Err(ConfigError::Invalid(format!(
+                return Err(ConfigError::InvalidLoadBalancer(format!(
                     "load balancers {other} and {} share vip {}",
                     lb.name, lb.vip
                 )));
@@ -205,9 +288,76 @@ impl LoadBalancerTable {
     }
 }
 
+/// A client network peered with a load balancer
+#[derive(Clone, Debug, PartialEq)]
+pub struct LbPeering {
+    pub name: String,
+    pub gwgroup: GroupName,
+    /// The name of the load balancer, without the "lb." prefix
+    pub load_balancer: String,
+    /// The client network and its exposes
+    pub client: VpcManifest,
+    /// The listeners the client may reach, all of them if empty
+    pub listeners: Vec<String>,
+    /// The address the client sees the load balancer at, the VIP if none
+    pub presented: Option<Ipv4Addr>,
+    pub acl: Option<Acl>,
+}
+
+/// The peerings of clients with load balancers, by name
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LbPeeringTable(BTreeMap<String, LbPeering>);
+
+impl LbPeeringTable {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a peering
+    ///
+    /// # Errors
+    ///
+    /// Fails if a peering with the same name exists already.
+    pub fn add(&mut self, peering: LbPeering) -> ConfigResult {
+        if self.0.contains_key(&peering.name) {
+            return Err(ConfigError::InvalidLoadBalancer(format!(
+                "duplicate peering {}",
+                peering.name
+            )));
+        }
+        self.0.insert(peering.name.clone(), peering);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&LbPeering> {
+        self.0.get(name)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &LbPeering> {
+        self.0.values()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+    use crate::external::overlay::vpc::{Vpc, VpcTable};
+    use crate::external::overlay::vpcpeering::VpcExpose;
+    use lpm::prefix::{Prefix, PrefixWithOptionalPorts};
 
     fn port(p: u16) -> NonZero<u16> {
         NonZero::new(p).unwrap()
@@ -216,6 +366,7 @@ mod tests {
     fn lb(name: &str, vip: &str) -> LoadBalancer {
         LoadBalancer {
             name: name.to_string(),
+            gwgroup: GroupName::new("default").unwrap(),
             vip: vip.parse().unwrap(),
             listeners: vec![LbListener {
                 name: "http".to_string(),
@@ -245,7 +396,45 @@ mod tests {
         for lb in lbs {
             table.add(lb)?;
         }
-        table.validate(|vpc| vpc == "vpc-b" || vpc == "vpc-c")
+        table.validate(&vpcs())
+    }
+
+    fn vpcs() -> ValidatedVpcTable {
+        let mut vpcs = VpcTable::new();
+        vpcs.add(Vpc::new("vpc-a", "CCCCC", 3002).unwrap()).unwrap();
+        vpcs.add(Vpc::new("vpc-b", "AAAAA", 3000).unwrap()).unwrap();
+        vpcs.add(Vpc::new("vpc-c", "BBBBB", 3001).unwrap()).unwrap();
+        vpcs.validate().unwrap()
+    }
+
+    fn v4(cidr: &str) -> PrefixWithOptionalPorts {
+        PrefixWithOptionalPorts::from(Prefix::from(cidr))
+    }
+
+    /// A peering of `client`, exposing 10.0.1.0/24, with the load balancer `lb`
+    fn peering(name: &str, client: &str, lb: &str) -> LbPeering {
+        let mut manifest = VpcManifest::new(client);
+        manifest.add_exposes([VpcExpose::empty().ip(v4("10.0.1.0/24"))]);
+        LbPeering {
+            name: name.to_string(),
+            gwgroup: GroupName::new("default").unwrap(),
+            load_balancer: lb.to_string(),
+            client: manifest,
+            listeners: Vec::new(),
+            presented: None,
+            acl: None,
+        }
+    }
+
+    fn validate_peerings(peerings: Vec<LbPeering>) -> ConfigResult {
+        let mut lbs = LoadBalancerTable::new();
+        lbs.add(lb("web", "144.100.0.5")).unwrap();
+        lbs.add(lb("web2", "144.100.0.6")).unwrap();
+        let mut table = LbPeeringTable::new();
+        for peering in peerings {
+            table.add(peering)?;
+        }
+        lbs.validate_peerings(&table, &vpcs())
     }
 
     #[track_caller]
@@ -331,5 +520,70 @@ mod tests {
             .probe_sources
             .insert("vpc-c".to_string(), "10.200.1.1".parse().unwrap());
         assert_invalid(validate(vec![stray]), "probe source for vpc-c");
+    }
+
+    #[test]
+    fn a_client_peering_validates() {
+        let mut http = peering("vpc-a--web", "vpc-a", "web");
+        http.listeners = vec!["http".to_string()];
+        validate_peerings(vec![http, peering("vpc-c--web", "vpc-c", "web")]).unwrap();
+    }
+
+    #[test]
+    fn a_peering_refers_to_an_existing_load_balancer_and_listener() {
+        assert_invalid(
+            validate_peerings(vec![peering("p", "vpc-a", "dns")]),
+            "load balancer dns does not exist",
+        );
+
+        let mut ssh = peering("p", "vpc-a", "web");
+        ssh.listeners = vec!["ssh".to_string()];
+        assert_invalid(validate_peerings(vec![ssh]), "has no listener ssh");
+
+        let mut other_group = peering("p", "vpc-a", "web");
+        other_group.gwgroup = GroupName::new("other").unwrap();
+        assert_invalid(
+            validate_peerings(vec![other_group]),
+            "is on gateway group default",
+        );
+    }
+
+    #[test]
+    fn a_client_is_checked() {
+        assert_invalid(
+            validate_peerings(vec![peering("p", "vpc-x", "web")]),
+            "client vpc-x does not exist",
+        );
+        assert_invalid(
+            validate_peerings(vec![peering("p", "vpc-b", "web")]),
+            "is a backend VPC",
+        );
+
+        let mut masquerade = peering("p", "vpc-a", "web");
+        masquerade.client = VpcManifest::new("vpc-a");
+        masquerade.client.add_exposes([VpcExpose::empty()
+            .ip(v4("10.0.1.0/24"))
+            .as_range(v4("192.168.0.1/32"))
+            .unwrap()
+            .make_masquerade(None)
+            .unwrap()]);
+        assert_invalid(
+            validate_peerings(vec![masquerade]),
+            "can only use static NAT",
+        );
+    }
+
+    #[test]
+    fn an_address_is_presented_to_a_client_once() {
+        let mut same = peering("vpc-a--web2", "vpc-a", "web2");
+        same.presented = Some("144.100.0.5".parse().unwrap());
+        assert_invalid(
+            validate_peerings(vec![peering("vpc-a--web", "vpc-a", "web"), same.clone()]),
+            "144.100.0.5 is already presented to vpc-a",
+        );
+
+        // another client may see the same address
+        same.client.name = "vpc-c".to_string();
+        validate_peerings(vec![peering("vpc-a--web", "vpc-a", "web"), same]).unwrap();
     }
 }
