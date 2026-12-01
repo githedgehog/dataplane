@@ -36,6 +36,8 @@ pub enum ConfigError {
     DuplicateMember(GatewayName),
     #[error("Duplicated gateway group member address {0}")]
     DuplicateMemberAddress(UnicastIpAddr),
+    #[error("Inconsistent group address {0}: should match VTEP IP {1}")]
+    InconsistentMemberAddress(UnicastIpAddr, UnicastIpAddr),
     #[error("A VPC peering object refers to non-existent VPC '{0}'")]
     NoSuchVpc(String),
     #[error("'{0}' is not a valid VNI")]
