@@ -9,7 +9,6 @@ use net::interface::Mtu;
 use net::vlan::Vid;
 use net::vxlan::Vni;
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
@@ -55,7 +54,7 @@ pub struct InterfaceConfig {
     pub iftype: InterfaceType,
     pub description: Option<String>,
     pub vrf: Option<String>,
-    pub addresses: BTreeSet<InterfaceAddress>,
+    pub addresses: Vec<InterfaceAddress>,
     pub mtu: Option<Mtu>,
     pub internal: bool, /* true if automatically created */
     pub ospf: Option<OspfInterface>,
@@ -109,7 +108,7 @@ impl InterfaceConfig {
             iftype,
             description: None,
             vrf: None,
-            addresses: BTreeSet::new(),
+            addresses: Vec::new(),
             mtu: None,
             internal,
             ospf: None,
@@ -128,8 +127,10 @@ impl InterfaceConfig {
     }
     #[must_use]
     pub fn add_address(mut self, address: IpAddr, mask_len: u8) -> Self {
-        self.addresses
-            .insert(InterfaceAddress::new(address, mask_len));
+        let ifaddr = InterfaceAddress::new(address, mask_len);
+        if !self.addresses.contains(&ifaddr) {
+            self.addresses.push(ifaddr);
+        }
         self
     }
     #[must_use]
