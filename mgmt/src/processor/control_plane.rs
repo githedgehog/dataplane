@@ -13,7 +13,7 @@ use traffic_control::ControlPlane;
 pub(crate) fn of_config(config: &ValidatedGwConfig) -> ControlPlane {
     let bfd_peers = config
         .internal()
-        .map_or(&[][..], |internal| internal.get_bfd_peers().as_slice());
+        .map_or(&[][..], |internal| internal.bfd_peers().as_slice());
     of_underlay(config.external().underlay(), bfd_peers)
 }
 

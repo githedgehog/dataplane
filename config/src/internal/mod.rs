@@ -32,16 +32,16 @@ use crate::internal::routing::vrf::{VrfConfig, VrfConfigTable};
 #[derive(Clone, Debug)]
 /* Main internal GW configuration */
 pub struct InternalConfig {
-    pub gwname: GatewayName,
-    pub dev_cfg: DeviceConfig,
-    pub frr: Frr,
-    pub vtep: Option<VtepConfig>, // As a network interface
-    pub vrfs: VrfConfigTable,
-    pub plist_table: PrefixListTable,
-    pub rmap_table: RouteMapTable,
-    pub bfd_peers: Vec<BfdPeer>,
-    pub commtable: PriorityCommunityTable,
-    pub gwgrouptable: GwGroupTable,
+    gwname: GatewayName,
+    dev_cfg: DeviceConfig,
+    frr: Frr,
+    vtep: Option<VtepConfig>,
+    vrfs: VrfConfigTable,
+    plist_table: PrefixListTable,
+    rmap_table: RouteMapTable,
+    bfd_peers: Vec<BfdPeer>,
+    commtable: PriorityCommunityTable,
+    gwgrouptable: GwGroupTable,
 }
 
 impl InternalConfig {
@@ -62,9 +62,14 @@ impl InternalConfig {
             gwgrouptable: GwGroupTable::new(),
         }
     }
-    #[must_use]
-    pub fn get_vtep(&self) -> &Option<VtepConfig> {
-        &self.vtep
+    pub fn set_vtep(&mut self, vtep: Option<VtepConfig>) {
+        self.vtep = vtep;
+    }
+    pub fn set_gwgroups(&mut self, gwgroups: GwGroupTable) {
+        self.gwgrouptable = gwgroups;
+    }
+    pub fn set_commtable(&mut self, commtable: PriorityCommunityTable) {
+        self.commtable = commtable;
     }
     /// Add a VRF configuration to the internal config.
     ///
@@ -88,7 +93,39 @@ impl InternalConfig {
     }
 
     #[must_use]
-    pub fn get_bfd_peers(&self) -> &Vec<BfdPeer> {
+    pub fn gwname(&self) -> &GatewayName {
+        &self.gwname
+    }
+    #[must_use]
+    pub fn frr(&self) -> &Frr {
+        &self.frr
+    }
+    #[must_use]
+    pub fn vtep(&self) -> Option<&VtepConfig> {
+        self.vtep.as_ref()
+    }
+    #[must_use]
+    pub fn vrfs(&self) -> &VrfConfigTable {
+        &self.vrfs
+    }
+    #[must_use]
+    pub fn plist_table(&self) -> &PrefixListTable {
+        &self.plist_table
+    }
+    #[must_use]
+    pub fn rmap_table(&self) -> &RouteMapTable {
+        &self.rmap_table
+    }
+    #[must_use]
+    pub fn bfd_peers(&self) -> &Vec<BfdPeer> {
         &self.bfd_peers
+    }
+    #[must_use]
+    pub fn commtable(&self) -> &PriorityCommunityTable {
+        &self.commtable
+    }
+    #[must_use]
+    pub fn gwgroups(&self) -> &GwGroupTable {
+        &self.gwgrouptable
     }
 }

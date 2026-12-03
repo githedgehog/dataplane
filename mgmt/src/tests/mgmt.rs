@@ -741,7 +741,7 @@ mod peering_chain {
                 });
 
                 let vnis: Vec<u32> = internal
-                    .vrfs
+                    .vrfs()
                     .iter_by_name()
                     .filter_map(|vrf| vrf.vni.map(|vni| vni.as_u32()))
                     .collect();
@@ -753,13 +753,13 @@ mod peering_chain {
                 }
 
                 assert!(
-                    internal.vrfs.default_vrf_config().is_some(),
+                    internal.vrfs().default_vrf_config().is_some(),
                     "the built config has no default vrf"
                 );
 
                 for order in 0..5 {
                     assert_eq!(
-                        internal.commtable.get_community(order),
+                        internal.commtable().get_community(order),
                         validated.external().communities().get_community(order),
                         "community {order} did not survive the build"
                     );
@@ -767,7 +767,7 @@ mod peering_chain {
 
                 assert!(
                     internal
-                        .rmap_table
+                        .rmap_table()
                         .values()
                         .any(|rmap| rmap.name == EVPN_RMAP_NO_ADV_COMM),
                     "the evpn no-advertise route-map is missing from the built config"
