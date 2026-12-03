@@ -4,7 +4,7 @@
 //! Configuration models for dataplane. The external model is the model assumed by the RPC.
 //! The internal model is the model assumed internally. For an external configuration, the
 //! dataplane process builds an internal, developed configuration, which is the configuration
-//! that gets distributed and applied in the system. Type `GwConfig` is the main object tpo hold
+//! that gets distributed and applied in the system. Type `GwConfig` is the main object to hold
 //! both the `ExternalConfig` and `InternalConfig` for a given config generation.
 
 #![deny(

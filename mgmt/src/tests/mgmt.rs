@@ -327,7 +327,7 @@ pub mod test {
         /* configure loopback interface */
         let ospf =
             OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area")).set_passive(true);
-        let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback, false)
+        let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback)
             .set_description("Main loopback interface")
             .add_address(InterfaceAddress::new(loopback, 32).expect("Bad address"))
             .set_ospf(ospf);
@@ -345,7 +345,6 @@ pub mod test {
                 ttl: None,
                 vni: None,
             }),
-            false,
         );
         vrf_cfg.add_interface_config(vtep);
 
@@ -353,14 +352,14 @@ pub mod test {
         let ospf = OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area"))
             .set_passive(false)
             .set_network(OspfNetwork::Point2Point);
-        let eth0 = InterfaceConfig::new(ifname("eth0"), InterfaceType::Ethernet, false)
+        let eth0 = InterfaceConfig::new(ifname("eth0"), InterfaceType::Ethernet)
             .set_description("Link to spine")
             .add_address("10.0.0.14/30".parse().expect("Bad address"))
             .set_ospf(ospf);
         vrf_cfg.add_interface_config(eth0);
 
         /* configure eth1 interface */
-        let eth1 = InterfaceConfig::new(ifname("eth1"), InterfaceType::Ethernet, false)
+        let eth1 = InterfaceConfig::new(ifname("eth1"), InterfaceType::Ethernet)
             .set_description("Link to external device ext-1")
             .add_address("172.16.0.1/24".parse().expect("Bad address"))
             .set_mtu(Mtu::try_from(1500).expect("Bad MTU"));
@@ -370,7 +369,7 @@ pub mod test {
         let ospf = OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area"))
             .set_passive(false)
             .set_network(OspfNetwork::Point2Point);
-        let eth2 = InterfaceConfig::new(ifname("eth2"), InterfaceType::Ethernet, false)
+        let eth2 = InterfaceConfig::new(ifname("eth2"), InterfaceType::Ethernet)
             .set_description("Link to spine")
             .add_address("10.0.1.14/30".parse().expect("Bad address"))
             .set_ospf(ospf);
