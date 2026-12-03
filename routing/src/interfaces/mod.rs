@@ -21,8 +21,8 @@ pub mod tests {
     };
     use crate::rib::VrfTable;
     use net::eth::mac::SourceMac;
+    use net::interface::InterfaceAddress;
     use net::interface::Mtu;
-    use net::interface::address::IfAddr;
     use net::interface::{InterfaceIndex, InterfaceName};
     use net::vlan::Vid;
     use std::net::IpAddr;
@@ -160,7 +160,7 @@ pub mod tests {
 
         // Add same address twice
         let address = IpAddr::from_str(IF_ADDRESS).expect("Bad address");
-        let ifaddr = IfAddr::new(address, 24).unwrap();
+        let ifaddr = InterfaceAddress::new(address, 24).unwrap();
         iftable.add_ifaddr(ifindex, ifaddr).unwrap();
         iftable.add_ifaddr(ifindex, ifaddr).unwrap();
 
@@ -272,7 +272,7 @@ pub mod tests {
 
         // test add address
         let address = IpAddr::from_str(IF_ADDRESS).expect("Bad address");
-        let ifaddr = IfAddr::new(address, 24).unwrap();
+        let ifaddr = InterfaceAddress::new(address, 24).unwrap();
         iftable.add_ifaddr(ifindex, ifaddr).unwrap();
         iftw.add_ip_address(ifindex, ifaddr).unwrap();
         compare(&iftable, &iftr);

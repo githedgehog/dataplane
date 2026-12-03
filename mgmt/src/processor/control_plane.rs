@@ -31,7 +31,7 @@ pub(crate) fn of_underlay(underlay: &Underlay, bfd_peers: &[BfdPeer]) -> Control
     let interface_addresses = vrf
         .interfaces
         .values()
-        .flat_map(|interface| interface.addresses.iter().map(|a| a.address));
+        .flat_map(|interface| interface.addresses.iter().map(|a| a.ip()));
     let update_sources =
         bgp_neighbours
             .clone()
@@ -67,6 +67,7 @@ mod tests {
     use config::internal::routing::bgp::{BgpConfig, BgpNeighbor};
     use config::internal::routing::evpn::VtepConfig;
     use net::eth::mac::{Mac, SourceMac};
+    use net::interface::InterfaceAddress;
     use net::ip::UnicastIpAddr;
 
     use super::of_underlay;
@@ -84,7 +85,7 @@ mod tests {
                 InterfaceType::Loopback,
                 false,
             )
-            .add_address(v4(10, 0, 0, 1), 31),
+            .add_address(InterfaceAddress::new(v4(10, 0, 0, 1), 31).expect("Bad address")),
         );
         let mut bgp = BgpConfig::new(65000);
         bgp.add_neighbor(

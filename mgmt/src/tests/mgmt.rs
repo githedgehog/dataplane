@@ -43,6 +43,7 @@ pub mod test {
     use flow_entry::flow_table::FlowTable;
     use lpm::prefix::Prefix;
     use net::eth::mac::Mac;
+    use net::interface::InterfaceAddress;
     use net::interface::{InterfaceName, Mtu};
     use pipeline::PipelineData;
     use std::net::IpAddr;
@@ -328,7 +329,7 @@ pub mod test {
             OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area")).set_passive(true);
         let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback, false)
             .set_description("Main loopback interface")
-            .add_address(loopback, 32)
+            .add_address(InterfaceAddress::new(loopback, 32).expect("Bad address"))
             .set_ospf(ospf);
         vrf_cfg.add_interface_config(lo);
 
@@ -354,14 +355,14 @@ pub mod test {
             .set_network(OspfNetwork::Point2Point);
         let eth0 = InterfaceConfig::new(ifname("eth0"), InterfaceType::Ethernet, false)
             .set_description("Link to spine")
-            .add_address(IpAddr::from_str("10.0.0.14").expect("Bad address"), 30)
+            .add_address("10.0.0.14/30".parse().expect("Bad address"))
             .set_ospf(ospf);
         vrf_cfg.add_interface_config(eth0);
 
         /* configure eth1 interface */
         let eth1 = InterfaceConfig::new(ifname("eth1"), InterfaceType::Ethernet, false)
             .set_description("Link to external device ext-1")
-            .add_address(IpAddr::from_str("172.16.0.1").expect("Bad address"), 24)
+            .add_address("172.16.0.1/24".parse().expect("Bad address"))
             .set_mtu(Mtu::try_from(1500).expect("Bad MTU"));
         vrf_cfg.add_interface_config(eth1);
 
@@ -371,7 +372,7 @@ pub mod test {
             .set_network(OspfNetwork::Point2Point);
         let eth2 = InterfaceConfig::new(ifname("eth2"), InterfaceType::Ethernet, false)
             .set_description("Link to spine")
-            .add_address(IpAddr::from_str("10.0.1.14").expect("Bad address"), 30)
+            .add_address("10.0.1.14/30".parse().expect("Bad address"))
             .set_ospf(ospf);
         vrf_cfg.add_interface_config(eth2);
     }

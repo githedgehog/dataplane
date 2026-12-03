@@ -82,7 +82,7 @@ impl TypeGenerator for LegalValue<GatewayAgentGateway> {
             vtep_ip: Some(format!(
                 "{}/{}",
                 d.produce::<UnicastIpv4Addr>()?,
-                d.gen_u8(Bound::Included(&0), Bound::Included(&32))?
+                d.gen_u8(Bound::Included(&1), Bound::Included(&32))?
             )),
             vtep_mac: Some(d.produce::<SourceMac>()?.to_string()),
             vtep_mtu: None, // We never use this, should we just remove it, it doesn't really make sense

@@ -9,21 +9,11 @@ use net::interface::Mtu;
 use net::vlan::Vid;
 use net::vxlan::Vni;
 use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::net::{IpAddr, Ipv4Addr};
-use std::str::FromStr;
+use std::net::Ipv4Addr;
 
+use crate::ConfigResult;
 use crate::internal::routing::ospf::OspfInterface;
-use crate::{ConfigError, ConfigResult};
-use net::interface::InterfaceName;
-
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-/// An Ip address configured on a local interface
-/// Fixme(fredi): this type should be inherited from routing crate on new merge
-pub struct InterfaceAddress {
-    pub address: IpAddr,
-    pub mask_len: u8,
-}
+use net::interface::{InterfaceAddress, InterfaceName};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IfVlanConfig {
@@ -65,41 +55,6 @@ pub struct InterfaceConfig {
 /// An interface configuration table
 pub struct InterfaceConfigTable(BTreeMap<String, InterfaceConfig>);
 
-impl InterfaceAddress {
-    #[must_use]
-    pub fn new(address: IpAddr, mask_len: u8) -> Self {
-        Self { address, mask_len }
-    }
-}
-impl Display for InterfaceAddress {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}/{}", self.address, self.mask_len)
-    }
-}
-impl FromStr for InterfaceAddress {
-    type Err = ConfigError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut parts = s.split('/');
-        let address_str = parts
-            .next()
-            .ok_or(ConfigError::InvalidFormat(s.to_string()))?;
-        let mask_len_str = parts
-            .next()
-            .ok_or(ConfigError::InvalidFormat(s.to_string()))?;
-        if parts.next().is_some() {
-            return Err(ConfigError::InvalidFormat(s.to_string()));
-        }
-        let address = address_str
-            .parse::<IpAddr>()
-            .map_err(|e| ConfigError::InvalidIpAddress(e.to_string()))?;
-        let mask_len = mask_len_str
-            .parse::<u8>()
-            .map_err(|e| ConfigError::InvalidMaskLength(e.to_string()))?;
-        Ok(Self::new(address, mask_len))
-    }
-}
-
 impl InterfaceConfig {
     #[must_use]
     pub fn new(name: InterfaceName, iftype: InterfaceType, internal: bool) -> Self {
@@ -126,8 +81,7 @@ impl InterfaceConfig {
         self
     }
     #[must_use]
-    pub fn add_address(mut self, address: IpAddr, mask_len: u8) -> Self {
-        let ifaddr = InterfaceAddress::new(address, mask_len);
+    pub fn add_address(mut self, ifaddr: InterfaceAddress) -> Self {
         if !self.addresses.contains(&ifaddr) {
             self.addresses.push(ifaddr);
         }
@@ -170,7 +124,7 @@ impl InterfaceConfig {
     /// Whether any IPv4 address is configured on this interface.
     #[must_use]
     pub fn has_ipv4_address(&self) -> bool {
-        self.addresses.iter().any(|a| a.address.is_ipv4())
+        self.addresses.iter().any(|a| a.address().is_ipv4())
     }
 }
 

@@ -7,7 +7,7 @@ use crate::VrfId;
 use crate::errors::RouterError;
 use crate::interfaces::interface::{IfState, Interface, RouterInterfaceConfig};
 use ahash::RandomState;
-use net::interface::address::IfAddr;
+use net::interface::InterfaceAddress;
 use net::interface::{InterfaceIndex, InterfaceName};
 use std::collections::HashMap;
 
@@ -119,7 +119,7 @@ impl IfTable {
     pub(crate) fn add_ifaddr(
         &mut self,
         ifindex: InterfaceIndex,
-        ifaddr: IfAddr,
+        ifaddr: InterfaceAddress,
     ) -> Result<(), RouterError> {
         let iface = self
             .by_index
@@ -138,7 +138,7 @@ impl IfTable {
     pub(crate) fn del_ifaddr(
         &mut self,
         ifindex: InterfaceIndex,
-        ifaddr: IfAddr,
+        ifaddr: InterfaceAddress,
     ) -> Result<(), RouterError> {
         let iface = self
             .by_index

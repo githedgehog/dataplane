@@ -5,7 +5,8 @@ use k8s_intf::gateway_agent_crd::GatewayAgentGatewayInterfaces;
 use net::interface::{InterfaceName, Mtu};
 
 use crate::converters::k8s::{FromK8sConversionError, ToK8sConversionError};
-use crate::internal::interfaces::interface::{InterfaceAddress, InterfaceConfig, InterfaceType};
+use crate::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
+use net::interface::InterfaceAddress;
 
 impl TryFrom<(&str, &GatewayAgentGatewayInterfaces)> for InterfaceConfig {
     type Error = FromK8sConversionError;
@@ -28,7 +29,7 @@ impl TryFrom<(&str, &GatewayAgentGatewayInterfaces)> for InterfaceConfig {
                 let ifaddr = ip.parse::<InterfaceAddress>().map_err(|e| {
                     FromK8sConversionError::InvalidData(format!("interface address {ip}: {e}"))
                 })?;
-                interface_config = interface_config.add_address(ifaddr.address, ifaddr.mask_len);
+                interface_config = interface_config.add_address(ifaddr);
             }
         }
 
