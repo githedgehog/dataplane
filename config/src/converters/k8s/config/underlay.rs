@@ -2,6 +2,7 @@
 // Copyright Open Network Fabric Authors
 
 use crate::converters::strings::parse_address_v4;
+use net::interface::InterfaceAddress;
 use net::interface::InterfaceName;
 use std::net::IpAddr;
 
@@ -10,9 +11,7 @@ use lpm::prefix::{Prefix, PrefixString};
 use net::eth::mac::SourceMac;
 
 use crate::external::underlay::Underlay;
-use crate::internal::interfaces::interface::{
-    IfVtepConfig, InterfaceAddress, InterfaceConfig, InterfaceType,
-};
+use crate::internal::interfaces::interface::{IfVtepConfig, InterfaceConfig, InterfaceType};
 
 use crate::internal::routing::bgp::{AfIpv4Ucast, AfL2vpnEvpn, BgpConfig, BgpNeighbor};
 use crate::internal::routing::vrf::VrfConfig;
@@ -40,7 +39,7 @@ fn add_hardcoded_interfaces(
     // Loopback
     let ifname = checked_ifname("lo")?;
     let mut lo = InterfaceConfig::new(ifname, InterfaceType::Loopback, false);
-    lo = lo.add_address(vtep_ip.address, vtep_ip.mask_len);
+    lo = lo.add_address(vtep_ip);
     vrf.add_interface_config(lo);
 
     // VTEP
@@ -53,7 +52,7 @@ fn add_hardcoded_interfaces(
         None
     };
 
-    let vtep_ipv4 = match vtep_ip.address {
+    let vtep_ipv4 = match vtep_ip.ip() {
         IpAddr::V4(v4) => v4,
         IpAddr::V6(v6) => {
             return Err(FromK8sConversionError::InvalidData(format!(

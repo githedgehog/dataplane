@@ -12,7 +12,7 @@ use crate::rib::vrftable::VrfTable;
 use left_right::ReadHandleFactory;
 use left_right::{Absorb, ReadGuard, ReadHandle, WriteHandle};
 use net::eth::mac::SourceMac;
-use net::interface::address::IfAddr;
+use net::interface::InterfaceAddress;
 use net::interface::{InterfaceIndex, InterfaceName};
 
 use tracing::{debug, error};
@@ -28,8 +28,8 @@ enum IfTableChange {
     Attach((InterfaceIndex, VrfId)),
     Detach(InterfaceIndex),
     DetachFromVrf(VrfId),
-    AddIpAddress((InterfaceIndex, IfAddr)),
-    DelIpAddress((InterfaceIndex, IfAddr)),
+    AddIpAddress((InterfaceIndex, InterfaceAddress)),
+    DelIpAddress((InterfaceIndex, InterfaceAddress)),
     UpdateOpState((InterfaceIndex, IfState)),
     UpdateAdmState((InterfaceIndex, IfState)),
 }
@@ -181,7 +181,7 @@ impl IfTableWriter {
     fn address_is_configured(
         &self,
         ifindex: InterfaceIndex,
-        ifaddr: IfAddr,
+        ifaddr: InterfaceAddress,
     ) -> Result<bool, RouterError> {
         let found = self
             .enter()
@@ -258,7 +258,7 @@ impl IfTableWriter {
     pub fn add_ip_address(
         &mut self,
         ifindex: InterfaceIndex,
-        ifaddr: IfAddr,
+        ifaddr: InterfaceAddress,
     ) -> Result<(), RouterError> {
         match self.address_is_configured(ifindex, ifaddr) {
             Err(e) => {
@@ -281,7 +281,7 @@ impl IfTableWriter {
     pub fn del_ip_address(
         &mut self,
         ifindex: InterfaceIndex,
-        ifaddr: IfAddr,
+        ifaddr: InterfaceAddress,
     ) -> Result<(), RouterError> {
         if !self.address_is_configured(ifindex, ifaddr)? {
             error!("Address {ifaddr} not found in interface with index {ifindex}");
@@ -504,8 +504,8 @@ mod iftable_properties {
     use crate::interfaces::interface::{Attachment, IfType};
     use crate::rib::vrf::{RouterVrfConfig, Vrf};
     use bolero::{Driver, ValueGenerator};
+    use net::interface::InterfaceAddress;
     use net::interface::InterfaceName;
-    use net::interface::address::IfAddr;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::IpAddr;
     use std::ops::Bound::Included;
@@ -527,11 +527,11 @@ mod iftable_properties {
         (1..=u32::from(NUM_VRFS)).collect()
     }
 
-    fn addresses() -> Vec<IfAddr> {
+    fn addresses() -> Vec<InterfaceAddress> {
         ["10.0.0.1", "10.0.0.2"]
             .iter()
             .map(|a| {
-                IfAddr::new(IpAddr::from_str(a).unwrap_or_else(|_| unreachable!()), 24)
+                InterfaceAddress::new(IpAddr::from_str(a).unwrap_or_else(|_| unreachable!()), 24)
                     .unwrap_or_else(|_| unreachable!())
             })
             .collect()

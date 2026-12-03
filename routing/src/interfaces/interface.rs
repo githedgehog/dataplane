@@ -5,7 +5,7 @@
 
 use crate::rib::vrf::VrfId;
 use net::eth::mac::SourceMac;
-use net::interface::address::IfAddr;
+use net::interface::InterfaceAddress;
 use net::interface::{InterfaceIndex, InterfaceName, Mtu};
 use net::vlan::Vid;
 
@@ -188,7 +188,7 @@ pub struct Interface {
     pub mtu: Option<Mtu>,
     /* -- state -- */
     pub oper_state: IfState,
-    pub addresses: HashSet<IfAddr>,
+    pub addresses: HashSet<InterfaceAddress>,
     pub attachment: Option<Attachment>,
 }
 
@@ -254,17 +254,17 @@ impl Interface {
         }
     }
 
-    /// Add an [`IfAddr`] (Ip address and mask) to an [`Interface`].
+    /// Add an [`InterfaceAddress`] (Ip address and mask) to an [`Interface`].
     /// Returns true if the address was not there, false otherwise
     #[must_use]
-    pub(crate) fn add_ifaddr(&mut self, ifaddr: IfAddr) -> bool {
+    pub(crate) fn add_ifaddr(&mut self, ifaddr: InterfaceAddress) -> bool {
         self.addresses.insert(ifaddr)
     }
 
     /// Del (unassign) an IP address from an [`Interface`].
     /// Returns true if the address was present.
     #[must_use]
-    pub(crate) fn del_ifaddr(&mut self, ifaddr: IfAddr) -> bool {
+    pub(crate) fn del_ifaddr(&mut self, ifaddr: InterfaceAddress) -> bool {
         self.addresses.remove(&ifaddr)
     }
 

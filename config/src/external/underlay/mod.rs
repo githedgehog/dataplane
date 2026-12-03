@@ -156,11 +156,7 @@ mod tests {
             let ifname = InterfaceName::try_from(*name).expect("Bad interface name");
             let mut iface = InterfaceConfig::new(ifname, InterfaceType::Ethernet, false);
             for ip in *ips {
-                let (addr, len) = ip.split_once('/').expect("test address needs a mask");
-                iface = iface.add_address(
-                    IpAddr::from_str(addr).expect("bad test address"),
-                    len.parse().expect("bad test mask"),
-                );
+                iface = iface.add_address(ip.parse().expect("bad test address"));
             }
             vrf.add_interface_config(iface);
         }

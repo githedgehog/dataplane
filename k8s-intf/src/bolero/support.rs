@@ -50,9 +50,10 @@ impl ValueGenerator for UniqueV4InterfaceAddressGenerator {
         }
         // Calculate a mask to get a unique prefix for each address
         // plus 1 because all 0s for the first octect is not a valid prefix
+        // The leading bit is kept zero so no address is multicast or broadcast.
         let num_prefix_bits = distinguishing_bits(self.count);
-        let largest_num_addr_bits = 32 - num_prefix_bits;
-        let smallest_mask = num_prefix_bits;
+        let largest_num_addr_bits = 32 - 1 - num_prefix_bits;
+        let smallest_mask = num_prefix_bits + 1;
 
         let largest_prefix = 1_u32.unbounded_shl(num_prefix_bits) - 1;
         let mut prefix = d.gen_u32(Bound::Included(&0), Bound::Included(&largest_prefix))?;
@@ -99,9 +100,10 @@ impl ValueGenerator for UniqueV6InterfaceAddressGenerator {
             return Some(vec![]);
         }
         // Calculate a mask so that we get a unique prefix for each address
+        // The leading bit is kept zero so no address is multicast.
         let num_prefix_bits = distinguishing_bits(self.count);
-        let largest_num_addr_bits = 128 - num_prefix_bits;
-        let smallest_mask = num_prefix_bits;
+        let largest_num_addr_bits = 128 - 1 - num_prefix_bits;
+        let smallest_mask = num_prefix_bits + 1;
 
         let largest_prefix = 1_u128.unbounded_shl(num_prefix_bits) - 1;
         let mut prefix = d.gen_u128(Bound::Excluded(&0), Bound::Included(&largest_prefix))?;
@@ -157,7 +159,7 @@ pub fn choose<T: Clone, D: Driver>(d: &mut D, choices: &[T]) -> Option<T> {
 mod test {
     /// The mask floor an interface generator imposes is a property of how many
     /// addresses it must keep apart, nothing else. A single address needs one bit,
-    /// so it must still be free to be a /1, and ten addresses need five.
+    /// and ten addresses need five.
     ///
     /// Pinning these down deterministically rather than by sampling: the defect this
     /// guards against silently raised the floor to 17 for v4 and 113 for v6, which a
@@ -202,6 +204,10 @@ mod test {
                         let mask = mask_str.parse::<u32>().unwrap();
                         let ip = ip_str.parse::<std::net::Ipv4Addr>().unwrap();
                         assert!(seen.insert(ip), "Duplicate address found: {addr}");
+                        assert!(
+                            !ip.is_multicast() && !ip.is_broadcast(),
+                            "Address is not unicast: {addr}"
+                        );
                         if mask < 31 {
                             let addr_mask = u32::MAX.unbounded_shr(mask);
                             let addr_data = ip.to_bits();
@@ -238,6 +244,7 @@ mod test {
                         let mask = mask_str.parse::<u32>().unwrap();
                         let ip = ip_str.parse::<std::net::Ipv6Addr>().unwrap();
                         assert!(seen.insert(ip), "Duplicate address found: {addr}");
+                        assert!(!ip.is_multicast(), "Address is not unicast: {addr}");
                         assert!(mask <= 128, "Invalid mask: {mask}");
                         if mask < 127 {
                             let addr_mask = u128::MAX.unbounded_shr(mask);

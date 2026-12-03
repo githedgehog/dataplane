@@ -10,6 +10,7 @@ use crate::external::names::{GatewayName, GroupName};
 use crate::external::overlay::vpc::VpcId;
 use crate::external::overlay::vpcpeering::VpcExpose;
 
+use net::interface::InterfaceAddressError;
 use net::ip::UnicastIpAddr;
 use std::net::IpAddr;
 
@@ -105,12 +106,8 @@ pub enum ConfigError {
     NoExposes(String),
 
     // Interface addresses
-    #[error("Invalid interface address format: {0}")]
-    InvalidFormat(String),
-    #[error("Invalid IP address interface address: {0}")]
-    InvalidIpAddress(String),
-    #[error("Invalid mask length in interface address: {0}")]
-    InvalidMaskLength(String),
+    #[error(transparent)]
+    InterfaceAddress(#[from] InterfaceAddressError),
     #[error("Invalid configuration: {0}")]
     Invalid(String),
 
