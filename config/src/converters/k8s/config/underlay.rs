@@ -2,19 +2,19 @@
 // Copyright Open Network Fabric Authors
 
 use crate::converters::strings::parse_address_v4;
+use net::eth::mac::SourceMac;
 use net::interface::InterfaceAddress;
 use net::interface::InterfaceName;
+use net::interface::Mtu;
 use std::net::IpAddr;
 
-use k8s_intf::gateway_agent_crd::GatewayAgentGateway;
-use lpm::prefix::{Prefix, PrefixString};
-use net::eth::mac::SourceMac;
+use k8s_intf::gateway_agent_crd::{
+    GatewayAgentGateway, GatewayAgentGatewayInterfaces, GatewayAgentGatewayNeighbors,
+};
 
-use crate::external::underlay::Underlay;
-use crate::internal::interfaces::interface::{IfVtepConfig, InterfaceConfig, InterfaceType};
-
-use crate::internal::routing::bgp::{AfIpv4Ucast, AfL2vpnEvpn, BgpConfig, BgpNeighbor};
-use crate::internal::routing::vrf::VrfConfig;
+use crate::external::underlay::{BgpNeighSpec, InterfaceSpec, Underlay};
+use crate::internal::routing::bgp::{BgpNeighType, BgpUpdateSource};
+use crate::internal::routing::evpn::VtepConfig;
 
 use crate::converters::k8s::FromK8sConversionError;
 
@@ -22,145 +22,180 @@ fn checked_ifname(name: &str) -> Result<InterfaceName, FromK8sConversionError> {
     InterfaceName::try_from(name).map_err(|e| FromK8sConversionError::InvalidData(e.to_string()))
 }
 
-fn add_hardcoded_interfaces(
-    vrf: &mut VrfConfig,
-    gateway: &GatewayAgentGateway,
-) -> Result<(), FromK8sConversionError> {
-    let vtep_ip_raw = gateway
-        .vtep_ip
-        .as_ref()
-        .ok_or(FromK8sConversionError::MissingData(
-            "Gateway VTEP IP not specified".to_string(),
-        ))?;
-    let vtep_ip = vtep_ip_raw
-        .parse::<InterfaceAddress>()
-        .map_err(|e| FromK8sConversionError::InvalidData(format!("VTEP IP {vtep_ip_raw}: {e}")))?;
-
-    // Loopback
-    let ifname = checked_ifname("lo")?;
-    let mut lo = InterfaceConfig::new(ifname, InterfaceType::Loopback);
-    lo = lo.add_address(vtep_ip);
-    vrf.add_interface_config(lo);
-
-    // VTEP
-    let vtep_mac = if let Some(vtep_mac_raw) = gateway.vtep_mac.as_ref() {
-        let vtep_mac = vtep_mac_raw.parse::<SourceMac>().map_err(|e| {
-            FromK8sConversionError::InvalidData(format!("VTEP MAC {vtep_mac_raw}: {e}"))
-        })?;
-        Some(vtep_mac)
-    } else {
-        None
-    };
-
-    let vtep_ipv4 = match vtep_ip.ip() {
-        IpAddr::V4(v4) => v4,
-        IpAddr::V6(v6) => {
-            return Err(FromK8sConversionError::InvalidData(format!(
-                "VTEP IP {v6} is not IPv4"
-            )));
-        }
-    };
-
-    let vtep_iftype = InterfaceType::Vtep(IfVtepConfig {
-        mac: vtep_mac.map(SourceMac::inner),
-        vni: None,
-        ttl: None,
-        local: vtep_ipv4,
-    });
-
-    let ifname = checked_ifname("vtep")?;
-    let vtep = InterfaceConfig::new(ifname, vtep_iftype);
-    vrf.add_interface_config(vtep);
-
-    Ok(())
-}
-
-fn add_interfaces(
-    vrf: &mut VrfConfig,
-    gateway: &GatewayAgentGateway,
-) -> Result<(), FromK8sConversionError> {
-    add_hardcoded_interfaces(vrf, gateway)?;
-    if let Some(interfaces) = gateway.interfaces.as_ref() {
-        for (name, iface) in interfaces {
-            let iface_config = InterfaceConfig::try_from((name.as_str(), iface))?;
-            vrf.add_interface_config(iface_config);
-        }
-    }
-    Ok(())
-}
-
-fn add_bgp_config(
-    vrf: &mut VrfConfig,
-    gateway: &GatewayAgentGateway,
-) -> Result<(), FromK8sConversionError> {
-    let asn = gateway.asn.ok_or(FromK8sConversionError::MissingData(
-        "Gateway ASN not specified".to_string(),
-    ))?;
-
-    let protocol_ip = gateway
-        .protocol_ip
-        .as_ref()
-        .ok_or(FromK8sConversionError::MissingData(
-            "Gateway protocol IP not specified".to_string(),
-        ))?;
-
-    let router_id = parse_address_v4(protocol_ip).map_err(|e| {
-        FromK8sConversionError::InvalidData(format!("IPv4 protocol IP {protocol_ip}: {e}"))
-    })?;
-
-    let vtep_ip_raw = gateway
-        .vtep_ip
-        .as_ref()
-        .ok_or(FromK8sConversionError::MissingData(
-            "Gateway VTEP IP not specified".to_string(),
-        ))?;
-
-    let vtep_prefix = Prefix::try_from(PrefixString(vtep_ip_raw))
-        .map_err(|e| FromK8sConversionError::InvalidData(format!("VTEP IP {vtep_ip_raw}: {e}")))?;
-    if !vtep_prefix.is_ipv4() {
-        return Err(FromK8sConversionError::InvalidData(format!(
-            "VTEP IP {vtep_ip_raw}: not an IPv4 prefix"
-        )));
-    }
-
-    let mut af_ipv4unicast = AfIpv4Ucast::new();
-    af_ipv4unicast.add_networks(vec![vtep_prefix]);
-
-    let af_l2vpnevpn = AfL2vpnEvpn::new()
-        .set_adv_all_vni(true)
-        .set_adv_default_gw(true)
-        .set_adv_svi_ip(true)
-        .set_adv_ipv4_unicast(true)
-        .set_adv_ipv6_unicast(false)
-        .set_default_originate_ipv4(false)
-        .set_default_originate_ipv6(false);
-
-    let mut bgp = BgpConfig::new(asn);
-    bgp.set_router_id(router_id);
-    bgp.set_af_ipv4unicast(af_ipv4unicast);
-    bgp.set_af_l2vpn_evpn(af_l2vpnevpn);
-
-    if let Some(neighbors) = gateway.neighbors.as_ref() {
-        // Add each neighbor to the BGP config
-        for neighbor in neighbors {
-            bgp.add_neighbor(BgpNeighbor::try_from(neighbor)?);
-        }
-    }
-
-    vrf.set_bgp(bgp);
-    Ok(())
-}
-
 impl TryFrom<&GatewayAgentGateway> for Underlay {
     type Error = FromK8sConversionError;
 
     fn try_from(gateway: &GatewayAgentGateway) -> Result<Self, Self::Error> {
-        let mut vrf = VrfConfig::new("default", None, true /* default vrf */);
+        let vtep = if let Some(vtep_ip_raw) = gateway.vtep_ip.as_ref() {
+            // VTEP ip address
+            let vtep_ip = vtep_ip_raw.parse::<InterfaceAddress>().map_err(|e| {
+                FromK8sConversionError::InvalidData(format!("VTEP IP {vtep_ip_raw}: {e}"))
+            })?;
+            // Temporary requirement: only IPv4 for the time being
+            if !vtep_ip.ip().is_ipv4() {
+                return Err(FromK8sConversionError::InvalidData(format!(
+                    "VTEP IP {vtep_ip} is not IPv4"
+                )));
+            }
+            // The VTEP must be a host address, so that each VTEP is reachable on its own
+            if vtep_ip.mask_len() != 32 {
+                return Err(FromK8sConversionError::InvalidData(format!(
+                    "VTEP IP {vtep_ip} is not a host address (/32)"
+                )));
+            }
+            // Vtep mac is mandatory if vtep ip is set. We can't have 2 gateways with the same vtep mac
+            // and vtep mac will be ignored if set but no vtep ip is specified
+            let vtep_mac_raw =
+                gateway
+                    .vtep_mac
+                    .as_ref()
+                    .ok_or(FromK8sConversionError::MissingData(format!(
+                        "VTEP MAC not specified for VTEP IP {vtep_ip}"
+                    )))?;
+            let vtep_mac = vtep_mac_raw.parse::<SourceMac>().map_err(|e| {
+                FromK8sConversionError::InvalidData(format!("VTEP MAC {vtep_mac_raw}: {e}"))
+            })?;
 
-        add_bgp_config(&mut vrf, gateway)?;
-        add_interfaces(&mut vrf, gateway)?;
+            Some(VtepConfig::new(vtep_ip.address(), vtep_mac))
+        } else {
+            None
+        };
 
-        Ok(Underlay { vrf, vtep: None })
+        let asn = gateway.asn.ok_or(FromK8sConversionError::MissingData(
+            "Gateway ASN not specified".to_string(),
+        ))?;
+
+        // protocol ip is mandatory: we derive the router id from it
+        let protocol_ip =
+            gateway
+                .protocol_ip
+                .as_ref()
+                .ok_or(FromK8sConversionError::MissingData(
+                    "Gateway protocol IP not specified".to_string(),
+                ))?;
+        let router_id = parse_address_v4(protocol_ip).map_err(|e| {
+            FromK8sConversionError::InvalidData(format!("IPv4 protocol IP {protocol_ip}: {e}"))
+        })?;
+
+        // Bgp neighbors
+        let bgp_neighbors = gateway
+            .neighbors
+            .iter()
+            .flatten()
+            .map(BgpNeighSpec::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Interfaces
+        let interfaces = gateway
+            .interfaces
+            .iter()
+            .flatten()
+            .map(|(name, iface)| InterfaceSpec::try_from((name.as_str(), iface)))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Underlay {
+            asn,
+            router_id,
+            vtep,
+            bgp_neighbors,
+            interfaces,
+            fabric_bfd: false, // fabricBFD is not part of the gateway spec: set by the caller
+        })
+    }
+}
+
+impl TryFrom<&GatewayAgentGatewayNeighbors> for BgpNeighSpec {
+    type Error = FromK8sConversionError;
+
+    /// A neighbor with an address is numbered, and `source` is its update source:
+    /// an address if it parses as one, an interface name otherwise.
+    /// A neighbor without one is unnumbered, and `source` names the interface to peer over.
+    fn try_from(neighbor: &GatewayAgentGatewayNeighbors) -> Result<Self, Self::Error> {
+        let asn = neighbor
+            .asn
+            .ok_or(FromK8sConversionError::MissingData(format!(
+                "Missing ASN in BGP neighbor {neighbor:?}"
+            )))?;
+
+        let Some(ip) = neighbor.ip.as_ref() else {
+            let ifname = neighbor.source.as_ref().ok_or_else(|| {
+                FromK8sConversionError::MissingData(
+                    "BGP neighbor has neither an address nor a source interface".to_string(),
+                )
+            })?;
+            let ifname = InterfaceName::try_from(ifname.as_str()).map_err(|e| {
+                FromK8sConversionError::InvalidData(format!("BGP neighbor interface {ifname}: {e}"))
+            })?;
+            return Ok(BgpNeighSpec {
+                asn,
+                ntype: BgpNeighType::Interface(ifname),
+                update_source: None,
+            });
+        };
+
+        let address = ip.parse::<IpAddr>().map_err(|e| {
+            FromK8sConversionError::InvalidData(format!("BGP neighbor address {ip}: {e}"))
+        })?;
+
+        Ok(BgpNeighSpec {
+            asn,
+            ntype: BgpNeighType::Host(address),
+            update_source: neighbor.source.as_ref().map(|source| {
+                source.parse::<IpAddr>().map_or_else(
+                    |_| BgpUpdateSource::Interface(source.clone()),
+                    BgpUpdateSource::Address,
+                )
+            }),
+        })
+    }
+}
+
+impl TryFrom<(&str, &GatewayAgentGatewayInterfaces)> for InterfaceSpec {
+    type Error = FromK8sConversionError;
+
+    fn try_from(
+        (name, iface): (&str, &GatewayAgentGatewayInterfaces),
+    ) -> Result<Self, Self::Error> {
+        let ifname = checked_ifname(name)?;
+
+        let addresses = iface
+            .ips
+            .iter()
+            .flatten()
+            .map(|ip| {
+                ip.parse::<InterfaceAddress>().map_err(|e| {
+                    FromK8sConversionError::InvalidData(format!(
+                        "interface {name} address {ip}: {e}"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mtu = iface
+            .mtu
+            .map(|mtu| {
+                Mtu::try_from(mtu).map_err(|e| {
+                    FromK8sConversionError::InvalidData(format!("interface {name} MTU {mtu}: {e}"))
+                })
+            })
+            .transpose()?;
+
+        let pci = iface
+            .pci
+            .as_ref()
+            .map(|pci| {
+                net::pci::PciEbdf::try_new(pci.clone()).map_err(|e| {
+                    FromK8sConversionError::InvalidData(format!("interface {name} PCI {pci}: {e}"))
+                })
+            })
+            .transpose()?;
+
+        Ok(InterfaceSpec {
+            ifname,
+            mtu,
+            pci,
+            addresses,
+        })
     }
 }
 
@@ -170,12 +205,37 @@ mod test {
 
     use std::collections::BTreeMap;
 
-    use ipnet::IpNet;
-
     use k8s_intf::bolero::{LegalValue, Normalize};
-    use k8s_intf::gateway_agent_crd::{
-        GatewayAgentGatewayInterfaces, GatewayAgentGatewayNeighbors,
-    };
+
+    use crate::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
+    use crate::internal::routing::bgp::BgpNeighbor;
+
+    /// Map a neighbor spec back to the CRD, through the internal neighbor it describes.
+    fn crd_neighbor(spec: &BgpNeighSpec) -> GatewayAgentGatewayNeighbors {
+        let neighbor = match &spec.ntype {
+            BgpNeighType::Host(address) => BgpNeighbor::new_host(*address),
+            BgpNeighType::Interface(ifname) => BgpNeighbor::new_interface(ifname.clone()),
+            BgpNeighType::PeerGroup(group) => BgpNeighbor::new_peer_group(group),
+        }
+        .set_remote_as(spec.asn)
+        .set_update_source(spec.update_source.clone());
+        GatewayAgentGatewayNeighbors::try_from(&neighbor).unwrap()
+    }
+
+    /// Map an interface spec back to the CRD, through the internal interface it describes.
+    fn crd_interface(spec: &InterfaceSpec) -> GatewayAgentGatewayInterfaces {
+        let mut config = InterfaceConfig::new(spec.ifname.clone(), InterfaceType::Ethernet);
+        for address in &spec.addresses {
+            config = config.add_address(*address);
+        }
+        if let Some(mtu) = spec.mtu {
+            config = config.set_mtu(mtu);
+        }
+        if let Some(pci) = &spec.pci {
+            config = config.set_pci(pci.clone());
+        }
+        GatewayAgentGatewayInterfaces::try_from(&config).unwrap()
+    }
 
     #[test]
     fn test_underlay_conversion() {
@@ -184,44 +244,33 @@ mod test {
             .for_each(|gateway| {
                 let gateway = gateway.as_ref();
                 let underlay = Underlay::try_from(gateway).unwrap();
-                let vrf = underlay.vrf;
-                let bgp_config = vrf.bgp.expect("Default VRF should have BGP configuration");
 
-                let vtep_ip = gateway.vtep_ip.as_ref().expect("Gateway has no vtep_ip");
-                let vtep_network = Prefix::from(
-                    vtep_ip
-                        .parse::<IpNet>()
-                        .expect("Failed to parse vtep_ip as Prefix"),
-                );
-
-                // Check BGP configuration
-                assert_eq!(gateway.asn, Some(bgp_config.asn));
+                // BGP instance
+                assert_eq!(gateway.asn, Some(underlay.asn));
                 assert_eq!(
                     gateway
                         .protocol_ip
                         .as_ref()
                         .map(|v| v.split('/').next().unwrap().to_string()),
-                    bgp_config.router_id.map(|v| v.to_string())
+                    Some(underlay.router_id.to_string())
                 );
-                let Some(af_ipv4unicast) = bgp_config.af_ipv4unicast else {
-                    panic!("Default VRF should have IPv4 unicast configuration");
-                };
-                assert_eq!(af_ipv4unicast.networks.len(), 1);
+
+                // VTEP
                 assert_eq!(
-                    vtep_network.to_string(),
-                    af_ipv4unicast.networks[0].to_string()
+                    gateway.vtep_ip,
+                    underlay.vtep.as_ref().map(|v| format!("{}/32", v.address))
                 );
-                assert!(bgp_config.af_ipv6unicast.is_none()); // No IPv6 support yet
+                assert_eq!(
+                    gateway.vtep_mac,
+                    underlay.vtep.as_ref().map(|v| v.mac.inner().to_string())
+                );
 
-                assert!(bgp_config.af_l2vpnevpn.is_some());
-
-                // Check BGP neighbors
-                let converted_neighbors = bgp_config
-                    .neighbors
+                // BGP neighbors
+                let converted_neighbors = underlay
+                    .bgp_neighbors
                     .iter()
-                    .map(|neighbor| GatewayAgentGatewayNeighbors::try_from(neighbor).unwrap())
+                    .map(crd_neighbor)
                     .collect::<Vec<_>>();
-
                 assert_eq!(
                     if let Some(neighbors) = gateway.neighbors.as_ref() {
                         neighbors.normalize()
@@ -231,50 +280,12 @@ mod test {
                     converted_neighbors.normalize()
                 );
 
-                let underlay_interfaces = vrf.interfaces;
-
-                // Check hardcoded interfaces
-                let lo = underlay_interfaces
-                    .values()
-                    .find(|intf| {
-                        intf.name.as_ref() == "lo" && matches!(intf.iftype, InterfaceType::Loopback)
-                    })
-                    .expect("lo interface not found");
-                assert_eq!(
-                    lo.addresses
-                        .iter()
-                        .map(InterfaceAddress::to_string)
-                        .collect::<Vec<_>>(),
-                    vec![vtep_ip.clone()],
-                );
-
-                let vtep = underlay_interfaces
-                    .values()
-                    .find(|intf| {
-                        intf.name.as_ref() == "vtep"
-                            && matches!(intf.iftype, InterfaceType::Vtep(_))
-                    })
-                    .expect("vtep interface not found");
-                match &vtep.iftype {
-                    InterfaceType::Vtep(vtep) => {
-                        assert_eq!(vtep.local.to_string(), vtep_ip.split('/').next().unwrap());
-                        assert_eq!(vtep.mac.map(|v| v.to_string()), gateway.vtep_mac);
-                    }
-                    _ => panic!("Unexpected interface type"),
-                }
-
-                // Check configured interfaces
-                let converted_interfaces = underlay_interfaces
-                    .values()
-                    .filter(|intf| matches!(intf.iftype, InterfaceType::Ethernet))
-                    .map(|intf| {
-                        (
-                            intf.name.as_ref().to_string(),
-                            GatewayAgentGatewayInterfaces::try_from(intf).unwrap(),
-                        )
-                    })
+                // Interfaces
+                let converted_interfaces = underlay
+                    .interfaces
+                    .iter()
+                    .map(|spec| (spec.ifname.as_ref().to_string(), crd_interface(spec)))
                     .collect::<BTreeMap<_, _>>();
-
                 assert_eq!(
                     if let Some(intfs) = gateway.interfaces.as_ref() {
                         intfs.normalize()
@@ -283,10 +294,114 @@ mod test {
                     },
                     converted_interfaces.normalize()
                 );
-
-                // No extra interfaces
-                let expected_num_ifs = 2 + gateway.interfaces.as_ref().map_or(0, BTreeMap::len);
-                assert_eq!(underlay_interfaces.values().count(), expected_num_ifs);
             });
+    }
+
+    /// A neighbor with no `ip` is the BGP-unnumbered case: it becomes an
+    /// interface peer over `source`, and `source` is *not* reused as an
+    /// update-source.
+    #[test]
+    fn test_unnumbered_neighbor_conversion() {
+        let crd = GatewayAgentGatewayNeighbors {
+            asn: Some(65100),
+            ip: None,
+            source: Some("enp2s1np0".to_string()),
+        };
+
+        let neigh = BgpNeighSpec::try_from(&crd).expect("unnumbered neighbor should convert");
+        assert!(matches!(&neigh.ntype, BgpNeighType::Interface(i) if i.as_ref() == "enp2s1np0"));
+        assert_eq!(neigh.asn, 65100);
+        assert!(neigh.update_source.is_none());
+
+        // and it round-trips back to the same CRD shape
+        assert_eq!(crd_neighbor(&neigh), crd);
+    }
+
+    /// A neighbor with an `ip` keeps the numbered behaviour: `source` is the
+    /// update-source, not the peering interface.
+    #[test]
+    fn test_numbered_neighbor_keeps_update_source() {
+        let crd = GatewayAgentGatewayNeighbors {
+            asn: Some(65100),
+            ip: Some("172.30.128.22".to_string()),
+            source: Some("enp2s1np0".to_string()),
+        };
+
+        let neigh = BgpNeighSpec::try_from(&crd).expect("numbered neighbor should convert");
+        assert!(matches!(neigh.ntype, BgpNeighType::Host(_)));
+        assert!(matches!(
+            &neigh.update_source,
+            Some(BgpUpdateSource::Interface(i)) if i == "enp2s1np0"
+        ));
+    }
+
+    /// A numbered neighbor whose `source` is an address gets an address update-source.
+    #[test]
+    fn test_numbered_neighbor_address_update_source() {
+        let crd = GatewayAgentGatewayNeighbors {
+            asn: Some(65100),
+            ip: Some("10.0.0.13".to_string()),
+            source: Some("10.0.0.14".to_string()),
+        };
+
+        let neigh = BgpNeighSpec::try_from(&crd).expect("numbered neighbor should convert");
+        assert!(matches!(
+            &neigh.update_source,
+            Some(BgpUpdateSource::Address(a)) if a.to_string() == "10.0.0.14"
+        ));
+        assert_eq!(crd_neighbor(&neigh), crd);
+    }
+
+    /// Neither an address nor a source interface leaves nothing to peer with.
+    #[test]
+    fn test_neighbor_without_ip_or_source_is_rejected() {
+        let crd = GatewayAgentGatewayNeighbors {
+            asn: Some(65100),
+            ip: None,
+            source: None,
+        };
+        assert!(BgpNeighSpec::try_from(&crd).is_err());
+    }
+
+    /// A gateway with the given VTEP IP and MAC, and nothing else but what the
+    /// conversion requires.
+    fn gateway_with_vtep(vtep_ip: &str, vtep_mac: Option<&str>) -> GatewayAgentGateway {
+        GatewayAgentGateway {
+            annotations: None,
+            asn: Some(65000),
+            driver: None,
+            flow_table_capacity: None,
+            groups: None,
+            interfaces: None,
+            logs: None,
+            neighbors: None,
+            profiling: None,
+            protocol_ip: Some("7.0.0.1/32".to_string()),
+            topology: None,
+            vtep_ip: Some(vtep_ip.to_string()),
+            vtep_mac: vtep_mac.map(str::to_string),
+            vtep_mtu: None,
+            workers: None,
+        }
+    }
+
+    #[test]
+    fn test_host_vtep_is_accepted() {
+        let gateway = gateway_with_vtep("172.30.0.1/32", Some("02:00:00:00:00:01"));
+        let underlay = Underlay::try_from(&gateway).expect("a /32 VTEP should convert");
+        let vtep = underlay.vtep.expect("VTEP should be set");
+        assert_eq!(vtep.address.to_string(), "172.30.0.1");
+    }
+
+    #[test]
+    fn test_non_host_vtep_is_rejected() {
+        let gateway = gateway_with_vtep("172.30.0.1/24", Some("02:00:00:00:00:01"));
+        assert!(Underlay::try_from(&gateway).is_err());
+    }
+
+    #[test]
+    fn test_vtep_without_mac_is_rejected() {
+        let gateway = gateway_with_vtep("172.30.0.1/32", None);
+        assert!(Underlay::try_from(&gateway).is_err());
     }
 }

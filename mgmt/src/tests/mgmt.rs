@@ -42,8 +42,7 @@ pub mod test {
     use acl_filter::AclFilterContextWriter;
     use flow_entry::flow_table::FlowTable;
     use lpm::prefix::Prefix;
-    use net::eth::mac::Mac;
-    use net::interface::InterfaceAddress;
+    use net::eth::mac::{Mac, SourceMac};
     use net::interface::{InterfaceName, Mtu};
     use pipeline::PipelineData;
     use std::net::IpAddr;
@@ -64,15 +63,13 @@ pub mod test {
     use config::external::overlay::vpcpeering::{
         VpcExpose, VpcManifest, VpcPeering, VpcPeeringTable,
     };
-    use config::external::underlay::Underlay;
+    use config::external::underlay::{BgpNeighSpec, InterfaceSpec, Underlay};
+    use config::internal::routing::evpn::VtepConfig;
     use policer::{Profile, Rate};
 
     use config::ExternalConfig;
     use config::internal::device::DeviceConfig;
-    use config::internal::interfaces::interface::{IfVtepConfig, InterfaceConfig, InterfaceType};
     use config::internal::routing::bgp::*;
-    use config::internal::routing::ospf::{Ospf, OspfInterface, OspfNetwork};
-    use config::internal::routing::vrf::VrfConfig;
 
     use routing::Render;
 
@@ -271,147 +268,39 @@ pub mod test {
         DeviceConfig::new()
     }
 
-    /* UNDERLAY, default VRF BGP AF configs */
-    fn sample_config_bgp_default_vrf_af_config(bgp: &mut BgpConfig) {
-        /* build AF L2vn evpn config */
-        let af_l2vpn_evpn = AfL2vpnEvpn::new()
-            .set_adv_all_vni(true)
-            .set_adv_svi_ip(false)
-            .set_adv_default_gw(false);
-
-        /* build AF IPv4 unicast config */
-        let af_ipv4unicast = AfIpv4Ucast::new();
-
-        /* set them in bgp config */
-        bgp.set_af_ipv4unicast(af_ipv4unicast);
-        bgp.set_af_l2vpn_evpn(af_l2vpn_evpn);
-    }
-
-    /* UNDERLAY, default VRF BGP config */
-    fn sample_config_bgp_default_vrf(asn: u32, loopback: IpAddr, router_id: Ipv4Addr) -> BgpConfig {
-        let mut bgp = BgpConfig::new(asn);
-        bgp.set_router_id(router_id);
-        bgp.set_bgp_options(BgpOptions::default());
-
-        /* configure address AFs */
-        sample_config_bgp_default_vrf_af_config(&mut bgp);
-
-        /* build capabilities for neighbor */
-        let capabilities: BgpNeighCapabilities = BgpNeighCapabilities::new()
-            .dynamic(true)
-            .ext_nhop(true)
-            .software_ver(true);
-
-        /* add neighbor */
-        let mut neigh = BgpNeighbor::new_host(IpAddr::from_str("7.0.0.2").expect("Bad address"))
-            .set_remote_as(65000)
-            .set_description("Spine switch")
-            .set_update_source_address(loopback)
-            .set_send_community(NeighSendCommunities::All)
-            .set_allow_as_in(false)
-            .set_capabilities(capabilities)
-            .set_default_originate(false);
-        neigh.l2vpn_evpn_activate(BgpNeighAF::default());
-
-        bgp.add_neighbor(neigh);
-        bgp
-    }
-
-    /* UNDERLAY, default VRF OSPF config */
-    fn sample_config_ospf_default_vrf(router_id: Ipv4Addr) -> Ospf {
-        Ospf::new(router_id)
-    }
-
-    /* UNDERLAY, default VRF interface table */
-    fn sample_config_default_vrf_interfaces(vrf_cfg: &mut VrfConfig, loopback: IpAddr) {
-        /* configure loopback interface */
-        let ospf =
-            OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area")).set_passive(true);
-        let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback)
-            .set_description("Main loopback interface")
-            .add_address(InterfaceAddress::new(loopback, 32).expect("Bad address"))
-            .set_ospf(ospf);
-        vrf_cfg.add_interface_config(lo);
-
-        let vtep_addr = match loopback {
-            IpAddr::V4(addr) => addr,
-            IpAddr::V6(_) => panic!("Bad Vtep address from loopback, address must be IPv4"),
-        };
-        let vtep = InterfaceConfig::new(
-            ifname("vtep"),
-            InterfaceType::Vtep(IfVtepConfig {
-                mac: Some(Mac::from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x01])),
-                local: vtep_addr,
-                ttl: None,
-                vni: None,
-            }),
-        );
-        vrf_cfg.add_interface_config(vtep);
-
-        /* configure eth0 interface */
-        let ospf = OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area"))
-            .set_passive(false)
-            .set_network(OspfNetwork::Point2Point);
-        let eth0 = InterfaceConfig::new(ifname("eth0"), InterfaceType::Ethernet)
-            .set_description("Link to spine")
-            .add_address("10.0.0.14/30".parse().expect("Bad address"))
-            .set_ospf(ospf);
-        vrf_cfg.add_interface_config(eth0);
-
-        /* configure eth1 interface */
-        let eth1 = InterfaceConfig::new(ifname("eth1"), InterfaceType::Ethernet)
-            .set_description("Link to external device ext-1")
-            .add_address("172.16.0.1/24".parse().expect("Bad address"))
-            .set_mtu(Mtu::try_from(1500).expect("Bad MTU"));
-        vrf_cfg.add_interface_config(eth1);
-
-        /* configure eth2 interface */
-        let ospf = OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area"))
-            .set_passive(false)
-            .set_network(OspfNetwork::Point2Point);
-        let eth2 = InterfaceConfig::new(ifname("eth2"), InterfaceType::Ethernet)
-            .set_description("Link to spine")
-            .add_address("10.0.1.14/30".parse().expect("Bad address"))
-            .set_ospf(ospf);
-        vrf_cfg.add_interface_config(eth2);
-    }
-
-    /* UNDERLAY, default VRF */
-    fn sample_config_default_vrf(asn: u32, loopback: IpAddr, router_id: Ipv4Addr) -> VrfConfig {
-        /* create default vrf config object */
-        let mut vrf_cfg = VrfConfig::new("default", None, true);
-
-        /* Add BGP configuration */
-        let bgp = sample_config_bgp_default_vrf(asn, loopback, router_id);
-        vrf_cfg.set_bgp(bgp);
-
-        /* Add OSPF configuration */
-        let ospf = sample_config_ospf_default_vrf(router_id);
-        vrf_cfg.set_ospf(ospf);
-
-        /* Add interface configuration */
-        sample_config_default_vrf_interfaces(&mut vrf_cfg, loopback);
-        vrf_cfg
-    }
-
-    fn get_v4_addr(address: IpAddr) -> Ipv4Addr {
-        match address {
-            IpAddr::V4(a) => a,
-            _ => panic!("Can't get ipv4 from ipv6"),
-        }
-    }
-
     /* build sample underlay config */
     pub(super) fn sample_underlay_config() -> Underlay {
         /* main loopback for BGP and vtep */
-        let loopback = IpAddr::from_str("7.0.0.100").expect("Bad address");
-        let router_id = get_v4_addr(loopback);
-        let asn = 65000;
+        let loopback = Ipv4Addr::from_str("7.0.0.100").expect("Bad address");
+        let interface = |name: &str, address: &str, mtu: Option<Mtu>| InterfaceSpec {
+            ifname: ifname(name),
+            mtu,
+            pci: None,
+            addresses: vec![address.parse().expect("Bad address")],
+        };
 
-        let default_vrf = sample_config_default_vrf(asn, loopback, router_id);
         Underlay {
-            vrf: default_vrf,
-            vtep: None,
+            asn: 65000,
+            router_id: loopback,
+            vtep: Some(VtepConfig::new(
+                UnicastIpAddr::try_from(IpAddr::V4(loopback)).expect("Bad address"),
+                SourceMac::new(Mac::from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x01])).expect("Bad MAC"),
+            )),
+            bgp_neighbors: vec![BgpNeighSpec {
+                asn: 65000,
+                ntype: BgpNeighType::Host(IpAddr::from_str("7.0.0.2").expect("Bad address")),
+                update_source: Some(BgpUpdateSource::Address(IpAddr::V4(loopback))),
+            }],
+            interfaces: vec![
+                interface("eth0", "10.0.0.14/30", None),
+                interface(
+                    "eth1",
+                    "172.16.0.1/24",
+                    Some(Mtu::try_from(1500).expect("Bad MTU")),
+                ),
+                interface("eth2", "10.0.1.14/30", None),
+            ],
+            fabric_bfd: false,
         }
     }
 

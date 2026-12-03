@@ -14,10 +14,7 @@ use config::external::overlay::vpc::{Peering, Vpc, VpcTable};
 use config::external::overlay::vpcpeering::{VpcExpose, VpcManifest, VpcPeering, VpcPeeringTable};
 use config::external::underlay::Underlay;
 use config::internal::device::DeviceConfig;
-use config::internal::interfaces::interface::InterfaceConfig;
-use config::internal::interfaces::interface::{IfVtepConfig, InterfaceType};
-use config::internal::routing::bgp::BgpConfig;
-use config::internal::routing::vrf::VrfConfig;
+use config::internal::routing::evpn::VtepConfig;
 use config::{ExternalConfig, ValidatedGwConfig};
 
 use crate::StaticNat;
@@ -26,10 +23,10 @@ use crate::static_nat::setup::tables::{NatTables, PerVniTable};
 
 use lpm::prefix::{PortRange, PrefixWithOptionalPorts};
 use net::buffer::PacketBufferMut;
-use net::eth::mac::Mac;
+use net::eth::mac::{Mac, SourceMac};
 use net::headers::{TryHeaders, TryHeadersMut, TryInnerIpv4, TryIpv4, TryIpv4Mut};
-use net::interface::InterfaceName;
 use net::ip::NextHeader;
+use net::ip::UnicastIpAddr;
 use net::packet::test_utils::{
     build_test_icmp4_destination_unreachable_packet, build_test_ipv4_packet,
     build_test_ipv4_packet_with_transport,
@@ -43,11 +40,6 @@ use std::assert_matches;
 use std::net::Ipv4Addr;
 use std::str::FromStr;
 use tracing_test::traced_test;
-
-#[track_caller]
-fn ifname(name: &str) -> InterfaceName {
-    name.try_into().expect("Bad ifname")
-}
 
 fn addr_v4(addr: &str) -> Ipv4Addr {
     Ipv4Addr::from_str(addr).expect("Failed to create IPv4 address")
@@ -576,22 +568,17 @@ fn build_sample_config() -> ValidatedGwConfig {
 pub(crate) fn build_gwconfig_from_overlay(overlay: Overlay) -> ExternalConfig {
     let device_config = DeviceConfig::new();
 
-    let vtep = InterfaceConfig::new(
-        ifname("vtep"),
-        InterfaceType::Vtep(IfVtepConfig {
-            mac: Some(Mac::from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x01])),
-            local: Ipv4Addr::from_str("127.0.0.1").expect("Failed to create local address"),
-            ttl: None,
-            vni: None,
-        }),
-    );
-    let mut vrf_config = VrfConfig::new("default", None, true);
-    vrf_config.add_interface_config(vtep);
-    let bgp = BgpConfig::new(1);
-    vrf_config.set_bgp(bgp);
+    let local = Ipv4Addr::from_str("127.0.0.1").expect("Failed to create local address");
     let underlay = Underlay {
-        vrf: vrf_config,
-        vtep: None,
+        asn: 1,
+        router_id: local,
+        vtep: Some(VtepConfig::new(
+            UnicastIpAddr::try_from(local).expect("Bad VTEP address"),
+            SourceMac::new(Mac::from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x01])).expect("Bad MAC"),
+        )),
+        bgp_neighbors: vec![],
+        interfaces: vec![],
+        fabric_bfd: false,
     };
 
     let mut group_table = GwGroupTable::new();

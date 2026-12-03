@@ -16,12 +16,15 @@ use tracing::{debug, error, warn};
 /// a validated configuration; flipping this on only adds a second backstop.
 const IMPORT_VRFS: bool = false;
 
+use config::external::ValidatedExternalConfig;
 use config::external::communities::PriorityCommunityTable;
 use config::external::gwgroup::GwGroupTable;
 use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::overlay::vpc::{ValidatedPeering, ValidatedVpc};
 use config::external::overlay::vpcpeering::ValidatedManifest;
+use config::external::underlay::Underlay;
+use config::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
 use config::{ConfigError, ConfigResult};
 
 use lpm::prefix::{Prefix, PrefixWithOptionalPorts};
@@ -30,9 +33,10 @@ use net::vxlan::Vni;
 use std::net::Ipv4Addr;
 
 use crate::processor::confbuild::namegen::{VpcConfigNames, VpcInterfacesNames};
-use config::internal::routing::bfd::peers_from_bgp_neighbors;
+use config::internal::routing::bfd::BfdPeer;
 use config::internal::routing::bgp::{AfIpv4Ucast, AfL2vpnEvpn, BgpNeighAF, NeighSendCommunities};
 use config::internal::routing::bgp::{BgpConfig, BgpNeighCapabilities, BgpOptions, VrfImports};
+use config::internal::routing::bgp::{BgpNeighType, BgpNeighbor};
 use config::internal::routing::bmp::BmpOptions;
 use config::internal::routing::prefixlist::{
     IpVer, PrefixList, PrefixListAction, PrefixListEntry, PrefixListMatchLen, PrefixListPrefix,
@@ -432,67 +436,147 @@ fn route_map_add_noadv_comm() -> RouteMap {
     rmap
 }
 
-fn configure_bgp_peers(vrf: &mut VrfConfig, internal: &mut InternalConfig) {
-    // build and store route-map to add "no-advertise" community to learnt routes
-    let rmap_in = route_map_add_noadv_comm();
-    internal.rmap_table.add_route_map(rmap_in.clone());
-
-    // apply rmap to neighbors in l2vpn evpn AF and activate other AFs
-    if let Some(bgp) = &mut vrf.bgp {
-        bgp.neighbors_mut().for_each(|neigh| {
-            let af_l2vp_evpn = BgpNeighAF::with_rmap_in(EVPN_RMAP_NO_ADV_COMM);
-            neigh.ipv4_unicast_activate(BgpNeighAF::default());
-            neigh.update_capabilities(BgpNeighCapabilities::default());
-            neigh.update_send_community(NeighSendCommunities::Both);
-            neigh.ipv6_unicast_activate(BgpNeighAF::default());
-            neigh.l2vpn_evpn_activate(af_l2vp_evpn);
-        });
+fn build_underlay_interface_config(underlay: &Underlay, vrf: &mut VrfConfig) -> ConfigResult {
+    // loopback is always declared
+    let spec = underlay.loopback();
+    let mut lo = InterfaceConfig::new(spec.ifname, InterfaceType::Loopback);
+    for address in spec.addresses {
+        lo = lo.add_address(address);
     }
+    vrf.add_interface_config(lo);
+
+    // ethernet interfaces on default vrf
+    for spec in &underlay.interfaces {
+        let mut iface = InterfaceConfig::new(spec.ifname.clone(), InterfaceType::Ethernet);
+        for address in &spec.addresses {
+            iface = iface.add_address(*address);
+        }
+        if let Some(mtu) = spec.mtu {
+            iface = iface.set_mtu(mtu);
+        }
+        if let Some(pci) = &spec.pci {
+            iface = iface.set_pci(pci.clone());
+        }
+        vrf.add_interface_config(iface);
+    }
+    Ok(())
 }
 
-/// Public entry — build with BMP (global options injected into default VRF and import views)
+/// Build the default VRF from the underlay and add it to the internal config.
+/// This includes the BGP configuration and BMP (if given) and the interfaces and vtep.
+/// With no underlay (blank config), the default VRF is empty.
+fn build_underlay_config(
+    external: &ValidatedExternalConfig,
+    bmp: Option<BmpOptions>,
+    internal: &mut InternalConfig,
+) -> ConfigResult {
+    // create default VRF. Nothing else needs to be created without underlay.
+    let mut vrf = VrfConfig::new("default", None, true);
+    let Some(underlay) = external.underlay() else {
+        return internal.add_vrf_config(vrf);
+    };
+
+    // add interfaces to default VRF
+    build_underlay_interface_config(underlay, &mut vrf)?;
+
+    // BGP underlay: IPv4 unicast AF config
+    let mut af_ipv4unicast = AfIpv4Ucast::new();
+    if let Some(vtep) = &underlay.vtep {
+        // advertise loopback / vtep address
+        af_ipv4unicast.add_network(Prefix::from(vtep.address.inner()));
+    }
+
+    // BGP underlay: L2VPN EVPN AF config
+    let af_l2vpnevpn = AfL2vpnEvpn::new()
+        .set_adv_all_vni(true)
+        .set_adv_default_gw(true)
+        .set_adv_svi_ip(true)
+        .set_adv_ipv4_unicast(true)
+        .set_adv_ipv6_unicast(false)
+        .set_default_originate_ipv4(false)
+        .set_default_originate_ipv6(false);
+
+    // BGP underlay instance
+    let mut bgp = BgpConfig::new(underlay.asn);
+    bgp.set_router_id(underlay.router_id);
+    bgp.set_af_ipv4unicast(af_ipv4unicast);
+    bgp.set_af_l2vpn_evpn(af_l2vpnevpn);
+
+    // BGP neighbors
+    for spec in &underlay.bgp_neighbors {
+        let mut neighbor = match &spec.ntype {
+            BgpNeighType::Host(address) => BgpNeighbor::new_host(*address),
+            BgpNeighType::Interface(ifname) => BgpNeighbor::new_interface(ifname.clone()),
+            BgpNeighType::PeerGroup(group) => BgpNeighbor::new_peer_group(group),
+        }
+        .set_remote_as(spec.asn)
+        .set_update_source(spec.update_source.clone())
+        .set_bfd(underlay.fabric_bfd);
+
+        neighbor.update_capabilities(BgpNeighCapabilities::default());
+        neighbor.update_send_community(NeighSendCommunities::Both);
+        neighbor.ipv4_unicast_activate(BgpNeighAF::default());
+        neighbor.ipv6_unicast_activate(BgpNeighAF::default());
+        neighbor.l2vpn_evpn_activate(BgpNeighAF::with_rmap_in(EVPN_RMAP_NO_ADV_COMM));
+
+        // add a BFD peer config if BFD is enabled
+        if let Some(bfd_peer) = BfdPeer::from_neigh(&neighbor) {
+            internal.add_bfd_peer(bfd_peer);
+        }
+
+        // add neighbor to bgp object
+        bgp.add_neighbor(neighbor);
+    }
+
+    // Set BMP, with a view of every VPC VRF
+    if let Some(mut bmp) = bmp {
+        for vpc in external.overlay().vpc_table().values() {
+            bmp.push_import_vrf_view(vpc.vrf_name());
+        }
+        bgp.set_bmp_options(bmp);
+    }
+
+    // route-map to add "no-advertise" community to the EVPN routes learnt from underlay neighbors
+    internal
+        .rmap_table
+        .add_route_map(route_map_add_noadv_comm());
+
+    // add BGP object to vrf
+    vrf.set_bgp(bgp);
+
+    // add vrf to internal config
+    internal.add_vrf_config(vrf)
+}
+
+/// Main function to build internal config from a validated config and the BMP options
 pub fn build_internal_config(
     config: &ValidatedGwConfig,
     bmp: Option<BmpOptions>,
 ) -> Result<InternalConfig, ConfigError> {
     let genid = config.genid();
+
     debug!("Building internal config for gen {genid}");
+
     let external = config.external();
-
-    // Prepare default VRF (possibly inject global BMP with VRF import views)
-    let mut default_vrf = external.underlay().vrf.clone();
-
-    // If BMP is provided and default VRF has BGP, attach BMP there and add import views
-    if let (Some(mut bmp_opts), Some(bgp_default)) = (bmp, default_vrf.bgp.as_mut()) {
-        // Collect all overlay VRF names to import
-        for vpc in external.overlay().vpc_table().values() {
-            bmp_opts.push_import_vrf_view(vpc.vrf_name());
-        }
-        // Inject BMP into default VRF BGP
-        bgp_default.set_bmp_options(bmp_opts);
-    }
-
-    // Build internal config: device and underlay configs are copied as received (with adjusted default_vrf)
     let mut internal = InternalConfig::new(external.gwname(), external.device().clone());
 
-    configure_bgp_peers(&mut default_vrf, &mut internal);
+    // Build underlay config and add to internal config
+    build_underlay_config(external, bmp, &mut internal)?;
 
-    internal.add_vrf_config(default_vrf)?;
-    internal.set_vtep(external.underlay().vtep.clone());
+    // set vtep, gateway groups and community table
+    internal.vtep = external.vtep().cloned();
     internal.gwgrouptable = external.gwgroups().clone();
     internal.commtable = external.communities().clone();
 
-    // Build BFD peers from underlay BGP neighbors
-    if let Some(bgp) = &external.underlay().vrf.bgp {
-        internal.set_bfd_peers(peers_from_bgp_neighbors(&bgp.neighbors));
-    }
-
     // Build overlay config
-    if let Some(bgp) = &external.underlay().vrf.bgp {
-        let asn = bgp.asn;
-        let router_id = bgp.router_id;
+    if let Some(underlay) = external.underlay() {
         if !external.overlay().vpc_table().is_empty() {
-            build_internal_overlay_config(external.overlay(), asn, router_id, &mut internal)?;
+            build_internal_overlay_config(
+                external.overlay(),
+                underlay.asn,
+                Some(underlay.router_id),
+                &mut internal,
+            )?;
         } else {
             debug!("The configuration does not specify any VPCs...");
         }

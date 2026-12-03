@@ -124,8 +124,8 @@ fn generate_router_interface_config_per_vrf(
             .into()
     };
 
-    // loop over all of the interface configurations in the VRF. Skip VTEPs as our vtep is mapped to multiple kernel interfaces
-    for if_config in vrf_cfg.interfaces.values().filter(|ifc| !ifc.is_vtep()) {
+    // loop over all of the interface configurations in the VRF
+    for if_config in vrf_cfg.interfaces.values() {
         // lookup kernel interface in cached hash map
         let name = if_config.name.as_ref();
         let kiface = kernel_interfaces.get(name).ok_or_else(|| {

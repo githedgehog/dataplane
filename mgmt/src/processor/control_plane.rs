@@ -3,8 +3,6 @@
 
 //! What the control-plane traffic classes need to know about an applied config.
 
-use std::net::IpAddr;
-
 use config::ValidatedGwConfig;
 use config::external::underlay::Underlay;
 use config::internal::routing::bfd::BfdPeer;
@@ -25,12 +23,11 @@ pub(crate) fn of_config(config: &ValidatedGwConfig) -> ControlPlane {
 /// given as addresses, and the VTEP's. Neighbours are the BGP neighbours given by address and the
 /// BFD peers. Neighbours a listen range admits are not known in advance; their sessions count as
 /// other local traffic.
-pub(crate) fn of_underlay(underlay: &Underlay, bfd_peers: &[BfdPeer]) -> ControlPlane {
-    let vrf = &underlay.vrf;
-    let bgp_neighbours = vrf.bgp.iter().flat_map(|bgp| &bgp.neighbors);
-    let interface_addresses = vrf
-        .interfaces
-        .values()
+pub(crate) fn of_underlay(underlay: Option<&Underlay>, bfd_peers: &[BfdPeer]) -> ControlPlane {
+    let bgp_neighbours = underlay.into_iter().flat_map(|u| &u.bgp_neighbors);
+    let interface_addresses = underlay
+        .into_iter()
+        .flat_map(|u| &u.interfaces)
         .flat_map(|interface| interface.addresses.iter().map(|a| a.ip()));
     let update_sources =
         bgp_neighbours
@@ -43,16 +40,15 @@ pub(crate) fn of_underlay(underlay: &Underlay, bfd_peers: &[BfdPeer]) -> Control
     let local = interface_addresses.chain(update_sources).chain(bfd_sources);
 
     let neighbours = bgp_neighbours
-        .filter_map(|neighbour| match neighbour.ntype() {
+        .filter_map(|neighbour| match &neighbour.ntype {
             BgpNeighType::Host(address) => Some(*address),
             BgpNeighType::PeerGroup(_) | BgpNeighType::Interface(_) => None,
         })
         .chain(bfd_peers.iter().map(|peer| peer.address));
 
     let vtep = underlay
-        .vtep
-        .as_ref()
-        .map(|vtep| -> IpAddr { vtep.address.inner() });
+        .and_then(|u| u.vtep.as_ref())
+        .map(|vtep| vtep.address.inner());
     ControlPlane::new(local.chain(vtep), neighbours)
 }
 
@@ -61,10 +57,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr};
 
-    use config::external::underlay::Underlay;
-    use config::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
+    use config::external::underlay::{BgpNeighSpec, InterfaceSpec, Underlay};
     use config::internal::routing::bfd::BfdPeer;
-    use config::internal::routing::bgp::{BgpConfig, BgpNeighbor};
+    use config::internal::routing::bgp::{BgpNeighType, BgpUpdateSource};
     use config::internal::routing::evpn::VtepConfig;
     use net::eth::mac::{Mac, SourceMac};
     use net::interface::InterfaceAddress;
@@ -78,31 +73,40 @@ mod tests {
 
     #[test]
     fn an_underlay_names_its_addresses_and_neighbours() {
-        let mut underlay = Underlay::default();
-        underlay.vrf.add_interface_config(
-            InterfaceConfig::new(
-                "eth0".try_into().expect("Bad ifname"),
-                InterfaceType::Loopback,
-            )
-            .add_address(InterfaceAddress::new(v4(10, 0, 0, 1), 31).expect("Bad address")),
-        );
-        let mut bgp = BgpConfig::new(65000);
-        bgp.add_neighbor(
-            BgpNeighbor::new_host(v4(10, 0, 0, 0)).set_update_source_address(v4(172, 16, 0, 1)),
-        );
-        bgp.add_neighbor(BgpNeighbor::new_peer_group("spines"));
-        underlay.vrf.set_bgp(bgp);
-        underlay.vtep = Some(VtepConfig::new(
-            UnicastIpAddr::try_from(v4(172, 16, 0, 2)).unwrap(),
-            SourceMac::new(Mac([0x02, 0, 0, 0, 0, 1])).unwrap(),
-        ));
+        let underlay = Underlay {
+            asn: 65000,
+            router_id: Ipv4Addr::new(7, 0, 0, 1),
+            vtep: Some(VtepConfig::new(
+                UnicastIpAddr::try_from(v4(172, 16, 0, 2)).expect("Bad address"),
+                SourceMac::new(Mac([0x02, 0, 0, 0, 0, 1])).unwrap(),
+            )),
+            bgp_neighbors: vec![
+                BgpNeighSpec {
+                    asn: 65100,
+                    ntype: BgpNeighType::Host(v4(10, 0, 0, 0)),
+                    update_source: Some(BgpUpdateSource::Address(v4(172, 16, 0, 1))),
+                },
+                BgpNeighSpec {
+                    asn: 65100,
+                    ntype: BgpNeighType::PeerGroup("spines".to_string()),
+                    update_source: None,
+                },
+            ],
+            interfaces: vec![InterfaceSpec {
+                ifname: "eth0".try_into().expect("Bad ifname"),
+                mtu: None,
+                pci: None,
+                addresses: vec![InterfaceAddress::new(v4(10, 0, 0, 1), 31).expect("Bad address")],
+            }],
+            fabric_bfd: false,
+        };
         let bfd = [BfdPeer {
             address: v4(10, 0, 1, 0),
             multihop: true,
             source: Some(v4(10, 0, 1, 1)),
         }];
 
-        let control = of_underlay(&underlay, &bfd);
+        let control = of_underlay(Some(&underlay), &bfd);
 
         let set = |addrs: &[IpAddr]| addrs.iter().copied().collect::<BTreeSet<_>>();
         assert_eq!(

@@ -62,9 +62,6 @@ impl InternalConfig {
             gwgrouptable: GwGroupTable::new(),
         }
     }
-    pub fn set_vtep(&mut self, vtep: Option<VtepConfig>) {
-        self.vtep = vtep;
-    }
     #[must_use]
     pub fn get_vtep(&self) -> &Option<VtepConfig> {
         &self.vtep
@@ -86,9 +83,8 @@ impl InternalConfig {
     pub fn add_route_map(&mut self, rmap: RouteMap) {
         self.rmap_table.add_route_map(rmap);
     }
-
-    pub fn set_bfd_peers(&mut self, peers: Vec<BfdPeer>) {
-        self.bfd_peers = peers;
+    pub fn add_bfd_peer(&mut self, bfdpeer: BfdPeer) {
+        self.bfd_peers.push(bfdpeer);
     }
 
     #[must_use]
