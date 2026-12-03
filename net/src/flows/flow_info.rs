@@ -194,7 +194,8 @@ pub struct FlowInfoLocked {
 /// this flow is valid (accepted by the flow-filter). As such, it increases on config
 /// changes (if the flow is acceptable under a new configuration), or the flow should
 /// no longer have status `Active`. The two flows of a related pair share a [`PairState`]: the
-/// status of the connection they track, and their expiry; flows outside a pair have neither.
+/// status of the connection they track, their expiry, and the SYN proxy's state if it set the
+/// connection up; flows outside a pair have none of these.
 ///
 /// # Layout
 ///
@@ -214,9 +215,7 @@ pub struct FlowInfo {
     pair: Option<Arc<PairState>>,
     /// The expiry of a flow outside a pair. A flow in a pair expires with its pair.
     expires_at: AtomicInstant,
-    // Warm: read by the stages that use them.
-    // State of a connection set up through the SYN proxy, see [`FlowInfo::syn_proxy`]
-    syn_proxy: OnceLock<Arc<SynProxyState>>,
+    // Warm: read by the stages that use it.
     pub locked: RwLock<FlowInfoLocked>,
     // Cold.
     // TCP flags of the segment that created the flow, see [`FlowInfo::opening_tcp_flags`]
@@ -234,6 +233,8 @@ pub struct PairState {
     conn_state: AtomicConnState,
     /// When both halves expire. A packet on either half keeps the pair alive.
     expires_at: AtomicInstant,
+    /// State of a connection set up through the SYN proxy, see [`FlowInfo::syn_proxy`]
+    syn_proxy: OnceLock<Arc<SynProxyState>>,
 }
 
 impl FlowInfo {
@@ -256,7 +257,6 @@ impl FlowInfo {
             flags: FlowInfoFlags::default(),
             pair: None,
             opening_tcp_flags: OnceLock::new(),
-            syn_proxy: OnceLock::new(),
             locked: RwLock::new(FlowInfoLocked::default()),
             related: None,
             timer: Mutex::new(None),
@@ -338,16 +338,20 @@ impl FlowInfo {
     /// The state of the connection, if the SYN proxy set it up. Both flows of the pair share it.
     #[must_use]
     pub fn syn_proxy(&self) -> Option<&Arc<SynProxyState>> {
-        self.syn_proxy.get()
+        self.pair.as_deref().and_then(|pair| pair.syn_proxy.get())
     }
 
-    /// Record that the SYN proxy set up the connection of this flow, see [`FlowInfo::syn_proxy`].
+    /// Record that the SYN proxy set up the connection of the pair this flow belongs to, for both
+    /// halves, see [`FlowInfo::syn_proxy`].
     ///
-    /// Call this at most once per flow, before inserting the flow into a flow table, so that all
-    /// lookups see the state.
+    /// Call this at most once per pair, on either half, before inserting the pair into a flow
+    /// table, so that all lookups see the state. A flow outside a pair cannot hold the state.
     pub fn set_syn_proxy(&self, state: Arc<SynProxyState>) {
-        let result = self.syn_proxy.set(state);
-        debug_assert!(result.is_ok(), "SYN proxy state set twice for a flow");
+        let result = self.pair.as_deref().map(|pair| pair.syn_proxy.set(state));
+        debug_assert!(
+            matches!(result, Some(Ok(()))),
+            "SYN proxy state set twice for a pair, or for a flow outside a pair"
+        );
     }
 
     #[must_use]
@@ -422,6 +426,7 @@ impl FlowInfo {
         let pair = Arc::new(PairState {
             conn_state: AtomicConnState::new(),
             expires_at: AtomicInstant::new(expires_at),
+            syn_proxy: OnceLock::new(),
         });
         let mut one: Arc<MaybeUninit<Self>> = Arc::new_uninit();
         let mut two: Arc<MaybeUninit<Self>> = Arc::new_uninit();
