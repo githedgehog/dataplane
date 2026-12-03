@@ -53,6 +53,13 @@ impl InterfaceAddress {
         }
     }
 
+    /// Create a host address: the address with a /32 mask for IPv4 or /128 for IPv6.
+    #[must_use]
+    pub fn host(address: UnicastIpAddr) -> Self {
+        let mask_len = if address.is_ipv4() { 32 } else { 128 };
+        Self { address, mask_len }
+    }
+
     #[must_use]
     pub fn address(&self) -> UnicastIpAddr {
         self.address
@@ -103,6 +110,7 @@ impl FromStr for InterfaceAddress {
 #[cfg(test)]
 mod test {
     use crate::interface::address::{InterfaceAddress, InterfaceAddressError};
+    use crate::ip::UnicastIpAddr;
     use std::{net::IpAddr, str::FromStr};
 
     #[test]
@@ -141,5 +149,14 @@ mod test {
         let a = IpAddr::from_str("fe80::8e3b:4aff:fe12:2a5").unwrap();
         let ifaddr = InterfaceAddress::new(a, 64);
         assert!(ifaddr.is_ok());
+    }
+
+    #[test]
+    fn test_host_interface_address() {
+        let a = UnicastIpAddr::from_str("10.0.0.1").unwrap();
+        assert_eq!(InterfaceAddress::host(a).to_string(), "10.0.0.1/32");
+
+        let a = UnicastIpAddr::from_str("2001:db8::1").unwrap();
+        assert_eq!(InterfaceAddress::host(a).to_string(), "2001:db8::1/128");
     }
 }
