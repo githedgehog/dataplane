@@ -46,7 +46,6 @@ pub struct InterfaceConfig {
     pub vrf: Option<String>,
     pub addresses: Vec<InterfaceAddress>,
     pub mtu: Option<Mtu>,
-    pub internal: bool, /* true if automatically created */
     pub ospf: Option<OspfInterface>,
     pub pci: Option<net::pci::PciEbdf>,
 }
@@ -57,7 +56,7 @@ pub struct InterfaceConfigTable(BTreeMap<String, InterfaceConfig>);
 
 impl InterfaceConfig {
     #[must_use]
-    pub fn new(name: InterfaceName, iftype: InterfaceType, internal: bool) -> Self {
+    pub fn new(name: InterfaceName, iftype: InterfaceType) -> Self {
         Self {
             name,
             iftype,
@@ -65,7 +64,6 @@ impl InterfaceConfig {
             vrf: None,
             addresses: Vec::new(),
             mtu: None,
-            internal,
             ospf: None,
             pci: None,
         }

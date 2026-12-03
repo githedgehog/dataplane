@@ -154,7 +154,7 @@ mod tests {
 
         for (name, ips) in ifaces {
             let ifname = InterfaceName::try_from(*name).expect("Bad interface name");
-            let mut iface = InterfaceConfig::new(ifname, InterfaceType::Ethernet, false);
+            let mut iface = InterfaceConfig::new(ifname, InterfaceType::Ethernet);
             for ip in *ips {
                 iface = iface.add_address(ip.parse().expect("bad test address"));
             }

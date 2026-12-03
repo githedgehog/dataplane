@@ -83,7 +83,6 @@ mod tests {
             InterfaceConfig::new(
                 "eth0".try_into().expect("Bad ifname"),
                 InterfaceType::Loopback,
-                false,
             )
             .add_address(InterfaceAddress::new(v4(10, 0, 0, 1), 31).expect("Bad address")),
         );
