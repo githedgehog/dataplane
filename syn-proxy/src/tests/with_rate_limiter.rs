@@ -21,7 +21,10 @@ impl Gateway {
     // A gateway with the proxy in auto mode, and a rate limiter enforcing `limits` between the ACL
     // stage and the proxy, as in the gateway's pipeline.
     fn auto_with_rate_limits(limits: &RateLimitWriter<PeeringRules>) -> Self {
-        Self::build(Some(nf_dyn(RateLimiter::new(limits.reader()))))
+        Self::build(
+            Some(nf_dyn(RateLimiter::new(limits.reader()))),
+            SynProxyMode::Auto,
+        )
     }
 }
 

@@ -95,21 +95,23 @@ struct Gateway {
 
 impl Gateway {
     fn new() -> Self {
-        let gw = Self::auto();
-        gw.proxy.set_mode(SynProxyMode::On);
-        gw
+        Self::build(None, SynProxyMode::On)
     }
 
-    // A gateway with the proxy in auto mode, as the dataplane starts
+    // A gateway with the proxy in auto mode
     fn auto() -> Self {
-        Self::build(None)
+        Self::build(None, SynProxyMode::Auto)
     }
 
-    // A gateway with the proxy in auto mode, and `rate_limiter`, if any, between the ACL stage and
-    // the proxy, as in the gateway's pipeline.
-    fn build(rate_limiter: Option<Box<dyn DynNetworkFunction<TestBuffer>>>) -> Self {
+    // A gateway with the proxy in `mode`, and `rate_limiter`, if any, between the ACL stage and the
+    // proxy, as in the gateway's pipeline.
+    fn build(
+        rate_limiter: Option<Box<dyn DynNetworkFunction<TestBuffer>>>,
+        mode: SynProxyMode,
+    ) -> Self {
         let table = Arc::new(FlowTable::default());
         let proxy = SynProxyControl::with_flow_table(table.clone());
+        proxy.set_mode(mode);
         let tracked = Arc::new(AtomicBool::new(true));
         let acl_drops = Arc::new(AtomicBool::new(false));
         let pipeline = DynPipeline::new()

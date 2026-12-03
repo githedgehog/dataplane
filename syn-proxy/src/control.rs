@@ -147,15 +147,15 @@ struct Shared {
 pub struct SynProxyControl(Arc<Shared>);
 
 impl SynProxyControl {
-    /// A new proxy, in auto mode, with a new cookie key and no flow table: only SYNs over a
-    /// committed rate turn it on.
+    /// A new proxy, starting off, with a new cookie key and no flow table (if switched to auto
+    /// mode, only SYNs over a committed rate turn it on).
     #[must_use]
     pub fn new() -> Self {
         Self::build(None)
     }
 
-    /// A new proxy, in auto mode, with a new cookie key, that turns on when `flow_table` is nearly
-    /// full.
+    /// A new proxy, starting off, with a new cookie key. If switched to auto mode, the proxy turns
+    /// on when `flow_table` reaches a given percentage of its capacity.
     #[must_use]
     pub fn with_flow_table(flow_table: Arc<FlowTable>) -> Self {
         Self::build(Some(flow_table))
@@ -164,7 +164,7 @@ impl SynProxyControl {
     fn build(flow_table: Option<Arc<FlowTable>>) -> Self {
         let now = clock::now();
         Self(Arc::new(Shared {
-            mode: AtomicU8::new(SynProxyMode::Auto as u8),
+            mode: AtomicU8::new(SynProxyMode::Off as u8),
             accept_cookies_until: AtomicInstant::new(now),
             active: AtomicBool::new(false),
             active_since: AtomicInstant::new(now),
@@ -483,6 +483,8 @@ mod test {
         let proxy = SynProxyControl::with_flow_table(table.clone());
         let packet = packet();
         let now = clock::now();
+        assert_eq!(proxy.mode(), SynProxyMode::Off);
+        proxy.set_mode(SynProxyMode::Auto);
         assert_eq!(proxy.mode(), SynProxyMode::Auto);
         assert_eq!(proxy.update_pressure(now), None);
         assert!(!answers(&proxy, &packet));
@@ -524,6 +526,7 @@ mod test {
     #[test]
     fn auto_mode_answers_syns_over_rate() {
         let proxy = SynProxyControl::new();
+        proxy.set_mode(SynProxyMode::Auto);
         let mut packet = packet();
         assert!(!answers(&proxy, &packet));
         packet.meta_mut().set_syn_over_rate(true);
@@ -549,18 +552,17 @@ mod test {
         let now = clock::now();
         assert!(!proxy.accepts_cookies(&packet, now));
         proxy.cookie_sent(now);
-        proxy.set_mode(SynProxyMode::Off);
-        assert!(proxy.accepts_cookies(
-            &packet,
-            now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1))
-        ));
+        let before_expiry = now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1));
+        for mode in [SynProxyMode::Off, SynProxyMode::On, SynProxyMode::Auto] {
+            proxy.set_mode(mode);
+            assert!(proxy.accepts_cookies(&packet, before_expiry));
+        }
 
         // A cookie sent later moves the deadline
-        let later = now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1));
-        proxy.cookie_sent(later);
+        proxy.cookie_sent(before_expiry);
         assert!(proxy.accepts_cookies(
             &packet,
-            later + GRACE_PERIOD.saturating_sub(Duration::from_secs(1))
+            before_expiry + GRACE_PERIOD.saturating_sub(Duration::from_secs(1))
         ));
     }
 }
