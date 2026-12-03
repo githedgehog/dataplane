@@ -1958,7 +1958,6 @@ dependencies = [
  "derive_builder",
  "fixin",
  "futures",
- "ipnet",
  "jiff 1.0.3",
  "linkme",
  "multi_index_map",

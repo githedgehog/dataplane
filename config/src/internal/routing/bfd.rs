@@ -42,24 +42,23 @@ impl BfdPeer {
         self.source = source;
         self
     }
-}
 
-// Collect BFD peers from BGP neighbors.
-// Only neighbors with `neighbor.bfd == true` are included.
-//
-// Notes:
-// - `Peer-groups` are ignored (no concrete IP to key BFD session on)
-// - `multihop` is derived from `ebgp_multihop` (if present)
-// - `source` is derived only when update-source is an explicit IP address
-#[must_use]
-pub fn peers_from_bgp_neighbors(neighbors: &[BgpNeighbor]) -> Vec<BfdPeer> {
-    neighbors
-        .iter()
-        .filter(|n| n.bfd)
-        .filter_map(|n| match n.ntype() {
+    /// Build a `BfdPeer` from a `BgpNeighbor`, if applicable.
+    ///
+    /// Notes:
+    /// -  Only neighbors with `neighbor.bfd == true` are considered
+    /// - `Peer-groups` are ignored (no concrete IP to key BFD session on)
+    /// - `multihop` is derived from `ebgp_multihop` (if present)
+    /// - `source` is derived only when update-source is an explicit IP address
+    #[must_use]
+    pub fn from_neigh(neigh: &BgpNeighbor) -> Option<Self> {
+        if !neigh.bfd {
+            return None;
+        }
+        match neigh.ntype() {
             BgpNeighType::Host(addr) => {
-                let multihop = n.ebgp_multihop.is_some();
-                let source = n.update_source.as_ref().and_then(|src| match src {
+                let multihop = neigh.ebgp_multihop.is_some();
+                let source = neigh.update_source.as_ref().and_then(|src| match src {
                     BgpUpdateSource::Address(a) => Some(*a),
                     BgpUpdateSource::Interface(_) => None,
                 });
@@ -71,6 +70,6 @@ pub fn peers_from_bgp_neighbors(neighbors: &[BgpNeighbor]) -> Vec<BfdPeer> {
                 )
             }
             _ => None,
-        })
-        .collect()
+        }
+    }
 }

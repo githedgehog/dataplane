@@ -21,19 +21,10 @@ pub struct IfVlanConfig {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct IfVtepConfig {
-    pub mac: Option<Mac>,
-    pub vni: Option<Vni>,
-    pub ttl: Option<u8>,
-    pub local: Ipv4Addr,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum InterfaceType {
     Loopback,
     Ethernet,
     Vlan(IfVlanConfig),
-    Vtep(IfVtepConfig),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,14 +91,6 @@ impl InterfaceConfig {
         self.pci = Some(pci);
         self
     }
-    #[must_use]
-    pub fn is_vtep(&self) -> bool {
-        matches!(self.iftype, InterfaceType::Vtep(_))
-    }
-    #[must_use]
-    pub fn is_eth(&self) -> bool {
-        self.iftype == InterfaceType::Ethernet
-    }
 
     /// Validate the interface configuration.
     ///
@@ -117,12 +100,6 @@ impl InterfaceConfig {
     /// for future checks
     pub fn validate(&self) -> ConfigResult {
         Ok(())
-    }
-
-    /// Whether any IPv4 address is configured on this interface.
-    #[must_use]
-    pub fn has_ipv4_address(&self) -> bool {
-        self.addresses.iter().any(|a| a.address().is_ipv4())
     }
 }
 
