@@ -38,30 +38,30 @@ impl Render for InternalConfig {
         cfg += "log stdout";
 
         /* frr profile */
-        cfg += self.frr.render(&());
+        cfg += self.frr().render(&());
 
         /* BFD peers */
-        cfg += self.bfd_peers.render(&());
+        cfg += self.bfd_peers().render(&());
 
         /* prefix lists */
-        cfg += self.plist_table.render(&());
+        cfg += self.plist_table().render(&());
 
         /* vrfs */
-        cfg += self.vrfs.render(&());
+        cfg += self.vrfs().render(&());
 
         /* interfaces live in vrfs. So, we iterate over all VRFs */
-        self.vrfs
+        self.vrfs()
             .iter_by_tableid()
             .for_each(|vrf| cfg += vrf.interfaces.render(&()));
 
         /* Vrf BGP instances */
-        cfg += render_vrfs_bgp(&self.vrfs);
+        cfg += render_vrfs_bgp(self.vrfs());
 
         /* vrf OSPF instance */
-        cfg += render_vrfs_ospf(&self.vrfs);
+        cfg += render_vrfs_ospf(self.vrfs());
 
         /* route maps */
-        cfg += self.rmap_table.render(&());
+        cfg += self.rmap_table().render(&());
 
         cfg
     }
@@ -78,7 +78,7 @@ mod renderer_properties {
         BFD_DETECT_MULTIPLIER, BFD_RECEIVE_INTERVAL_MS, BFD_TRANSMIT_INTERVAL_MS, BfdPeer,
     };
     use config::internal::routing::ospf::{Ospf, OspfInterface, OspfNetwork};
-    use config::internal::routing::vrf::{VrfConfig, VrfConfigTable};
+    use config::internal::routing::vrf::VrfConfig;
     use net::route::RouteTableId;
     use net::vxlan::Vni;
     use std::net::{IpAddr, Ipv4Addr};
@@ -210,9 +210,10 @@ mod renderer_properties {
     fn internal_config(fabric: &Fabric) -> InternalConfig {
         let mut config =
             InternalConfig::new(&GatewayName::new("GW1").unwrap(), DeviceConfig::new());
-        config.bfd_peers = fabric.peers.iter().copied().map(peer).collect();
+        for bfd_peer in fabric.peers.iter().copied().map(peer) {
+            config.add_bfd_peer(bfd_peer);
+        }
 
-        let mut vrfs = VrfConfigTable::new();
         for (index, spec) in fabric.vrfs.iter().enumerate() {
             let mut vrf = VrfConfig::new(&vrf_name(index), Some(vni_for(index)), false)
                 .set_table_id(
@@ -227,10 +228,10 @@ mod renderer_properties {
                 ospf.set_vrf_name(vrf_name(index));
                 vrf.set_ospf(ospf);
             }
-            vrfs.add_vrf_config(vrf)
+            config
+                .add_vrf_config(vrf)
                 .unwrap_or_else(|e| unreachable!("{e}"));
         }
-        config.vrfs = vrfs;
         config
     }
 

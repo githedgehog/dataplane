@@ -381,10 +381,10 @@ fn build_vpc_internal_config(
     if vpc.num_peerings() > 0 {
         let mut vpc_rconfig = VpcRoutingConfigIpv4::new(vpc); // fixme build from scratch / no mut
         vpc_rconfig.build_routing_config_vpc(
-            &internal.gwname,
+            internal.gwname(),
             vpc,
-            &internal.gwgrouptable,
-            &internal.commtable,
+            internal.gwgroups(),
+            internal.commtable(),
         )?;
         bgp.set_af_ipv4unicast(vpc_bgp_af_ipv4_unicast(&vpc_rconfig));
         bgp.set_af_l2vpn_evpn(vpc_bgp_af_l2vpn_evpn(vpc));
@@ -537,9 +537,7 @@ fn build_underlay_config(
     }
 
     // route-map to add "no-advertise" community to the EVPN routes learnt from underlay neighbors
-    internal
-        .rmap_table
-        .add_route_map(route_map_add_noadv_comm());
+    internal.add_route_map(route_map_add_noadv_comm());
 
     // add BGP object to vrf
     vrf.set_bgp(bgp);
@@ -564,9 +562,9 @@ pub fn build_internal_config(
     build_underlay_config(external, bmp, &mut internal)?;
 
     // set vtep, gateway groups and community table
-    internal.vtep = external.vtep().cloned();
-    internal.gwgrouptable = external.gwgroups().clone();
-    internal.commtable = external.communities().clone();
+    internal.set_vtep(external.vtep().cloned());
+    internal.set_gwgroups(external.gwgroups().clone());
+    internal.set_commtable(external.communities().clone());
 
     // Build overlay config
     if let Some(underlay) = external.underlay() {
@@ -746,7 +744,7 @@ mod chain_properties {
                     .map(|vpc| vpc.vni().as_u32())
                     .collect();
                 let built: BTreeSet<u32> = internal
-                    .vrfs
+                    .vrfs()
                     .iter_by_name()
                     .filter_map(|vrf| vrf.vni.map(|vni| vni.as_u32()))
                     .collect();
@@ -759,7 +757,7 @@ mod chain_properties {
                 let mut table_ids = BTreeSet::new();
                 for vpc in validated.external().overlay().vpc_table().values() {
                     let vrf = internal
-                        .vrfs
+                        .vrfs()
                         .iter_by_name()
                         .find(|vrf| vrf.vni == Some(vpc.vni()))
                         .unwrap_or_else(|| panic!("no vrf carries the vni of {}", vpc.name()));
