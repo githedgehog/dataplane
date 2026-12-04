@@ -209,19 +209,14 @@ impl MappingDeadline {
     /// Push the deadline to `idle_timeout` from now (a new flow joining the mapping). Several
     /// threads may do so at once, and the deadline must never go backwards.
     pub fn refresh(&self) {
-        self.refresh_ordered(Ordering::Relaxed);
-    }
-
-    /// As [`MappingDeadline::refresh`], with the given memory ordering.
-    pub fn refresh_ordered(&self, ordering: Ordering) {
         self.expires_at
-            .fetch_max(clock::deadline(self.idle_timeout), ordering);
+            .fetch_max(clock::deadline(self.idle_timeout), Ordering::Relaxed);
     }
 
     /// Bring the deadline in to at most `duration` from now. Never moves it later.
-    pub fn cap(&self, duration: Duration, ordering: Ordering) {
+    pub fn cap(&self, duration: Duration) {
         self.expires_at
-            .fetch_min(clock::deadline(duration), ordering);
+            .fetch_min(clock::deadline(duration), Ordering::Relaxed);
     }
 }
 
