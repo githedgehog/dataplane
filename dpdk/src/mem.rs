@@ -804,7 +804,7 @@ impl<'eal> Mbuf<'eal> {
     /// Registration reserves storage; the PMD and flow configuration determine delivery.
     /// mlx5 treats zero as absent and does not set the validity flag. Its usable META width
     /// can be 16 or 32 bits, or unavailable, depending on metadata mode and steering domain.
-    /// See the [mlx5 metadata modes](https://doc.dpdk.org/guides-26.07/nics/mlx5.html#runtime-configuration).
+    /// See the [mlx5 metadata modes](https://doc.dpdk.org/guides-26.11/nics/mlx5.html#runtime-configuration).
     #[must_use]
     pub fn rx_meta(&self) -> Option<u32> {
         if !self.rx_flags().contains(RxFlags::META) {

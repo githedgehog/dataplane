@@ -109,6 +109,7 @@ stdenv.mkDerivation {
         "eventdev"
         "pci"
         "security"
+        "stack" # required by mempool/stack (no longer always enabled as of 26.11)
         "timer"
         "vhost"
       ];
@@ -298,8 +299,6 @@ stdenv.mkDerivation {
       "-Denable_docs=false"
       "-Denable_driver_sdk=false"
       "-Dmax_numa_nodes=${toString platform.numa.max-nodes}"
-      "-Dtests=false" # Running DPDK tests in CI is usually silly
-      "-Duse_hpet=false"
       ''-Ddisable_drivers=${lib.concatStringsSep "," disabledDrivers}''
       ''-Denable_drivers=${lib.concatStringsSep "," enabledDrivers}''
       ''-Denable_libs=${lib.concatStringsSep "," enabledLibs}''
