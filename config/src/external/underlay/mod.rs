@@ -3,111 +3,196 @@
 
 //! Underlay configuration
 
-use crate::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
 use crate::internal::routing::bgp::{BgpNeighType, BgpUpdateSource};
 use crate::internal::routing::evpn::VtepConfig;
-use crate::internal::routing::vrf::VrfConfig;
 use crate::{ConfigError, ConfigResult};
 
-use net::eth::mac::SourceMac;
-use net::ipv4::UnicastIpv4Addr;
-use std::net::IpAddr;
+use ipnet::IpNet;
+use net::interface::{InterfaceAddress, InterfaceName, Mtu};
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 
 use tracing::debug;
 
-#[derive(Clone, Default, Debug)]
+/// Underlay configuration, as specified by the user
+#[derive(Clone, Debug)]
 pub struct Underlay {
-    pub vrf: VrfConfig, /* default vrf */
+    pub asn: u32,
+    pub router_id: Ipv4Addr,
     pub vtep: Option<VtepConfig>,
+    pub bgp_neighbors: Vec<BgpNeighSpec>,
+    pub interfaces: Vec<InterfaceSpec>,
+    pub fabric_bfd: bool, /* enable BFD on all BGP neighbors */
 }
 
-impl TryFrom<&InterfaceConfig> for VtepConfig {
-    type Error = ConfigError;
-    fn try_from(intf: &InterfaceConfig) -> Result<Self, Self::Error> {
-        match &intf.iftype {
-            InterfaceType::Vtep(vtep) => {
-                let mac = match vtep.mac {
-                    Some(mac) => SourceMac::new(mac).map_err(|_| {
-                        ConfigError::BadVtepMacAddress(mac, "VTEP mac is not a valid source mac")
-                    }),
-                    None => {
-                        return Err(ConfigError::MissingParameter("VTEP MAC address"));
-                    }
-                }?;
-                let ip = UnicastIpv4Addr::new(vtep.local).map_err(|e| {
-                    ConfigError::BadVtepLocalAddress(IpAddr::V4(e), "Invalid address")
-                })?;
-                Ok(VtepConfig::new(ip.into(), mac))
-            }
-            _ => Err(ConfigError::InternalFailure(format!(
-                "Attempted to get vtep config from non-vtep interface {}",
-                intf.name
-            ))),
-        }
+#[derive(Clone, Debug)]
+pub struct BgpNeighSpec {
+    pub asn: u32,
+    pub ntype: BgpNeighType,
+    pub update_source: Option<BgpUpdateSource>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InterfaceSpec {
+    pub ifname: InterfaceName,
+    pub mtu: Option<Mtu>,
+    pub pci: Option<net::pci::PciEbdf>,
+    pub addresses: Vec<InterfaceAddress>,
+}
+
+impl InterfaceSpec {
+    fn has_ipv4_address(&self) -> bool {
+        self.addresses.iter().any(|a| a.ip().is_ipv4())
     }
 }
 
 impl Underlay {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    fn interface(&self, name: &str) -> Option<&InterfaceSpec> {
+        self.interfaces.iter().find(|i| i.ifname.as_ref() == name)
     }
-    /// Look for a vtep interface in the list of interfaces of the underlay VRF
-    /// and, if found, build a `VtepConfig` out of it. We accept at most one VTEP
-    /// interface and it has to have valid ip and mac. No Vtep interface is valid
-    /// if not VPCs are configured. This is checked elsewhere.
-    fn get_vtep_info(&self) -> Result<Option<VtepConfig>, ConfigError> {
-        let vteps: Vec<&InterfaceConfig> = self
-            .vrf
-            .interfaces
-            .values()
-            .filter(|config| matches!(config.iftype, InterfaceType::Vtep(_)))
-            .collect();
-        match vteps.len() {
-            0 => Ok(None),
-            1 => Ok(Some(VtepConfig::try_from(vteps[0])?)),
-            _ => Err(ConfigError::TooManyInstances(
-                "Vtep interfaces",
-                vteps.len(),
-            )),
+
+    /// Check that the VTEP address, if any, is IPv4: IPv6 VTEPs are not supported yet.
+    fn validate_vtep(&self) -> ConfigResult {
+        if let Some(vtep) = &self.vtep
+            && !vtep.address.is_ipv4()
+        {
+            return Err(ConfigError::BadVtepLocalAddress(
+                vtep.address.inner(),
+                "VTEP address must be IPv4",
+            ));
         }
+        Ok(())
     }
 
-    /// Check that every BGP neighbor agrees with the addressing of the interface
-    /// it names.
-    fn validate_bgp_neighbor_addressing(&self) -> ConfigResult {
-        let Some(bgp) = &self.vrf.bgp else {
-            return Ok(());
-        };
+    // Validate interfaces: they must have distinct names, distinct IPs and the
+    // addresses + mask (subnets) not overlap
+    fn validate_interfaces(&self) -> ConfigResult {
+        let mut names = HashSet::new();
+        let mut addresses = HashSet::new();
+        let mut subnets: Vec<(InterfaceAddress, IpNet)> = Vec::new();
+        for iface in &self.interfaces {
+            // `lo` is reserved: it is created internally to carry the VTEP address
+            if iface.ifname.as_ref() == "lo" {
+                return Err(ConfigError::Invalid(
+                    "Interface name 'lo' is reserved for the loopback interface".to_string(),
+                ));
+            }
 
-        for neigh in &bgp.neighbors {
-            match neigh.ntype() {
-                BgpNeighType::Interface(ifname) => {
-                    let iface = self.vrf.interfaces.get(ifname.as_ref()).ok_or_else(|| {
-                        ConfigError::Invalid(format!(
-                            "BGP neighbor peers over interface '{ifname}', which is not configured"
-                        ))
-                    })?;
-                    if iface.has_ipv4_address() {
-                        return Err(ConfigError::Invalid(format!(
-                            "BGP neighbor over interface '{ifname}' has no address, requesting \
+            // check that all interface names are distinct
+            if !names.insert(&iface.ifname) {
+                return Err(ConfigError::DuplicateInterfaceName(
+                    iface.ifname.to_string(),
+                ));
+            }
+
+            // check that addresses are not duplicated
+            for addr in &iface.addresses {
+                if !addresses.insert(addr.ip()) {
+                    return Err(ConfigError::DuplicateInterfaceAddress(addr.ip()));
+                }
+
+                // compute the prefix (subnet), removing the host bits
+                let subnet = IpNet::new(addr.ip(), addr.mask_len())
+                    .unwrap_or_else(|_| unreachable!("InterfaceAddress has a valid mask"))
+                    .trunc();
+
+                // check that the subnet of the address does not overlap with any other
+                if let Some((other, _)) = subnets
+                    .iter()
+                    .find(|(_, net)| net.contains(&subnet) || subnet.contains(net))
+                {
+                    return Err(ConfigError::OverlappingInterfaceAddresses(*other, *addr));
+                }
+                subnets.push((*addr, subnet));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a BGP unnumbered peer: the interface must not be `lo`, exist and have no IPv4 address
+    fn validate_bgp_neighbor_unnumbered(&self, ifname: &InterfaceName) -> ConfigResult {
+        if ifname.as_ref() == "lo" {
+            return Err(ConfigError::Invalid(
+                "BGP unnumbered is not supported over the loopback interface 'lo'".to_string(),
+            ));
+        }
+        let iface = self.interface(ifname.as_ref()).ok_or_else(|| {
+            ConfigError::Invalid(format!(
+                "BGP neighbor peers over interface '{ifname}', which is not configured"
+            ))
+        })?;
+        if iface.has_ipv4_address() {
+            return Err(ConfigError::Invalid(format!(
+                "BGP neighbor over interface '{ifname}' has no address, requesting \
                              BGP unnumbered, but '{ifname}' has an IPv4 address: unnumbered \
                              requires an interface with no IPv4 addressing"
-                        )));
-                    }
-                }
-                BgpNeighType::Host(addr) => {
-                    if let Some(BgpUpdateSource::Interface(ifname)) = &neigh.update_source
-                        && let Some(iface) = self.vrf.interfaces.get(ifname)
-                        && !iface.has_ipv4_address()
-                    {
+            )));
+        }
+        Ok(())
+    }
+
+    /// Validate a BGP numbered peer: its update-source must be an interface with an IPv4
+    /// address or an address configured locally
+    fn validate_bgp_neighbor_numbered(
+        &self,
+        peer: &IpAddr,
+        update_source: &BgpUpdateSource,
+    ) -> ConfigResult {
+        match update_source {
+            BgpUpdateSource::Interface(ifname) => {
+                // besides the user's interfaces, only `lo` exists, carrying the VTEP address
+                let has_ipv4 = match self.interface(ifname) {
+                    Some(iface) => iface.has_ipv4_address(),
+                    None if ifname == "lo" => self.vtep.is_some(),
+                    None => {
                         return Err(ConfigError::Invalid(format!(
-                            "BGP neighbor {addr} is sourced from interface '{ifname}', which has \
-                             no IPv4 address"
+                            "BGP neighbor {peer} is sourced from interface '{ifname}', \
+                                     which is not configured"
                         )));
                     }
+                };
+                if !has_ipv4 {
+                    return Err(ConfigError::Invalid(format!(
+                        "BGP neighbor {peer} is sourced from interface '{ifname}', \
+                            which has no IPv4 address"
+                    )));
                 }
+            }
+            BgpUpdateSource::Address(source) => {
+                // the address must be present on an interface or match the VTEP address
+                // which is the address of the lo interface
+                let is_present = self
+                    .interfaces
+                    .iter()
+                    .flat_map(|iface| &iface.addresses)
+                    .any(|a| a.ip() == *source)
+                    || self
+                        .vtep
+                        .as_ref()
+                        .is_some_and(|v| v.address.inner() == *source);
+
+                if !is_present {
+                    return Err(ConfigError::Invalid(format!(
+                        "BGP neighbor {peer} is sourced from address {source}, which is \
+                                 not configured on any interface"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that all BGP neighbors agree with the addressing of the interface they name
+    fn validate_bgp_neighbor_addressing(&self) -> ConfigResult {
+        for neigh in &self.bgp_neighbors {
+            match &neigh.ntype {
                 BgpNeighType::PeerGroup(_) => {}
+                BgpNeighType::Interface(ifname) => self.validate_bgp_neighbor_unnumbered(ifname)?,
+                BgpNeighType::Host(addr) => {
+                    if let Some(update_source) = &neigh.update_source {
+                        self.validate_bgp_neighbor_numbered(addr, update_source)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -117,65 +202,46 @@ impl Underlay {
     ///
     /// # Errors
     ///
-    /// Returns an error if any interface is invalid, VTEP configuration is wrong,
-    /// or a BGP neighbor disagrees with the addressing of the interface it names.
-    pub fn validate(&self) -> Result<Self, ConfigError> {
+    /// Returns an error if the VTEP address is not IPv4, or a BGP neighbor
+    /// disagrees with the addressing of the interface it names.
+    pub fn validate(&self) -> ConfigResult {
         debug!("Validating underlay configuration...");
-
-        // validate interfaces
-        self.vrf
-            .interfaces
-            .values()
-            .try_for_each(InterfaceConfig::validate)?;
-
+        self.validate_interfaces()?;
         self.validate_bgp_neighbor_addressing()?;
-
-        Ok(Self {
-            vrf: self.vrf.clone(),
-            // set vtep information if a vtep interface has been specified in the config
-            vtep: self.get_vtep_info()?,
-        })
+        self.validate_vtep()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::interfaces::interface::{IfEthConfig, InterfaceConfig};
-    use crate::internal::routing::bgp::{BgpConfig, BgpNeighbor};
     use net::interface::InterfaceName;
     use std::net::IpAddr;
     use std::str::FromStr;
 
     /// An underlay with the given ethernet interfaces (name, addresses) and BGP
     /// neighbors.
-    fn underlay_with(ifaces: &[(&str, &[&str])], neighs: Vec<BgpNeighbor>) -> Underlay {
-        let mut vrf = VrfConfig::new("default", None, true);
-
-        for (name, ips) in ifaces {
-            let ifname = InterfaceName::try_from(*name).expect("Bad interface name");
-            let mut iface = InterfaceConfig::new(
-                ifname,
-                InterfaceType::Ethernet(IfEthConfig { mac: None }),
-                false,
-            );
-            for ip in *ips {
-                let (addr, len) = ip.split_once('/').expect("test address needs a mask");
-                iface = iface.add_address(
-                    IpAddr::from_str(addr).expect("bad test address"),
-                    len.parse().expect("bad test mask"),
-                );
-            }
-            vrf.add_interface_config(iface);
+    fn underlay_with(ifaces: &[(&str, &[&str])], neighs: Vec<BgpNeighSpec>) -> Underlay {
+        let interfaces = ifaces
+            .iter()
+            .map(|(name, ips)| InterfaceSpec {
+                ifname: ifname(name),
+                mtu: None,
+                pci: None,
+                addresses: ips
+                    .iter()
+                    .map(|ip| ip.parse().expect("bad test address"))
+                    .collect(),
+            })
+            .collect();
+        Underlay {
+            asn: 65000,
+            router_id: Ipv4Addr::new(7, 0, 0, 1),
+            vtep: None,
+            bgp_neighbors: neighs,
+            interfaces,
+            fabric_bfd: false,
         }
-
-        let mut bgp = BgpConfig::new(65000);
-        for neigh in neighs {
-            bgp.add_neighbor(neigh);
-        }
-        vrf.set_bgp(bgp);
-
-        Underlay { vrf, vtep: None }
     }
 
     fn ifname(name: &str) -> InterfaceName {
@@ -187,13 +253,26 @@ mod tests {
         IpAddr::from_str(addr).expect("bad test address")
     }
 
+    fn unnumbered(name: &str) -> BgpNeighSpec {
+        BgpNeighSpec {
+            asn: 65100,
+            ntype: BgpNeighType::Interface(ifname(name)),
+            update_source: None,
+        }
+    }
+
+    fn numbered_from(addr: &str, source: &str) -> BgpNeighSpec {
+        BgpNeighSpec {
+            asn: 65100,
+            ntype: BgpNeighType::Host(host(addr)),
+            update_source: Some(BgpUpdateSource::Interface(source.to_string())),
+        }
+    }
+
     /// The valid unnumbered shape: no neighbor address, no IPv4 on the link.
     #[test]
     fn test_unnumbered_over_unaddressed_interface_is_valid() {
-        let underlay = underlay_with(
-            &[("enp2s1np0", &[])],
-            vec![BgpNeighbor::new_interface(ifname("enp2s1np0")).set_remote_as(65100)],
-        );
+        let underlay = underlay_with(&[("enp2s1np0", &[])], vec![unnumbered("enp2s1np0")]);
         assert!(underlay.validate().is_ok());
     }
 
@@ -203,7 +282,7 @@ mod tests {
     fn test_unnumbered_over_ipv6_only_interface_is_valid() {
         let underlay = underlay_with(
             &[("enp2s1np0", &["2001:db8::1/64"])],
-            vec![BgpNeighbor::new_interface(ifname("enp2s1np0")).set_remote_as(65100)],
+            vec![unnumbered("enp2s1np0")],
         );
         assert!(underlay.validate().is_ok());
     }
@@ -214,7 +293,7 @@ mod tests {
     fn test_unnumbered_over_ipv4_interface_is_rejected() {
         let underlay = underlay_with(
             &[("enp2s1np0", &["172.30.128.23/31"])],
-            vec![BgpNeighbor::new_interface(ifname("enp2s1np0")).set_remote_as(65100)],
+            vec![unnumbered("enp2s1np0")],
         );
         let err = underlay
             .validate()
@@ -231,7 +310,7 @@ mod tests {
     fn test_unnumbered_over_non_p2p_ipv4_interface_is_rejected() {
         let underlay = underlay_with(
             &[("enp2s1np0", &["10.0.0.1/24"])],
-            vec![BgpNeighbor::new_interface(ifname("enp2s1np0")).set_remote_as(65100)],
+            vec![unnumbered("enp2s1np0")],
         );
         assert!(underlay.validate().is_err());
     }
@@ -240,19 +319,41 @@ mod tests {
     /// what gets rendered as `neighbor <ifname> interface`.
     #[test]
     fn test_unnumbered_over_unknown_interface_is_rejected() {
-        let underlay = underlay_with(
-            &[("enp2s1np0", &[])],
-            vec![BgpNeighbor::new_interface(ifname("eth0")).set_remote_as(65100)],
-        );
+        let underlay = underlay_with(&[("enp2s1np0", &[])], vec![unnumbered("eth0")]);
         assert!(underlay.validate().is_err());
+    }
+
+    /// BGP unnumbered over `lo` is refused.
+    #[test]
+    fn test_unnumbered_over_lo_is_rejected() {
+        let mut underlay = underlay_with(&[("enp2s1np0", &[])], vec![unnumbered("lo")]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        let err = underlay
+            .validate()
+            .expect_err("unnumbered over lo must be rejected");
+        assert!(
+            err.to_string().contains("loopback"),
+            "error should say lo is the loopback: {err}"
+        );
+    }
+
+    /// `lo` is reserved for the internal loopback and cannot be a user interface.
+    #[test]
+    fn test_interface_named_lo_is_rejected() {
+        let underlay = underlay_with(&[("lo", &["10.0.0.1/32"])], vec![]);
+        let err = underlay
+            .validate()
+            .expect_err("an interface named lo must be rejected");
+        assert!(
+            err.to_string().contains("reserved"),
+            "error should say lo is reserved: {err}"
+        );
     }
 
     /// The ordinary fabric case: numbered neighbor, /31 on the link.
     #[test]
     fn test_numbered_over_ipv4_interface_is_valid() {
-        let neigh = BgpNeighbor::new_host(host("172.30.128.22"))
-            .set_remote_as(65100)
-            .set_update_source_interface("enp2s1np0");
+        let neigh = numbered_from("172.30.128.22", "enp2s1np0");
         let underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
         assert!(underlay.validate().is_ok());
     }
@@ -261,9 +362,7 @@ mod tests {
     /// an interface with no IPv4 address.
     #[test]
     fn test_numbered_over_unaddressed_interface_is_rejected() {
-        let neigh = BgpNeighbor::new_host(host("172.30.128.22"))
-            .set_remote_as(65100)
-            .set_update_source_interface("enp2s1np0");
+        let neigh = numbered_from("172.30.128.22", "enp2s1np0");
         let underlay = underlay_with(&[("enp2s1np0", &[])], vec![neigh]);
         let err = underlay
             .validate()
@@ -274,14 +373,106 @@ mod tests {
         );
     }
 
-    /// An update-source naming an interface this VRF does not hold is left alone:
-    /// it may be one created elsewhere, such as the `lo` carrying the VTEP address.
+    fn vtep(address: &str) -> VtepConfig {
+        VtepConfig::new(
+            address.parse().expect("bad test address"),
+            "02:00:00:00:00:01".parse().expect("bad test mac"),
+        )
+    }
+
+    /// `lo` carries the VTEP address, so it is a valid update-source when there is a VTEP.
     #[test]
-    fn test_numbered_with_foreign_update_source_is_left_alone() {
-        let neigh = BgpNeighbor::new_host(host("172.30.128.22"))
-            .set_remote_as(65100)
-            .set_update_source_interface("lo");
+    fn test_numbered_from_lo_with_vtep_is_valid() {
+        let neigh = numbered_from("172.30.128.22", "lo");
+        let mut underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        assert!(underlay.validate().is_ok());
+    }
+
+    /// Without a VTEP, `lo` has no IPv4 address to source the session from.
+    #[test]
+    fn test_numbered_from_lo_without_vtep_is_rejected() {
+        let neigh = numbered_from("172.30.128.22", "lo");
+        let underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        assert!(underlay.validate().is_err());
+    }
+
+    /// The VTEP is not an interface with an address: `update-source vtep` is refused.
+    #[test]
+    fn test_numbered_from_vtep_is_rejected() {
+        let neigh = numbered_from("172.30.128.22", "vtep");
+        let mut underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        let err = underlay
+            .validate()
+            .expect_err("update-source vtep must be rejected");
+        assert!(
+            err.to_string().contains("vtep"),
+            "error should name the interface: {err}"
+        );
+    }
+
+    fn numbered_from_address(addr: &str, source: &str) -> BgpNeighSpec {
+        BgpNeighSpec {
+            asn: 65100,
+            ntype: BgpNeighType::Host(host(addr)),
+            update_source: Some(BgpUpdateSource::Address(host(source))),
+        }
+    }
+
+    /// An update-source address configured on an interface is valid.
+    #[test]
+    fn test_numbered_from_interface_address_is_valid() {
+        let neigh = numbered_from_address("172.30.128.22", "172.30.128.23");
         let underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
         assert!(underlay.validate().is_ok());
+    }
+
+    /// The VTEP address is a valid update-source address.
+    #[test]
+    fn test_numbered_from_vtep_address_is_valid() {
+        let neigh = numbered_from_address("172.30.128.22", "172.30.0.1");
+        let mut underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        assert!(underlay.validate().is_ok());
+    }
+
+    /// An update-source address that is not local is refused.
+    #[test]
+    fn test_numbered_from_foreign_address_is_rejected() {
+        let neigh = numbered_from_address("172.30.128.22", "10.0.0.1");
+        let mut underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        let err = underlay
+            .validate()
+            .expect_err("a non-local update-source address must be rejected");
+        assert!(
+            err.to_string().contains("10.0.0.1"),
+            "error should name the address: {err}"
+        );
+    }
+
+    /// An update-source naming an unknown interface is refused.
+    #[test]
+    fn test_numbered_from_unknown_interface_is_rejected() {
+        let neigh = numbered_from("172.30.128.22", "eth0");
+        let underlay = underlay_with(&[("enp2s1np0", &["172.30.128.23/31"])], vec![neigh]);
+        assert!(underlay.validate().is_err());
+    }
+
+    /// An IPv4 VTEP is valid.
+    #[test]
+    fn test_ipv4_vtep_is_valid() {
+        let mut underlay = underlay_with(&[], vec![]);
+        underlay.vtep = Some(vtep("172.30.0.1"));
+        assert!(underlay.validate().is_ok());
+    }
+
+    /// IPv6 VTEPs are not supported yet.
+    #[test]
+    fn test_ipv6_vtep_is_rejected() {
+        let mut underlay = underlay_with(&[], vec![]);
+        underlay.vtep = Some(vtep("2001:db8::1"));
+        assert!(underlay.validate().is_err());
     }
 }

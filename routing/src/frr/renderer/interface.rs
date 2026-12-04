@@ -6,8 +6,8 @@
 use std::net::IpAddr;
 
 use crate::frr::renderer::builder::{ConfigBuilder, MARKER, Render, Rendered};
+use net::interface::InterfaceAddress;
 
-use config::internal::interfaces::interface::InterfaceAddress;
 use config::internal::interfaces::interface::InterfaceConfig;
 use config::internal::interfaces::interface::InterfaceConfigTable;
 
@@ -20,12 +20,7 @@ fn ip_address_type_str(address: &IpAddr) -> &'static str {
 
 impl Rendered for InterfaceAddress {
     fn rendered(&self) -> String {
-        format!(
-            " {} address {}/{}",
-            ip_address_type_str(&self.address),
-            self.address,
-            self.mask_len
-        )
+        format!(" {} address {self}", ip_address_type_str(&self.ip()))
     }
 }
 
@@ -53,10 +48,7 @@ impl Render for InterfaceConfigTable {
     type Output = ConfigBuilder;
     fn render(&self, _ctx: &Self::Context) -> Self::Output {
         let mut config = ConfigBuilder::new();
-        // we only render config if interfaces are not marked internal
-        self.values()
-            .filter(|iface| !iface.internal)
-            .for_each(|iface| config += iface.render(&()));
+        self.values().for_each(|iface| config += iface.render(&()));
         config
     }
 }
@@ -65,12 +57,9 @@ impl Render for InterfaceConfigTable {
 #[allow(dead_code)]
 pub mod tests {
     use super::*;
-    use config::internal::interfaces::interface::IfEthConfig;
     use config::internal::interfaces::interface::InterfaceType;
     use net::interface::InterfaceName;
     use net::interface::Mtu;
-    use std::net::IpAddr;
-    use std::str::FromStr;
 
     #[track_caller]
     fn ifname(name: &str) -> InterfaceName {
@@ -82,24 +71,20 @@ pub mod tests {
         let mut iface_table = InterfaceConfigTable::new();
 
         /* eth0: Ethernet */
-        let interface = InterfaceConfig::new(
-            ifname("eth0"),
-            InterfaceType::Ethernet(IfEthConfig { mac: None }),
-            false,
-        )
-        .set_description("Intf to spine 2")
-        .set_mtu(Mtu::try_from(9000).expect("Bad MTU"))
-        .add_address(IpAddr::from_str("10.0.1.1").expect("Bad address"), 24)
-        .add_address(IpAddr::from_str("2001:1:2:3::6").expect("Bad address"), 96)
-        .set_vrf("default");
+        let interface = InterfaceConfig::new(ifname("eth0"), InterfaceType::Ethernet)
+            .set_description("Intf to spine 2")
+            .set_mtu(Mtu::try_from(9000).expect("Bad MTU"))
+            .add_address("10.0.1.1/24".parse().expect("Bad address"))
+            .add_address("2001:1:2:3::6/96".parse().expect("Bad address"))
+            .set_vrf("default");
 
         iface_table.add_interface_config(interface);
 
         /* lo: Loopback */
-        let interface = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback, false)
+        let interface = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback)
             .set_description("Main loopback interface")
             .set_mtu(Mtu::try_from(9000).expect("Bad MTU"))
-            .add_address(IpAddr::from_str("7.0.0.10").expect("Bad address"), 32)
+            .add_address("7.0.0.10/32".parse().expect("Bad address"))
             .set_vrf("default");
         iface_table.add_interface_config(interface);
 

@@ -12,6 +12,7 @@ pub mod underlay;
 use crate::ValidatedGwConfig;
 use crate::external::overlay::vpc::ValidatedPeering;
 use crate::internal::device::DeviceConfig;
+use crate::internal::routing::evpn::VtepConfig;
 use crate::{ConfigError, ConfigResult};
 use communities::PriorityCommunityTable;
 use derive_builder::Builder;
@@ -28,11 +29,12 @@ pub type GenId = i64;
 /// The configuration object as seen by the gRPC server
 #[derive(Builder, Clone, Debug)]
 pub struct ExternalConfig {
-    pub gwname: String,                      /* name of gateway */
-    pub genid: GenId,                        /* configuration generation id (version) */
-    pub device: DeviceConfig,                /* goes as-is into the internal config */
-    pub underlay: Underlay,                  /* goes as-is into the internal config */
-    pub overlay: Overlay, /* VPCs and peerings -- get highly developed in internal config */
+    pub gwname: String,       /* name of gateway */
+    pub genid: GenId,         /* configuration generation id (version) */
+    pub device: DeviceConfig, /* goes as-is into the internal config */
+    #[builder(setter(strip_option))]
+    pub underlay: Option<Underlay>, /* None only in the blank config */
+    pub overlay: Overlay,     /* VPCs and peerings -- get highly developed in internal config */
     pub gwgroups: GwGroupTable, /* gateway group table */
     pub communities: PriorityCommunityTable, /* priority-to-community table */
     #[builder(default)]
@@ -48,7 +50,7 @@ impl ExternalConfig {
             gwname: gwname.to_owned(),
             genid: Self::BLANK_GENID,
             device: DeviceConfig::new(),
-            underlay: Underlay::default(),
+            underlay: None,
             overlay: Overlay::default(),
             gwgroups: GwGroupTable::new(),
             communities: PriorityCommunityTable::new(),
@@ -90,11 +92,11 @@ impl ExternalConfig {
     fn check_rendered_peerings_are_ipv4(
         gwname: &GatewayName,
         overlay: &ValidatedOverlay,
-        underlay: &Underlay,
+        underlay: Option<&Underlay>,
         gwgroups: &GwGroupTable,
         communities: &PriorityCommunityTable,
     ) -> ConfigResult {
-        if underlay.vrf.bgp.is_none() {
+        if underlay.is_none() {
             // No underlay BGP means no overlay routing configuration is built at all.
             return Ok(());
         }
@@ -128,27 +130,28 @@ impl ExternalConfig {
         let gwname = GatewayName::new(&self.gwname)?;
         self.device.validate()?;
         self.validate_gw_groups()?;
-        let underlay = self.underlay.validate()?;
+        if let Some(underlay) = &self.underlay {
+            underlay.validate()?;
+        }
         let overlay = self.overlay.validate()?;
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
             &overlay,
-            &underlay,
+            self.underlay.as_ref(),
             &self.gwgroups,
             &self.communities,
         )?;
 
         // if there are vpcs configured, there MUST be a vtep configured
-        if !overlay.vpc_table().is_empty() && underlay.vtep.is_none() {
-            return Err(ConfigError::MissingParameter(
-                "Vtep interface configuration",
-            ));
+        let has_vtep = self.underlay.as_ref().is_some_and(|u| u.vtep.is_some());
+        if !overlay.vpc_table().is_empty() && !has_vtep {
+            return Err(ConfigError::MissingParameter("VTEP (required by VPCs)"));
         }
         let validated_external = ValidatedExternalConfig {
             gwname,
             genid: self.genid,
             device: self.device,
-            underlay,
+            underlay: self.underlay,
             overlay,
             gwgroups: self.gwgroups,
             communities: self.communities,
@@ -165,7 +168,7 @@ pub struct ValidatedExternalConfig {
     gwname: GatewayName,                         /* name of gateway */
     genid: GenId,                                /* configuration generation id (version) */
     device: DeviceConfig,                        /* goes as-is into the internal config */
-    underlay: Underlay,                          /* goes as-is into the internal config */
+    underlay: Option<Underlay>,                  /* None only in the blank config */
     overlay: ValidatedOverlay, /* VPCs and peerings -- get highly developed in internal config */
     gwgroups: GwGroupTable,    /* gateway group table */
     communities: PriorityCommunityTable, /* priority-to-community table */
@@ -179,7 +182,7 @@ impl ValidatedExternalConfig {
             gwname,
             genid: ExternalConfig::BLANK_GENID,
             device: DeviceConfig::new(),
-            underlay: Underlay::default(),
+            underlay: None,
             overlay: ValidatedOverlay::default(),
             gwgroups: GwGroupTable::new(),
             communities: PriorityCommunityTable::new(),
@@ -203,8 +206,13 @@ impl ValidatedExternalConfig {
     }
 
     #[must_use]
-    pub fn underlay(&self) -> &Underlay {
-        &self.underlay
+    pub fn underlay(&self) -> Option<&Underlay> {
+        self.underlay.as_ref()
+    }
+
+    #[must_use]
+    pub fn vtep(&self) -> Option<&VtepConfig> {
+        self.underlay.as_ref().and_then(|u| u.vtep.as_ref())
     }
 
     #[must_use]
