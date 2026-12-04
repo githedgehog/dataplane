@@ -10,9 +10,9 @@ use flow_entry::flow_table::FlowInfo;
 use flow_entry::flow_table::table::{FlowTable, FlowTableReadGuard};
 use net::FlowKey;
 
-use crate::common::NatAction;
 use crate::portfw::flow_state::reassign_port_fw_rule;
 use crate::portfw::{PortFwEntry, PortFwKey, PortFwState, PortFwTable};
+use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
 use tracing::{debug, error, warn};

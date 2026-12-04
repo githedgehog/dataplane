@@ -11,8 +11,8 @@
 use super::NatIpWithBitmap;
 use super::alloc::AllocatedIp;
 use super::reserved::ReservedForAddr;
+use crate::NatPort;
 use crate::masquerade::allocation::AllocatorError;
-use crate::port::NatPort;
 use concurrency::concurrency_mode;
 use concurrency::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize};
 use concurrency::sync::{Arc, Mutex, RwLock, Weak};

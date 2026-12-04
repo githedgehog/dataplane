@@ -20,11 +20,11 @@ use concurrency::sync::{Arc, Weak};
 
 use flow_entry::flow_table::FlowInfo;
 
-use crate::common::NatAction;
 use crate::nat_flows::{NatData, packet_flow_keys};
 use crate::portfw::PortFwEntry;
 use net::flows::ConnState;
 use net::flows::conn_tracking::advance_flow;
+use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
 use tracing::{debug, error, warn};

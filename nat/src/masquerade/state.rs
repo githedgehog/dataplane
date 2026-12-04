@@ -8,10 +8,10 @@
 use super::apalloc::Allocation;
 use super::nf::MasqueradeError;
 use super::packet::NatTranslate;
-use crate::common::NatAction;
 use crate::nat_flows::NatData;
 use crate::{NatEndpoint, NatPort, NatTranslationData};
 use net::flows::FlowInfoLocked;
+use net::flows::nat_state::NatAction;
 use net::flows::nat_state::{MappingHold, MasqueradeState, NatFlowState, Owned};
 use net::ip::UnicastIpAddr;
 use std::time::Duration;

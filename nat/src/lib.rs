@@ -19,12 +19,10 @@
 //! - Only NAT44 is supported (no NAT46, NAT64, or NAT66)
 //! - "Expose" objects mixing IPv4 and IPv6 endpoints or list of exposed IPs are not supported
 
-mod common;
 mod flow_tracker;
 mod icmp_handler;
 pub mod masquerade;
 mod nat_flows;
-mod port;
 pub mod portfw;
 mod ranges;
 pub mod static_nat;
@@ -34,11 +32,20 @@ mod test;
 pub use flow_tracker::{FlowTracker, migrate_tracked_flows};
 pub use icmp_handler::nf::IcmpErrorHandler;
 pub use masquerade::Masquerade;
-pub use port::NatPort;
+pub use net::flows::nat_state::NatPort;
 pub use static_nat::StaticNat;
 
-use common::NatAction;
+use net::flows::nat_state::NatAction;
 use std::net::IpAddr;
+
+/// Timeout multiplier for flows in emulated tests.
+///
+/// Emulation increases the wall-clock time between packet refreshes. Masquerade, port forwarding
+/// and flow tracking share this multiplier so all scale their lifetimes under emulation.
+pub(crate) const TIMEOUT_SCALE: u64 = cfg_select! {
+    emulated => 100,
+    _ => 1,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct NatEndpoint {

@@ -7,8 +7,8 @@ use super::mapping::{FlowMapping, MappingKey, PoolReapers, Subscriber, Subscribe
 use super::region::AddrInterval;
 use super::reserved::{ReservedForAddr, ReservedPorts};
 use super::{NatIpWithBitmap, port_alloc};
+use crate::NatPort;
 use crate::masquerade::allocation::AllocatorError;
-use crate::port::NatPort;
 use crate::ranges::IpRange;
 use concurrency::sync::atomic::AtomicBool;
 use concurrency::sync::{Arc, RwLock, RwLockReadGuard, Weak};
