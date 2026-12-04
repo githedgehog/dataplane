@@ -41,11 +41,16 @@ use crate::icmp_handler::flow_state::IcmpErrorTranslation;
 use crate::nat_flows::{NatPacketError, nat_packet};
 use crate::portfw::PortFwState;
 use crate::{NatEndpoint, NatTranslationData};
+use net::flows::nat_state::NatFlowState;
 
 impl IcmpErrorTranslation for PortFwState {
     const MODE: &'static str = "port-forwarding";
 
     type Error = NatPacketError;
+
+    fn of(nat: &NatFlowState) -> Option<&Self> {
+        nat.port_forward()
+    }
 
     // Translate the inner packet depending on the port-forwarding state associated to the reverse
     // flow of the offending packet.

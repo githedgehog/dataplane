@@ -5,20 +5,23 @@
 
 use crate::NatTranslationData;
 use crate::icmp_handler::icmp_error_msg::nat_translate_icmp_inner;
-use crate::nat_flows::NatData;
 use net::buffer::PacketBufferMut;
 use net::flows::ConnState;
 use net::flows::FlowInfo;
+use net::flows::nat_state::NatFlowState;
 use net::packet::{DoneReason, Packet};
 use std::fmt::Display;
 use tracing::debug;
 
 /// State of a tracked flow that can translate the ICMP errors for this flow.
-pub(crate) trait IcmpErrorTranslation: NatData {
+pub(crate) trait IcmpErrorTranslation: Sized {
     /// Name of the mode, for logs.
     const MODE: &'static str;
 
     type Error: Display;
+
+    /// The state of this kind in the NAT state of a flow, if any.
+    fn of(nat: &NatFlowState) -> Option<&Self>;
 
     /// The translation for the packet quoted in an ICMP error.
     fn quoted_translation(&self) -> NatTranslationData;
@@ -48,7 +51,7 @@ pub(crate) fn translate_icmp_error<Buf: PacketBufferMut, S: IcmpErrorTranslation
     };
 
     let flow_info_locked = flow_info.locked.read();
-    let Some(state) = S::try_get(&flow_info_locked) else {
+    let Some(state) = S::of(&flow_info_locked.nat) else {
         debug!("({mode}): ICMP error hit a flow carrying no {mode} state");
         return Err(DoneReason::InternalFailure);
     };
