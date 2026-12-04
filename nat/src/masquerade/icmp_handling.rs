@@ -5,8 +5,8 @@
 
 use crate::NatTranslationData;
 use crate::icmp_handler::flow_state::IcmpErrorTranslation;
-use crate::masquerade::packet::{NatPacketError, masquerade};
 use crate::masquerade::state::MasqueradeStateExt;
+use crate::nat_flows::{NatPacketError, nat_packet};
 use net::buffer::PacketBufferMut;
 use net::flows::nat_state::MasqueradeState;
 use net::packet::Packet;
@@ -21,6 +21,6 @@ impl IcmpErrorTranslation for MasqueradeState {
     }
 
     fn translate<Buf: PacketBufferMut>(&self, packet: &mut Packet<Buf>) -> Result<(), Self::Error> {
-        masquerade(packet, &self.as_translate())
+        nat_packet(packet, &self.nat).map(|_| ())
     }
 }

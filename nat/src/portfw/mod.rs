@@ -7,7 +7,6 @@ mod flow_state;
 mod flows;
 pub(crate) mod icmp_handling;
 mod nf;
-mod packet;
 mod portfwtable;
 #[cfg(test)]
 mod tests;

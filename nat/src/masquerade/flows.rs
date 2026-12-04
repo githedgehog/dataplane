@@ -103,7 +103,7 @@ fn re_reserve_ip_and_port(
         NatFlowState::None => return Err(ReReserveError::NoNatData),
         _ => return Err(ReReserveError::NotMasquerade),
     };
-    debug_assert!(matches!(nat_state.action(), NatAction::SrcNat));
+    debug_assert!(matches!(nat_state.nat.action, NatAction::SrcNat));
     nat_state.set_allocation(alloc);
     debug!("Successfully associated ip {ip}, {proto}:{port_u16} to flow {flow_key}");
     Ok(())

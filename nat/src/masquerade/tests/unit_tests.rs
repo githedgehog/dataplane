@@ -2,7 +2,6 @@
 // Copyright Open Network Fabric Authors
 
 #![cfg(test)]
-use crate::masquerade::state::MasqueradeStateExt;
 use crate::nat_flows::NatData;
 use flow_entry::flow_table::WorkerFlowTable;
 
@@ -1746,7 +1745,7 @@ fn establish_tcp_connection(pipeline: &mut DynPipeline<'static, TestBuffer>) {
     assert_eq!(nat_flow_status(&output), Some(ConnState::Established));
 
     // configured timeout for the flow
-    let timeout = with_masquerade_state(&output, MasqueradeState::idle_timeout).unwrap();
+    let timeout = with_masquerade_state(&output, |state| state.nat.estab_timeout).unwrap();
 
     // check that flow timeouts "match" the ones configured, allowing for 5 second error (for the test)
     let flow_info_ack = output.meta().flow_info.as_ref().unwrap();
@@ -1783,7 +1782,7 @@ async fn test_masquerade_check() {
     let out = process_packet(&mut pipeline, packet);
 
     // packet hit flow with SRC nat rule
-    let action = with_masquerade_state(&out, MasqueradeState::action)
+    let action = with_masquerade_state(&out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::SrcNat);
 
@@ -1793,7 +1792,7 @@ async fn test_masquerade_check() {
     let out = process_packet(&mut pipeline, reply);
 
     // packet hit flow with dst nat rule
-    let action = with_masquerade_state(&out, MasqueradeState::action)
+    let action = with_masquerade_state(&out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::DstNat);
     assert_eq!(nat_flow_status(&out).unwrap(), ConnState::Established);
@@ -1877,7 +1876,7 @@ async fn test_masquerade_tcp_reset() {
     let reply_out = process_packet(&mut pipeline, reply);
 
     // packet hits flow with dst nat rule. Nat flow status becomes reset and flow is cancelled
-    let action = with_masquerade_state(&reply_out, MasqueradeState::action)
+    let action = with_masquerade_state(&reply_out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::DstNat);
     assert_eq!(nat_flow_status(&out).unwrap(), ConnState::Reset);
