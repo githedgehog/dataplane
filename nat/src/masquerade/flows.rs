@@ -2,13 +2,13 @@
 // Copyright Open Network Fabric Authors
 
 use crate::NatPort;
-use crate::common::NatAction;
 use crate::masquerade::allocation::AllocatorError;
 use crate::masquerade::apalloc::{AnyReservation, NatAllocator};
 use crate::masquerade::nf::{dst_nat_port, src_nat_port};
 use crate::masquerade::state::MasqueradeStateExt;
 use crate::nat_flows::NatData;
 use net::flows::nat_state::MasqueradeState;
+use net::flows::nat_state::NatAction;
 use net::flows::nat_state::NatFlowState;
 
 use config::GenId;

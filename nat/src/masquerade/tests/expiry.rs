@@ -22,7 +22,7 @@ const ONEWAY: u64 = crate::Masquerade::MASQUERADE_ONEWAY_TIMEOUT.as_secs();
 const PAST_EXPIRY: Duration = Duration::from_secs(ONEWAY * 6);
 
 // A second, scaled like the flow timeouts: well within a one-way UDP flow's lifetime.
-const WITHIN_LIFETIME: Duration = Duration::from_secs(crate::common::TIMEOUT_SCALE);
+const WITHIN_LIFETIME: Duration = Duration::from_secs(crate::TIMEOUT_SCALE);
 
 const NEARLY_ESTABLISHED: Duration = Duration::from_secs(100);
 
@@ -482,7 +482,7 @@ fn a_live_flows_tuple_is_never_reissued() {
 // The idle timeout the gateway that ran out of ports was configured with: long enough that a
 // mapping held for it past every close exhausts an address at a few dozen new connections a
 // second. Scaled for emulation as the closing timeout is, so that it stays the longer of the two.
-const LONG_IDLE_TIMEOUT: Duration = Duration::from_mins(30 * crate::common::TIMEOUT_SCALE);
+const LONG_IDLE_TIMEOUT: Duration = Duration::from_mins(30 * crate::TIMEOUT_SCALE);
 
 const CLOSED_HOLD: Duration = crate::Masquerade::MASQUERADE_CLOSED_HOLD;
 

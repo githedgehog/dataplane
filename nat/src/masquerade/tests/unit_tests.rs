@@ -6,7 +6,6 @@ use crate::masquerade::state::MasqueradeStateExt;
 use crate::nat_flows::NatData;
 use flow_entry::flow_table::WorkerFlowTable;
 
-use crate::common::NatAction;
 use crate::masquerade::{MasqueradeConfig, NatAllocatorWriter};
 use crate::{IcmpErrorHandler, Masquerade};
 use ahash::HashMap;
@@ -20,6 +19,7 @@ use config::external::overlay::vpcpeering::{
 };
 use flow_entry::flow_table::{FlowLookup, FlowTable, TimerRegistry};
 use net::flows::nat_state::MasqueradeState;
+use net::flows::nat_state::NatAction;
 use net::flows::{AtomicConnState, ConnState};
 // The real flow-filter links dpdk-sys, which cannot build under miri; it is only used by tests with
 // #[dpdk::with_eal] below. The miri-eligible tests use the local TestFlowFilter mock instead.

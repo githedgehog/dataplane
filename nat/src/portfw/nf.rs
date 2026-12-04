@@ -14,7 +14,6 @@ use net::packet::{DoneReason, Packet, VpcDiscriminant};
 use pipeline::{NetworkFunction, PipelineData};
 use std::num::NonZero;
 
-use crate::common::NatAction;
 use crate::nat_flows::{HalfFlow, InstallError, install_pair};
 use crate::portfw::flow_state::build_portfw_flow_keys;
 use crate::portfw::flow_state::get_packet_port_fw_state;
@@ -22,6 +21,7 @@ use crate::portfw::flow_state::new_port_fw_states;
 use crate::portfw::flow_state::reassign_port_fw_rule;
 use crate::portfw::flow_state::refresh_port_fw_entry;
 use crate::portfw::packet::nat_packet;
+use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
 use tracing::{debug, error, trace, warn};
