@@ -10,7 +10,7 @@ use crate::external::names::{GatewayName, GroupName};
 use crate::external::overlay::vpc::VpcId;
 use crate::external::overlay::vpcpeering::VpcExpose;
 
-use net::interface::InterfaceAddressError;
+use net::interface::InterfaceAddress;
 use net::ip::UnicastIpAddr;
 use std::net::IpAddr;
 
@@ -21,6 +21,12 @@ use thiserror::Error;
 /// The reasons why we may reject a configuration
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum ConfigError {
+    #[error("An interface with name '{0}' was already specified")]
+    DuplicateInterfaceName(String),
+    #[error("Duplicate interface address {0}")]
+    DuplicateInterfaceAddress(IpAddr),
+    #[error("Overlapping interface addresses: {0} and {1}")]
+    OverlappingInterfaceAddresses(InterfaceAddress, InterfaceAddress),
     #[error("A VPC with name '{0}' already exists")]
     DuplicateVpcName(String),
     #[error("A VPC with id '{0}' already exists")]
@@ -105,9 +111,6 @@ pub enum ConfigError {
     #[error("Vpc {0} has a peering with no exposes")]
     NoExposes(String),
 
-    // Interface addresses
-    #[error(transparent)]
-    InterfaceAddress(#[from] InterfaceAddressError),
     #[error("Invalid configuration: {0}")]
     Invalid(String),
 
