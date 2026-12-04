@@ -582,8 +582,9 @@ impl<I: NatIpWithBitmap> Drop for PoolReapers<I> {
 // it is now empty, so a Paired-pooled address is not pinned forever once nothing uses it any more.
 //
 // While flows hold the mapping, it does not expire, and the reaper looks again every
-// 1/HELD_RECHECKS of an idle timeout: the last flow to let go publishes the deadline the reaper then
-// waits for, and the mapping outlives that deadline by at most one such period.
+// 1/HELD_RECHECKS of an idle timeout. Once the last flow lets go, the reaper waits for the deadline
+// that flow published (or the hold, if shorter) instead: the wheel reads the deadline again at least
+// once per revolution, so the mapping outlives it by at most that.
 const HELD_RECHECKS: u32 = 8;
 
 struct MappingReaper<I: NatIpWithBitmap> {
@@ -599,7 +600,13 @@ struct MappingReaper<I: NatIpWithBitmap> {
 
 impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
     fn deadline(&self) -> Instant {
-        self.mapping.expires_at().max(self.recheck)
+        // The recheck only spaces out the looks at a held mapping, whose deadline may be long
+        // past: it must not keep a mapping that no flow holds any more past its own deadline.
+        if self.mapping.is_held() {
+            self.mapping.expires_at().max(self.recheck)
+        } else {
+            self.mapping.expires_at()
+        }
     }
 
     fn bind(&self, timer: TimerRef) {
@@ -1121,6 +1128,47 @@ mod tests {
                 .get(subscriber_ip)
                 .is_none_or(|s| s.live_mapping(&key).is_none()),
             "the mapping is still in its subscriber's table"
+        );
+    }
+
+    // A long idle timeout spaces the reaper's looks at a held mapping far apart. Once the last flow
+    // lets go, the mapping must still go at its hold, not at the reaper's next look.
+    #[tokio::test(start_paused = true)]
+    async fn a_released_mapping_goes_at_its_hold_not_at_the_next_recheck() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+
+        const IDLE: Duration = Duration::from_hours(2);
+        const HOLD: Duration = Duration::from_mins(4);
+        let specs = vec![PoolSpec::new(vec![AddrInterval::new(BASE, BASE)], IDLE)];
+        let pool = pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| unreachable!())
+            .with_closed_hold(Some(HOLD));
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let flow = a_mapping(&pool, &worker);
+
+        // The reaper finds the mapping held past its deadline, and looks again much later
+        tokio::time::advance(IDLE).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            1,
+            "sanity: the reaper keeps a held mapping"
+        );
+        assert!(
+            IDLE / HELD_RECHECKS > HOLD * 2,
+            "sanity: the next look must be well past the hold to tell them apart"
+        );
+
+        drop(flow);
+        // Past the hold, plus a revolution of the wheel for the reaper to read the deadline again
+        tokio::time::advance(HOLD + Duration::from_secs(90)).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            0,
+            "the mapping was kept until the reaper's next look, past its hold"
         );
     }
 
