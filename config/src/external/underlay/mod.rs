@@ -7,7 +7,9 @@ use crate::internal::routing::bgp::{BgpNeighType, BgpUpdateSource};
 use crate::internal::routing::evpn::VtepConfig;
 use crate::{ConfigError, ConfigResult};
 
+use ipnet::IpNet;
 use net::interface::{InterfaceAddress, InterfaceName, Mtu};
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 
 use tracing::debug;
@@ -62,8 +64,45 @@ impl Underlay {
         Ok(())
     }
 
-    /// Check that every BGP neighbor agrees with the addressing of the interface
-    /// it names.
+    // Validate interfaces: they must have distinct names, distinct IPs and the
+    // addresses + mask (subnets) not overlap
+    fn validate_interfaces(&self) -> ConfigResult {
+        let mut names = HashSet::new();
+        let mut addresses = HashSet::new();
+        let mut subnets: Vec<(InterfaceAddress, IpNet)> = Vec::new();
+        for iface in &self.interfaces {
+            // check that all interface names are distinct
+            if !names.insert(&iface.ifname) {
+                return Err(ConfigError::DuplicateInterfaceName(
+                    iface.ifname.to_string(),
+                ));
+            }
+
+            // check that addresses are not duplicated
+            for addr in &iface.addresses {
+                if !addresses.insert(addr.ip()) {
+                    return Err(ConfigError::DuplicateInterfaceAddress(addr.ip()));
+                }
+
+                // compute the prefix (subnet), removing the host bits
+                let subnet = IpNet::new(addr.ip(), addr.mask_len())
+                    .unwrap_or_else(|_| unreachable!("InterfaceAddress has a valid mask"))
+                    .trunc();
+
+                // check that the subnet of the address does not overlap with any other
+                if let Some((other, _)) = subnets
+                    .iter()
+                    .find(|(_, net)| net.contains(&subnet) || subnet.contains(net))
+                {
+                    return Err(ConfigError::OverlappingInterfaceAddresses(*other, *addr));
+                }
+                subnets.push((*addr, subnet));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that all BGP neighbors agree with the addressing of the interface they name
     fn validate_bgp_neighbor_addressing(&self) -> ConfigResult {
         for neigh in &self.bgp_neighbors {
             match &neigh.ntype {
@@ -106,6 +145,7 @@ impl Underlay {
     /// disagrees with the addressing of the interface it names.
     pub fn validate(&self) -> ConfigResult {
         debug!("Validating underlay configuration...");
+        self.validate_interfaces()?;
         self.validate_bgp_neighbor_addressing()?;
         self.validate_vtep()
     }
