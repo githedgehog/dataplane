@@ -15,7 +15,7 @@ use crate::udp::port::UdpPort;
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::Ordering;
 use std::any::Any;
-use std::fmt::{self, Debug, Display};
+use std::fmt::{self, Debug};
 use std::num::NonZero;
 use std::time::Duration;
 
@@ -24,15 +24,6 @@ use std::time::Duration;
 pub enum NatAction {
     DstNat,
     SrcNat,
-}
-
-impl Display for NatAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            NatAction::DstNat => write!(f, "dnat"),
-            NatAction::SrcNat => write!(f, "snat"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
@@ -49,15 +40,6 @@ pub enum NatPortError {
 pub enum NatPort {
     Port(NonZero<u16>),
     Identifier(u16),
-}
-
-impl Display for NatPort {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            NatPort::Port(port) => write!(f, "port:{}", port.get()),
-            NatPort::Identifier(id) => write!(f, "id:{id}"),
-        }
-    }
 }
 
 impl NatPort {
@@ -382,47 +364,6 @@ impl NatFlowState {
     #[must_use]
     pub fn is_tracked(&self) -> bool {
         matches!(self, Self::StaticNat | Self::Tracked)
-    }
-}
-
-impl Display for Nat {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} ip:{} {} timeouts: {}/{}",
-            self.action,
-            self.use_ip.inner(),
-            self.use_port,
-            self.init_timeout.as_secs(),
-            self.estab_timeout.as_secs(),
-        )
-    }
-}
-
-impl Display for MasqueradeState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, " {}", self.nat)?;
-        if self.mapping.is_some() {
-            write!(f, " (allocated)")?;
-        }
-        Ok(())
-    }
-}
-
-impl Display for PortFwState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, " {} (rules version {})", self.nat, self.version)
-    }
-}
-
-impl Display for NatFlowState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::None => Ok(()),
-            Self::Masquerade(m) => write!(f, "{m}"),
-            Self::PortForward(p) => write!(f, "{p}"),
-            Self::StaticNat | Self::Tracked => write!(f, " tracked"),
-        }
     }
 }
 
