@@ -350,26 +350,37 @@ mod test {
         );
     }
 
+    // Flows on an unchanged table keep the fast path
+    #[test]
+    fn an_unchanged_ruleset_keeps_the_version() {
+        let mut writer = PortFwTableWriter::new();
+        let reader = writer.reader();
+        let rules = [
+            build_sample_port_forwarding_rule(1),
+            build_sample_port_forwarding_rule(2),
+        ];
+        writer.update_table(&rules).unwrap();
+        let version = reader.enter().unwrap().version();
+
+        writer.update_table(&rules).unwrap();
+        assert_eq!(reader.enter().unwrap().version(), version);
+
+        writer.update_table(&rules[..1]).unwrap();
+        assert_ne!(reader.enter().unwrap().version(), version);
+    }
+
     #[test]
     #[cfg_attr(not(emulated), traced_test)]
-    fn test_port_forwarding_access_modify_rules_keeps_refs() {
+    fn test_port_forwarding_access_modify_rules() {
         let mut pfw_table_w = PortFwTableWriter::new();
         let reader = pfw_table_w.reader();
         let rule = build_sample_port_forwarding_rule(22);
-
-        let weak;
 
         // add a ruleset with one rule
         pfw_table_w
             .update_table(std::slice::from_ref(&rule))
             .unwrap();
-        if let Some(pfwtable) = reader.enter() {
-            assert!(pfwtable.contains_rule(&rule));
-            weak = pfwtable.lookup_rule_ref(&rule).unwrap();
-            assert!(weak.upgrade().is_some());
-        } else {
-            unreachable!()
-        }
+        assert!(reader.enter().unwrap().contains_rule(&rule));
 
         // add the same rule again but with distinct timeouts
         let rule = build_sample_rule_with_timeouts(
@@ -388,8 +399,6 @@ mod test {
             assert_eq!(stored.init_timeout(), rule.init_timeout());
             assert_eq!(stored.estab_timeout(), rule.estab_timeout());
         }
-        // reference has not been dropped
-        assert!(weak.upgrade().is_some());
     }
 
     #[test]
@@ -448,7 +457,7 @@ mod test {
             assert!(pfwtable.contains_rule(&r4), "Should remain");
 
             assert!(w1.upgrade().is_none());
-            assert!(w2.upgrade().is_some());
+            assert!(w2.upgrade().is_none(), "modified, so replaced");
             assert!(w3.upgrade().is_some());
         }
     }
