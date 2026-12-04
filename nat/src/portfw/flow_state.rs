@@ -7,7 +7,7 @@
 
 use net::buffer::PacketBufferMut;
 use net::flow_key::FlowKeyError;
-use net::flows::nat_state::{NatFlowState, PortFwParams, PortFwState};
+use net::flows::nat_state::{Nat, NatFlowState, NatPort, PortFwState};
 use net::flows::{FlowInfoLocked, FlowStatus};
 use net::ip::UnicastIpAddr;
 use net::packet::{Packet, VpcDiscriminant};
@@ -74,6 +74,25 @@ pub(crate) fn build_portfw_flow_keys<Buf: PacketBufferMut>(
     Ok((initial_flow_key, key_reverse))
 }
 
+/// Build port-forwarding state for a flow for a given direction, ip and port.
+/// The timeouts are taken from the entry and the state is labeled with the given version.
+fn port_fw_state(
+    version: u64,
+    entry: &PortFwEntry,
+    action: NatAction,
+    use_ip: UnicastIpAddr,
+    use_port: NonZero<u16>,
+) -> PortFwState {
+    let nat = Nat::new(
+        action,
+        use_ip,
+        NatPort::Port(use_port),
+        entry.init_timeout(),
+        entry.estab_timeout(),
+    );
+    PortFwState::new(nat, version)
+}
+
 /// Build the port-forwarding states for the forward and reverse flows of a pair, validated
 /// against version `version` of the table holding `entry`.
 pub(crate) fn new_port_fw_states(
@@ -84,18 +103,8 @@ pub(crate) fn new_port_fw_states(
     new_dst_ip: UnicastIpAddr,
     new_dst_port: NonZero<u16>,
 ) -> (PortFwState, PortFwState) {
-    let state = |action, use_ip, use_port| PortFwState {
-        params: PortFwParams {
-            action,
-            use_ip,
-            use_port,
-            init_timeout: entry.init_timeout(),
-            estab_timeout: entry.estab_timeout(),
-        },
-        version,
-    };
-    let forward = state(NatAction::DstNat, new_dst_ip, new_dst_port);
-    let reverse = state(NatAction::SrcNat, dst_ip, dst_port);
+    let forward = port_fw_state(version, entry, NatAction::DstNat, new_dst_ip, new_dst_port);
+    let reverse = port_fw_state(version, entry, NatAction::SrcNat, dst_ip, dst_port);
     (forward, reverse)
 }
 
@@ -108,8 +117,8 @@ pub(crate) fn update_port_fw_state(flow_info: &FlowInfo, entry: &PortFwEntry, ve
     if let NatFlowState::PortForward(state) = &mut locked.nat
         && state.version <= version
     {
-        state.params.init_timeout = entry.init_timeout();
-        state.params.estab_timeout = entry.estab_timeout();
+        state.nat.init_timeout = entry.init_timeout();
+        state.nat.estab_timeout = entry.estab_timeout();
         state.version = version;
     }
 }
@@ -149,7 +158,7 @@ pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
 /// elaborate TCP state machine with ack & seqn numbers.
 pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     packet: &Packet<Buf>,
-    params: &PortFwParams,
+    nat: &Nat,
     genid: i64,
 ) {
     let Some(flow) = packet.meta().flow_info.as_ref() else {
@@ -160,8 +169,8 @@ pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     // connection was reset or closed, invalidate the flows in both directions. In either case,
     // the packet is let through.
     let new_status = advance_flow(packet, flow, |status| match status {
-        ConnState::Established => Some(params.estab_timeout),
-        _ => Some(params.init_timeout),
+        ConnState::Established => Some(nat.estab_timeout),
+        _ => Some(nat.init_timeout),
     });
 
     if new_status.is_some_and(|status| !status.is_terminal()) {
@@ -236,7 +245,7 @@ mod test {
 
         let kept = *PortFwState::try_get(&flow.locked.read()).unwrap();
         assert_eq!(kept.version, 2);
-        assert_eq!(kept.params.estab_timeout, newer.estab_timeout());
+        assert_eq!(kept.nat.estab_timeout, newer.estab_timeout());
     }
 
     fn hash_of(key: &FlowKey) -> u64 {

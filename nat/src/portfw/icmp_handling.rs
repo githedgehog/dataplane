@@ -37,10 +37,10 @@
 use net::buffer::PacketBufferMut;
 use net::packet::Packet;
 
-use super::packet::{NatPacketError, nat_packet};
 use crate::icmp_handler::flow_state::IcmpErrorTranslation;
+use crate::nat_flows::{NatPacketError, nat_packet};
 use crate::portfw::PortFwState;
-use crate::{NatEndpoint, NatPort, NatTranslationData};
+use crate::{NatEndpoint, NatTranslationData};
 
 impl IcmpErrorTranslation for PortFwState {
     const MODE: &'static str = "port-forwarding";
@@ -50,16 +50,13 @@ impl IcmpErrorTranslation for PortFwState {
     // Translate the inner packet depending on the port-forwarding state associated to the reverse
     // flow of the offending packet.
     fn quoted_translation(&self) -> NatTranslationData {
-        let endpoint = NatEndpoint::with_port(
-            self.params.use_ip.inner(),
-            NatPort::Port(self.params.use_port),
-        );
-        NatTranslationData::reverse_of(self.params.action, endpoint)
+        let endpoint = NatEndpoint::with_port(self.nat.use_ip.inner(), self.nat.use_port);
+        NatTranslationData::reverse_of(self.nat.action, endpoint)
     }
 
     // NAT the ICMP packet according to the port-fw state of the reverse flow of the offending
     // packet.
     fn translate<Buf: PacketBufferMut>(&self, packet: &mut Packet<Buf>) -> Result<(), Self::Error> {
-        nat_packet(packet, &self.params).map(|_| ())
+        nat_packet(packet, &self.nat).map(|_| ())
     }
 }
