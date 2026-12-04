@@ -6,23 +6,21 @@
 //! The static NAT stage tracks the flows of static NAT traffic, and the flow tracker stage tracks
 //! the flows of traffic without NAT. Both use the helpers from this module.
 
-mod flow_data;
 mod migrate;
 
-pub(crate) use flow_data::TrackedFlowData;
 pub use migrate::migrate_tracked_flows;
 
 use tracectl::trace_target;
 trace_target!("flow-tracker", LevelFilter::INFO, &["nat", "pipeline"]);
 
 use crate::TIMEOUT_SCALE;
-use crate::nat_flows::{HalfFlow, InstallError, NatData, NewFlow, install_pair};
-use crate::static_nat::StaticNatFlowData;
+use crate::nat_flows::{HalfFlow, InstallError, NewFlow, install_pair};
 use concurrency::sync::Arc;
 use flow_entry::flow_table::WorkerFlowTable;
 use net::buffer::PacketBufferMut;
 use net::flow_key::IcmpProtoKey;
 use net::flows::conn_tracking::{ConnState, advance_flow, transport_proto};
+use net::flows::nat_state::NatFlowState;
 use net::flows::{FlowInfo, FlowInfoLocked};
 use net::headers::TryTcp;
 use net::ip::NextHeader;
@@ -60,7 +58,7 @@ pub(crate) fn needs_tracking<Buf: PacketBufferMut>(packet: &Packet<Buf>) -> bool
 
 /// Tell if a flow holds the state of a flow tracked without masquerade or port forwarding.
 pub(crate) fn is_tracked(locked: &FlowInfoLocked) -> bool {
-    TrackedFlowData::try_get(locked).is_some() || StaticNatFlowData::try_get(locked).is_some()
+    locked.nat.is_tracked()
 }
 
 // Only open flows for packets that can start a connection: not for TCP segments without SYN,
@@ -84,12 +82,12 @@ fn can_open_flow<Buf: PacketBufferMut>(packet: &Packet<Buf>) -> bool {
 /// `initial_key` is the key of the packet before any translation: the next packets of the
 /// connection hit the flow table with this key. Replies carry the current headers of the packet,
 /// after translation, reversed.
-pub(crate) fn track_new_flow<Buf: PacketBufferMut, S: NatData>(
+pub(crate) fn track_new_flow<Buf: PacketBufferMut>(
     nfi: &str,
     flow_table: &WorkerFlowTable,
     packet: &mut Packet<Buf>,
     initial_key: FlowKey,
-    state: impl Fn() -> S,
+    state: impl Fn() -> NatFlowState,
     genid: i64,
 ) {
     if !can_open_flow(packet) {
@@ -184,7 +182,7 @@ impl FlowTracker {
         if let Some(flow) = packet.meta().flow_info.as_ref()
             && flow.is_active()
         {
-            if TrackedFlowData::try_get(&flow.locked.read()).is_some() {
+            if matches!(flow.locked.read().nat, NatFlowState::Tracked) {
                 refresh_tracked_flow(packet, flow);
             }
             return;
@@ -202,7 +200,7 @@ impl FlowTracker {
             &self.flow_table,
             packet,
             key,
-            || TrackedFlowData,
+            || NatFlowState::Tracked,
             genid,
         );
     }
@@ -225,8 +223,7 @@ impl<Buf: PacketBufferMut> NetworkFunction<Buf> for FlowTracker {
 
 #[cfg(test)]
 mod test {
-    use super::{FlowTracker, TrackedFlowData};
-    use crate::nat_flows::NatData;
+    use super::FlowTracker;
     use crate::static_nat::probe::build;
     use concurrency::sync::Arc;
     use flow_entry::flow_table::WorkerFlowTable;
@@ -235,6 +232,7 @@ mod test {
     use net::buffer::TestBuffer;
     use net::flows::FlowInfo;
     use net::flows::conn_tracking::{AtomicConnState, ConnState, FlowSide};
+    use net::flows::nat_state::NatFlowState;
     use net::headers::TryTcpMut;
     use net::packet::{Packet, VpcDiscriminant};
     use net::tcp::TcpFlags;
@@ -269,7 +267,7 @@ mod test {
     }
 
     fn side_of(flow: &FlowInfo) -> Option<FlowSide> {
-        TrackedFlowData::try_get(&flow.locked.read())?;
+        matches!(flow.locked.read().nat, NatFlowState::Tracked).then_some(())?;
         Some(FlowSide::from(flow.get_flags()))
     }
 

@@ -332,6 +332,22 @@ impl NatFlowState {
         matches!(self, Self::PortForward(_))
     }
 
+    #[must_use]
+    pub fn masquerade(&self) -> Option<&MasqueradeState> {
+        match self {
+            Self::Masquerade(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn port_forward(&self) -> Option<&PortFwState> {
+        match self {
+            Self::PortForward(state) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Tracked, by static NAT or without NAT.
     #[must_use]
     pub fn is_tracked(&self) -> bool {

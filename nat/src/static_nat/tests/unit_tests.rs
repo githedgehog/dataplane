@@ -1484,13 +1484,13 @@ fn a_zero_ipv6_udp_checksum_asks_for_a_recompute() {
 mod flow_tracking {
     use super::{build_context, vni};
     use crate::StaticNat;
-    use crate::nat_flows::NatData;
-    use crate::static_nat::{NatTablesWriter, StaticNatFlowData};
+    use crate::static_nat::NatTablesWriter;
     use concurrency::sync::Arc;
     use flow_entry::flow_table::FlowTable;
     use flow_entry::flow_table::WorkerFlowTable;
     use net::FlowKey;
     use net::buffer::TestBuffer;
+    use net::flows::nat_state::NatFlowState;
     use net::ip::NextHeader;
     use net::packet::test_utils::build_test_ipv4_packet_with_transport;
     use net::packet::{Packet, VpcDiscriminant};
@@ -1544,12 +1544,12 @@ mod flow_tracking {
         let forward = flow_table
             .lookup(&initial_key)
             .unwrap_or_else(|| unreachable!("no flow for the headers from before static NAT"));
-        assert!(StaticNatFlowData::try_get(&forward.locked.read()).is_some());
+        assert!(matches!(forward.locked.read().nat, NatFlowState::StaticNat));
         let reverse_key = translated_key.reverse(Some(VpcDiscriminant::VNI(vni(200))));
         let reverse = flow_table
             .lookup(&reverse_key)
             .unwrap_or_else(|| unreachable!("no flow for the translated headers, reversed"));
-        assert!(StaticNatFlowData::try_get(&reverse.locked.read()).is_some());
+        assert!(matches!(reverse.locked.read().nat, NatFlowState::StaticNat));
     }
 
     #[tokio::test]

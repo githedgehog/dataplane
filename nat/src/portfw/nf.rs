@@ -22,7 +22,7 @@ use crate::portfw::flow_state::new_port_fw_states;
 use crate::portfw::flow_state::refresh_port_fw_entry;
 use crate::portfw::flow_state::revalidate_port_fw_state;
 use net::flows::nat_state::NatAction;
-use net::flows::nat_state::{Nat, NatPort};
+use net::flows::nat_state::{Nat, NatFlowState, NatPort};
 
 use tracing::{debug, error, warn};
 
@@ -128,12 +128,12 @@ impl PortForwarder {
             new_port_fw_states(entry, version, dst_ip, dst_port, new_dst_ip, new_dst_port);
         let forward = HalfFlow {
             key: fw_key,
-            state: fw_state,
+            state: NatFlowState::PortForward(fw_state),
             dst_vpcd: entry.dst_vpcd,
         };
         let reverse = HalfFlow {
             key: rev_key,
-            state: rev_state,
+            state: NatFlowState::PortForward(rev_state),
             dst_vpcd: entry.key.src_vpcd(),
         };
 
@@ -171,7 +171,8 @@ impl PortForwarder {
 
         // Clone the translation state before releasing the guard. A concurrent winner's flow
         // may lose its state, so handle a missing state even though a new pair always has one.
-        let Some(nat) = outcome.with_state(|state: &PortFwState| state.nat) else {
+        let Some(nat) = outcome.with_state(|state| state.port_forward().map(|state| state.nat))
+        else {
             error!("Port-forwarding flow {fw_key} carries no port-forwarding state");
             packet.done(DoneReason::InternalFailure);
             outcome.abandon();

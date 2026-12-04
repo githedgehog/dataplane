@@ -3,12 +3,10 @@
 
 //! Port forwarding flow state
 
-#![allow(clippy::single_match_else)]
-
 use net::buffer::PacketBufferMut;
 use net::flow_key::FlowKeyError;
+use net::flows::FlowStatus;
 use net::flows::nat_state::{Nat, NatFlowState, NatPort, PortFwState};
-use net::flows::{FlowInfoLocked, FlowStatus};
 use net::ip::UnicastIpAddr;
 use net::packet::{Packet, VpcDiscriminant};
 use net::{FlowKey, IpProtoKey};
@@ -17,7 +15,7 @@ use std::num::NonZero;
 
 use flow_entry::flow_table::FlowInfo;
 
-use crate::nat_flows::{NatData, packet_flow_keys};
+use crate::nat_flows::packet_flow_keys;
 use crate::portfw::PortFwEntry;
 use net::flows::ConnState;
 use net::flows::conn_tracking::advance_flow;
@@ -25,19 +23,6 @@ use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
 use tracing::{debug, error, warn};
-
-impl NatData for PortFwState {
-    fn try_get(locked: &FlowInfoLocked) -> Option<&Self> {
-        match &locked.nat {
-            NatFlowState::PortForward(state) => Some(state),
-            _ => None,
-        }
-    }
-
-    fn set(self, locked: &mut FlowInfoLocked) {
-        locked.nat = NatFlowState::PortForward(self);
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PortFwKeyError {
@@ -126,7 +111,7 @@ pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
     }
     // Release the guard before logging: displaying the flow takes the lock again, and a recursive
     // read blocks if a writer (flow migration) is waiting.
-    let Some(state) = PortFwState::try_get(&flow.locked.read()).copied() else {
+    let Some(state) = flow.locked.read().nat.port_forward().copied() else {
         debug!("Packet flow-info does not contain port-forwarding state");
         return None;
     };
