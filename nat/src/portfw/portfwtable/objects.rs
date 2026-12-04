@@ -26,7 +26,7 @@ use super::portforwarder::PortForwarder;
 use super::portrange::PortRange;
 
 /// A `PortFwEntry` contains the essential data required to perform port forwarding
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PortFwEntry {
     pub(crate) key: PortFwKey,
     pub(crate) dst_vpcd: VpcDiscriminant, // vpc to send packet to
@@ -34,8 +34,26 @@ pub struct PortFwEntry {
     pub(crate) int_prefix: Prefix,        // internal prefix we translate into
     pub(crate) ext_ports: PortRange,      // external ports to translate
     pub(crate) int_ports: PortRange,      // internal ports we translate into
-    pub(crate) init_timeout: Arc<AtomicU64>,
-    pub(crate) estab_timeout: Arc<AtomicU64>,
+    // Atomic, so that a table update can change the timeouts of a rule it keeps in place. Never
+    // shared with another entry: flows copy the timeouts of their rule, and a change only reaches
+    // them through a table update, which bumps the table's version (see `PortFwTable::add_entry`).
+    init_timeout: AtomicU64,
+    estab_timeout: AtomicU64,
+}
+
+impl Clone for PortFwEntry {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key,
+            dst_vpcd: self.dst_vpcd,
+            ext_prefix: self.ext_prefix,
+            int_prefix: self.int_prefix,
+            ext_ports: self.ext_ports,
+            int_ports: self.int_ports,
+            init_timeout: AtomicU64::new(self.init_timeout.load(Ordering::Relaxed)),
+            estab_timeout: AtomicU64::new(self.estab_timeout.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 impl PartialEq for PortFwEntry {
@@ -87,16 +105,16 @@ impl PortFwEntry {
             int_prefix: dst_ip,
             ext_ports: PortRange::new(ext_ports.0, ext_ports.1)?,
             int_ports: PortRange::new(dst_ports.0, dst_ports.1)?,
-            init_timeout: Arc::from(AtomicU64::new(
+            init_timeout: AtomicU64::new(
                 init_timeout
                     .unwrap_or(PortFwEntry::DEFAULT_INITIAL_TOUT)
                     .as_secs(),
-            )),
-            estab_timeout: Arc::from(AtomicU64::new(
+            ),
+            estab_timeout: AtomicU64::new(
                 estab_timeout
                     .unwrap_or(Self::default_established_timeout(key.proto))
                     .as_secs(),
-            )),
+            ),
         };
 
         // do further checks
@@ -119,14 +137,16 @@ impl PortFwEntry {
         Duration::from_secs(self.estab_timeout.load(Ordering::Relaxed))
     }
 
-    pub fn set_init_timeout(&self, duration: Duration) {
-        self.init_timeout
-            .store(duration.as_secs(), Ordering::Relaxed);
-    }
-
-    pub fn set_estab_timeout(&self, duration: Duration) {
-        self.estab_timeout
-            .store(duration.as_secs(), Ordering::Relaxed);
+    /// Take the timeouts of `other`, for a rule a table update keeps in place.
+    fn adopt_timeouts(&self, other: &PortFwEntry) {
+        self.init_timeout.store(
+            other.init_timeout.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        self.estab_timeout.store(
+            other.estab_timeout.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
     }
 
     fn is_valid(&self) -> Result<(), PortFwTableError> {
@@ -241,10 +261,16 @@ impl Debug for PortFwKey {
 /// IP addresses and ports to re-write and among which VPCs, when that
 /// cannot determined from the flow table. That is, this table is only consulted
 /// in the slow path when no flow state exists in the flow table.
-pub struct PortFwTable(HashMap<PortFwKey, PortForwarder, RandomState>);
+pub struct PortFwTable {
+    forwarders: HashMap<PortFwKey, PortForwarder, RandomState>,
+    version: u64,
+}
 impl Default for PortFwTable {
     fn default() -> Self {
-        Self(HashMap::with_hasher(RandomState::with_seed(0)))
+        Self {
+            forwarders: HashMap::with_hasher(RandomState::with_seed(0)),
+            version: 0,
+        }
     }
 }
 impl PortFwTable {
@@ -257,7 +283,7 @@ impl PortFwTable {
     /// Add a `Arc<PortFwEntry>` to this `PortFwTable`.
     fn add_entry(&mut self, entry: Arc<PortFwEntry>) -> Result<(), PortFwTableError> {
         let key = &entry.key;
-        let forwarder = self.0.entry(*key).or_default();
+        let forwarder = self.forwarders.entry(*key).or_default();
 
         // check if an identical entry exists, except for the timers
         // This could be done in the base definition of `RangeSet`. However, that would require us to
@@ -265,8 +291,9 @@ impl PortFwTable {
         if let Some(exist) = forwarder.get_rule(entry.ext_prefix, entry.ext_ports)
             && exist.matches(&entry)
         {
-            exist.set_init_timeout(entry.init_timeout());
-            exist.set_estab_timeout(entry.estab_timeout());
+            // Only ever called by `update`, which bumps the version: flows take the new timeouts
+            // when they are validated against it.
+            exist.adopt_timeouts(&entry);
             return Ok(());
         }
 
@@ -277,13 +304,14 @@ impl PortFwTable {
 
     /// Remove the `PortFwEntry` that matches the provided one from the table.
     fn remove_entry(&mut self, entry: &PortFwEntry) -> Option<Arc<PortFwEntry>> {
-        let forwarder = self.0.get_mut(&entry.key)?;
+        let forwarder = self.forwarders.get_mut(&entry.key)?;
         forwarder.remove_rule(entry)
     }
 
     #[allow(unused)]
     /// Update the `PortFwTable` with a set of `PortFwEntry`
     pub(crate) fn update(&mut self, ruleset: &[PortFwEntry]) {
+        self.version += 1;
         let mut delete: Vec<PortFwEntry> = vec![];
         for entry in self.values() {
             if !Self::rule_in_ruleset(entry, ruleset) {
@@ -309,13 +337,13 @@ impl PortFwTable {
         address: IpAddr,
         port: NonZero<u16>,
     ) -> Option<&Arc<PortFwEntry>> {
-        self.0
+        self.forwarders
             .get(&key)
             .and_then(|forwarder| forwarder.lookup(address, port))
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &PortFwEntry> {
-        self.0.values().flat_map(PortForwarder::iter)
+        self.forwarders.values().flat_map(PortForwarder::iter)
     }
 
     /// Tell if an entry is within the provided ruleset
@@ -323,8 +351,14 @@ impl PortFwTable {
         ruleset.iter().any(|e| e.matches(entry))
     }
 
+    /// Bumped on every update. A flow records the version it was validated against.
+    #[must_use]
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.forwarders.is_empty()
     }
 }
 
@@ -335,7 +369,7 @@ impl PortFwTable {
     /// match the provided `PortFwEntry`, except for the timers configuration.
     /// This is only for TESTING.
     pub(crate) fn lookup_rule(&self, entry: &PortFwEntry) -> Option<&Arc<PortFwEntry>> {
-        self.0
+        self.forwarders
             .get(&entry.key)
             .and_then(|forwarder| forwarder.get_rule(entry.ext_prefix, entry.ext_ports))
     }
@@ -472,11 +506,11 @@ mod test {
         .arced();
 
         fwtable.add_entry(entry1.clone()).unwrap();
-        assert_eq!(fwtable.0.len(), 1);
+        assert_eq!(fwtable.forwarders.len(), 1);
 
         // idempotence -- nothing gets added
         fwtable.add_entry(entry1).unwrap();
-        assert_eq!(fwtable.0.len(), 1);
+        assert_eq!(fwtable.forwarders.len(), 1);
 
         // add a second entry, for the same key but distinct ports. Should succeed
         let entry2 = PortFwEntry::new(
@@ -493,7 +527,7 @@ mod test {
         .arced();
 
         fwtable.add_entry(entry2).unwrap();
-        assert_eq!(fwtable.0.len(), 1);
+        assert_eq!(fwtable.forwarders.len(), 1);
     }
 
     #[test]

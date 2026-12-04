@@ -10,7 +10,7 @@ use flow_entry::flow_table::FlowInfo;
 use flow_entry::flow_table::table::{FlowTable, FlowTableReadGuard};
 use net::FlowKey;
 
-use crate::portfw::flow_state::reassign_port_fw_rule;
+use crate::portfw::flow_state::revalidate_port_fw_state;
 use crate::portfw::{PortFwEntry, PortFwKey, PortFwState, PortFwTable};
 use net::flows::nat_state::NatAction;
 
@@ -40,11 +40,10 @@ pub(crate) fn migrate_port_forwarded_flows<'a>(
                 return;
             };
             if let Some(entry) = rule_for(&state, flow_key, flow_info, table) {
-                // Replace the old rule reference to avoid stale-rule revalidation on the next
-                // packet.
-                reassign_port_fw_rule(flow_info, &entry);
+                // Stamp the new table version to avoid stale-rule revalidation on the next packet.
+                revalidate_port_fw_state(flow_info, &entry, table.version());
                 if let Some(forward) = flow_info.related.as_ref().and_then(Weak::upgrade) {
-                    reassign_port_fw_rule(&forward, &entry);
+                    revalidate_port_fw_state(&forward, &entry, table.version());
                 }
                 flow_info.set_genid_pair(genid);
                 carried += 1;
@@ -64,7 +63,7 @@ pub(crate) fn migrate_port_forwarded_flows<'a>(
 fn reverse_state(flow_info: &FlowInfo) -> Option<PortFwState> {
     let locked = flow_info.locked.read();
     let state = PortFwState::try_get(&locked)?;
-    (state.action() == NatAction::SrcNat).then(|| state.clone())
+    (state.params.action == NatAction::SrcNat).then_some(*state)
 }
 
 /// Find the new rule matching this flow's published tuple and backend.
@@ -77,8 +76,8 @@ fn rule_for(
     reverse_flow: &FlowInfo,
     table: &PortFwTable,
 ) -> Option<Arc<PortFwEntry>> {
-    let published_ip = state.use_ip().inner();
-    let published_port = state.use_port();
+    let published_ip = state.params.use_ip.inner();
+    let published_port = state.params.use_port;
 
     let key = PortFwKey::new(reverse_flow.get_dst_vpcd()?, reverse_key.proto());
     let entry = table.lookup_matching_rule(key, published_ip, published_port)?;

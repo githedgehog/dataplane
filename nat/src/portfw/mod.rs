@@ -13,7 +13,7 @@ mod portfwtable;
 mod tests;
 
 // re-exports
-pub use flow_state::PortFwState;
+pub use net::flows::nat_state::PortFwState;
 pub use nf::PortForwarder;
 pub use portfwtable::PortFwTableError;
 pub use portfwtable::access::{
