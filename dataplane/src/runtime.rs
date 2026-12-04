@@ -51,6 +51,7 @@ custom_target!("Pyroscope", LevelFilter::WARN, &["third-party"]);
 custom_target!("kube", LevelFilter::WARN, &["third-party"]);
 custom_target!("hyper", LevelFilter::WARN, &["third-party"]);
 custom_target!("tower", LevelFilter::WARN, &["third-party"]);
+custom_target!("openraft", LevelFilter::ERROR, &["third-party"]);
 
 const PYROSCOPE_APP_NAME: &str = "hedgehog-dataplane";
 
@@ -945,6 +946,28 @@ pub fn main() {
     let (management_address, management_addressed) = tokio::sync::watch::channel(None);
     // The addresses and peers that decide which traffic is the control plane's, from the config.
     let (control_plane, control_planes) = watch::channel(ControlPlane::default());
+
+    // Start the overlay service and raft controller for scale out and failover
+    // in the control namespace, where our control endpoints are available.
+    let (cfg_tx, cfg_rx) = watch::channel(Arc::default());
+    let raft_dir = config
+        .failover
+        .raft_dir
+        .clone()
+        .map(std::path::PathBuf::from);
+
+    shutdown.mgmt.spawn_fatal_on_exit(
+        "gateway coordination",
+        failover::launch::gateway_coordination(
+            setup.overlay_state,
+            cfg_rx,
+            raft_dir,
+            failover::raft::Transport::Tcp,
+            shutdown.mgmt.cancel_token(),
+        ),
+        &mgmt_handle,
+    );
+
     shutdown.mgmt.spawn_on(
         crate::lldp_agent::management_address(management_address, shutdown.mgmt.cancel_token()),
         &host_handle,
@@ -1083,6 +1106,7 @@ pub fn main() {
                     dp_status_r: dp_status.clone(),
                     bmp_options: bmp_client_opts,
                     gwname: gwname.clone(),
+                    failover_cfg_sender: cfg_tx,
                     control_plane,
                 },
             },

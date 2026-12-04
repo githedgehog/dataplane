@@ -580,6 +580,7 @@ pub mod test {
 
         /* build configuration of mgmt config processor */
         let (control_plane, _) = tokio::sync::watch::channel(ControlPlane::default());
+        let (failover_cfg_sender, failover) = tokio::sync::watch::channel(Arc::default());
         let processor_config = ConfigProcessorParams {
             router_ctl,
             pipeline_data,
@@ -596,6 +597,7 @@ pub mod test {
             dp_status_r,
             bmp_options: None,
             gwname: GatewayName::new("test-gw").unwrap(),
+            failover_cfg_sender,
             control_plane,
         };
 
@@ -613,6 +615,10 @@ pub mod test {
                 panic!("{e}");
             }
         }
+        assert!(
+            failover.has_changed().unwrap(),
+            "an applied config is translated for the failover services"
+        );
         let enforced = enforced.load();
         assert_eq!(
             enforced
@@ -729,7 +735,7 @@ mod peering_chain {
             .add_member(GwGroupMember::new(
                 GatewayName::new(GW_NAME).unwrap(),
                 1,
-                ip("172.128.0.9"),
+                ip("7.0.0.100"), // the vtep address of `sample_underlay_config`
             ))
             .unwrap_or_else(|e| unreachable!("{e}"));
         groups

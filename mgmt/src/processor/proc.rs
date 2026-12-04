@@ -6,8 +6,10 @@
 use acl_filter::AclFilterContext;
 use acl_filter::AclFilterContextWriter;
 use concurrency::sync::Arc;
+use config::external::ValidatedExternalConfig;
 use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
+use failover::setup::FailoverConfig;
 use flow_entry::flow_table::FlowTable;
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
@@ -122,6 +124,9 @@ pub struct ConfigProcessorParams {
 
     /// The name of this gateway, for the blank config
     pub gwname: GatewayName,
+
+    /// sender to inject failover configurations
+    pub failover_cfg_sender: tokio::sync::watch::Sender<Arc<FailoverConfig>>,
 
     /// The addresses and peers the control-plane traffic classes are built from, as of the last
     /// config applied.
@@ -671,6 +676,15 @@ fn apply_device_config(device: &DeviceConfig) -> ConfigResult {
     Ok(())
 }
 
+fn apply_failover_config(
+    failover_tx: &tokio::sync::watch::Sender<Arc<FailoverConfig>>,
+    external: &ValidatedExternalConfig,
+) {
+    // build the failover config and send it to the overlay task
+    let failover = Arc::new(failover::setup::build_config(external));
+    failover_tx.send_replace(failover);
+}
+
 impl ConfigProcessor {
     /// Main method to apply a config
     async fn apply_gw_config(&mut self, config: Arc<ValidatedGwConfig>) -> Result<(), ConfigError> {
@@ -688,6 +702,7 @@ impl ConfigProcessor {
         let ingress = &self.proc_params.ingress;
         let portfw_w = &mut self.proc_params.portfw_w;
         let flow_table = &self.proc_params.flow_table;
+        let failover_tx = &self.proc_params.failover_cfg_sender;
 
         // internal config should be available
         let internal = config.internal().unwrap_or_else(|| unreachable!());
@@ -773,6 +788,9 @@ impl ConfigProcessor {
 
         /* apply config in router */
         apply_router_config(&kernel_vrfs, config.clone(), router_ctl).await?;
+
+        /* update the scale-out and failover config */
+        apply_failover_config(failover_tx, config.external());
 
         /* update the pipeline generation id, iff config was applied */
         self.proc_params.pipeline_data.set_genid(genid);

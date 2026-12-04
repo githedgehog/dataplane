@@ -30,6 +30,7 @@ config = { workspace = true }
 dpdk = { workspace = true }
 errno = { workspace = true }
 ethtool2 = { workspace = true }
+failover = { workspace = true }
 flow-entry = { workspace = true }
 flow-filter = { workspace = true }
 futures = { workspace = true }

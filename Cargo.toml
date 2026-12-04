@@ -18,6 +18,7 @@ members = [
     "dpdk-sysroot-helper",
     "dpdk-test-macros",
     "errno",
+    "failover",
     "fixed-size",
     "flow-entry",
     "flow-filter",
@@ -101,6 +102,7 @@ dpdk-sysroot-helper = { path = "./dpdk-sysroot-helper", package = "dataplane-dpd
 dpdk-test-macros = { path = "./dpdk-test-macros", package = "dataplane-dpdk-test-macros", features = [] }
 dplane-rpc = { git = "https://github.com/githedgehog/dplane-rpc.git", branch = "hh-master-10.7", features = [] }
 errno = { path = "./errno", package = "dataplane-errno", features = [] }
+failover = { path = "./failover", package = "dataplane-failover", features = [] }
 fixed-size = { path = "./fixed-size", package = "dataplane-fixed-size", features = [] }
 flow-entry = { path = "./flow-entry", package = "dataplane-flow-entry", features = [] }
 flow-filter = { path = "./flow-filter", package = "dataplane-flow-filter", features = [] }
@@ -212,10 +214,12 @@ num-derive = { version = "0.5.1", default-features = false, features = [] }
 num-bigint = { version = "0.5.1", default-features = false, features = ["std"] }
 num-traits = { version = "0.2.19", default-features = false, features = [] }
 once_cell = { version = "1.21.4", default-features = false, features = [] }
+openraft = { version = "0.10.0", default-features = false, features = [] }
 ordermap = { version = "1.2.2", default-features = false, features = [] }
 parking_lot = { version = "0.13.0", default-features = false, features = [] }
 pcap-file = { version = "=3.0.0-rc.3", default-features = false, features = [] }
 pci-ids = { version = "0.2.6", default-features = false, features = [] }
+postcard = { version = "1.2.0", default-features = false, features = [] }
 prefix-trie = { version = "0.10.2", default-features = false, features = [] }
 pretty_assertions = { version = "1.4.1", default-features = false, features = [] }
 proc-macro-crate = { version = "3.5.0", default-features = false, features = [] }
