@@ -52,12 +52,12 @@ impl IcmpErrorTranslation for PortFwState {
     fn quoted_translation(&self) -> NatTranslationData {
         let endpoint =
             NatEndpoint::with_port(self.use_ip().inner(), NatPort::Port(self.use_port()));
-        NatTranslationData::reverse_of(self.action, endpoint)
+        NatTranslationData::reverse_of(self.action(), endpoint)
     }
 
     // NAT the ICMP packet according to the port-fw state of the reverse flow of the offending
     // packet.
     fn translate<Buf: PacketBufferMut>(&self, packet: &mut Packet<Buf>) -> Result<(), Self::Error> {
-        nat_packet(packet, self).map(|_| ())
+        nat_packet(packet, &self.params()).map(|_| ())
     }
 }

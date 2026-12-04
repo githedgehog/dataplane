@@ -15,7 +15,7 @@ use net::packet::Packet;
 use std::net::IpAddr;
 use std::num::NonZero;
 
-use crate::portfw::PortFwState;
+use crate::portfw::flow_state::PortFwParams;
 use net::flows::nat_state::NatAction;
 
 #[derive(Debug, thiserror::Error)]
@@ -173,7 +173,7 @@ fn dnat_packet<Buf: PacketBufferMut>(
 /// Perform src or dst nat for a packet, depending on the action indicated in state
 pub(crate) fn nat_packet<Buf: PacketBufferMut>(
     packet: &mut Packet<Buf>,
-    state: &PortFwState,
+    state: &PortFwParams,
 ) -> Result<bool, NatPacketError> {
     match state.action() {
         NatAction::DstNat => dnat_packet(packet, state.use_ip().inner(), state.use_port()),

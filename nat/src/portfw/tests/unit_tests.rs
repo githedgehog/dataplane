@@ -829,6 +829,29 @@ async fn test_nf_port_forwarding_compatible_rule_updates_preserves_flows() {
     println!("{}", flow_table.shared());
 }
 
+#[tokio::test]
+async fn a_timeout_change_reaches_live_flows() {
+    let ruleset = build_test_port_forwarding_ruleset();
+    let (flow_table, mut pipeline, mut writer) = setup_pipeline(&ruleset);
+    establish_tcp_connection(&mut pipeline);
+
+    // Same rules, with a longer established timeout
+    let estab_timeout = PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP * 2;
+    let ruleset: Vec<_> = ruleset
+        .into_iter()
+        .inspect(|entry| entry.set_estab_timeout(estab_timeout))
+        .collect();
+    writer
+        .update_table_and_flows(&ruleset, flow_table.shared(), 1)
+        .unwrap();
+
+    let before = clock::now();
+    let output = process_packet(&mut pipeline, tcp_packet_to_port_forward());
+    assert_eq!(get_pfw_flow_status(&output), Some(ConnState::Established));
+    let flow_info = output.meta().flow_info.as_ref().unwrap();
+    assert!(flow_info.expires_at() >= before + estab_timeout);
+}
+
 #[cfg_attr(not(emulated), traced_test)]
 #[tokio::test]
 async fn test_nf_port_forwarding_incompatible_rule_updates_remove_flows() {
