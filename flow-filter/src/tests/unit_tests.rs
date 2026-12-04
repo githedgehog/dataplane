@@ -23,7 +23,7 @@ use config::external::overlay::vpcpeering::VpcExpose;
 use lpm::prefix::{L4Protocol, Prefix, PrefixWithOptionalPorts};
 use net::FlowKey;
 use net::buffer::TestBuffer;
-use net::flows::nat_state::{MasqueradeFlow, NatAction, NatFlowState, NatPort};
+use net::flows::nat_state::{MasqueradeState, NatAction, NatFlowState, NatPort};
 use net::flows::{FlowInfo, FlowInfoFlags, FlowStatus};
 use net::headers::Headers;
 use net::ip::UnicastIpAddr;
@@ -95,7 +95,7 @@ fn create_flow_pair(
 
 /// Masquerade state with arbitrary contents: the flow filter only looks at its kind.
 fn placeholder_masquerade() -> NatFlowState {
-    NatFlowState::Masquerade(MasqueradeFlow {
+    NatFlowState::Masquerade(MasqueradeState {
         action: NatAction::SrcNat,
         use_ip: UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
         use_port: NatPort::Identifier(1),
