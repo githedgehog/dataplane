@@ -23,8 +23,7 @@ use crate::portfw::flow_state::refresh_port_fw_entry;
 use crate::portfw::packet::nat_packet;
 use net::flows::nat_state::NatAction;
 
-#[allow(unused)]
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, warn};
 
 /// A port-forwarding network function
 pub struct PortForwarder {
@@ -377,25 +376,28 @@ impl PortForwarder {
     }
 }
 
+fn eligible<Buf: PacketBufferMut>(packet: &Packet<Buf>) -> bool {
+    !packet.is_done()
+        && packet.meta().is_overlay()
+        && packet.meta().requires_port_forwarding()
+        && !packet.is_icmp_error()
+}
+
 impl<Buf: PacketBufferMut> NetworkFunction<Buf> for PortForwarder {
     fn process_burst(&mut self, burst: &mut Vec<Packet<Buf>>) {
-        for packet in burst.iter_mut() {
-            if !packet.is_done()
-                && packet.meta().requires_port_forwarding()
-                && !packet.is_icmp_error()
-            {
-                if let Some(pfwtable) = self.fwtable.enter() {
-                    self.process_packet(packet, pfwtable.as_ref());
-                    if packet.is_done() {
-                        debug!("Could NOT port-forward packet:\n{packet}");
-                    } else {
-                        trace!("Port-forwarded packet:\n{packet}");
-                    }
-                } else {
-                    // we were told to port-forward but we couldn't. So, drop the packet
-                    packet.done(DoneReason::InternalFailure);
-                }
+        // Port forwarding table is only entered once, on the first packet that needs it
+        let mut table = None;
+        let mut dropped = 0;
+        for packet in burst.iter_mut().filter(|packet| eligible(packet)) {
+            if let Some(pfwtable) = table.get_or_insert_with(|| self.fwtable.enter()) {
+                self.process_packet(packet, pfwtable.as_ref());
+            } else {
+                packet.done(DoneReason::InternalFailure);
+                dropped += 1;
             }
+        }
+        if dropped > 0 {
+            warn!("Failed to enter port-forwarding table: dropped {dropped} packets");
         }
     }
 
