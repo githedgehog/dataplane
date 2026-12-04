@@ -2104,7 +2104,6 @@ dependencies = [
  "dataplane-id",
  "dataplane-timer-wheel",
  "derive_builder",
- "downcast-rs",
  "etherparse",
  "multi_index_map",
  "rapidhash",
@@ -2574,12 +2573,6 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
-
-[[package]]
-name = "downcast-rs"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "doxygen-bindgen"
