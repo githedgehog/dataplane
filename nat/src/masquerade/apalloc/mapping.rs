@@ -205,13 +205,11 @@ impl<I: NatIpWithBitmap> FlowMapping<I> {
     ///
     /// A mapping in its subscriber's table is attached to with that table's lock held (read or
     /// write): the reaper takes the write lock to check that the mapping expired and remove it,
-    /// so a mapping found live under the lock is refreshed before the reaper can look again, and
+    /// so a mapping found live under the lock is counted before the reaper can look again, and
     /// the flow never holds a mapping that is no longer in the table.
     pub(crate) fn attach(mapping: Arc<Mapping<I>>) -> Self {
         mapping.flows.fetch_add(1, Ordering::SeqCst);
-        // Refreshing after counting is what keeps the last flow going concurrently from leaving
-        // this one on the hold: see `Drop`.
-        mapping.deadline.refresh_ordered(Ordering::SeqCst);
+        mapping.deadline.refresh();
         Self { mapping }
     }
 
@@ -243,32 +241,13 @@ impl<I: NatIpWithBitmap> Drop for FlowMapping<I> {
         if mapping.flows.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;
         }
-        let Some(hold) = mapping.hold else {
-            return;
-        };
-        // The last flow on the mapping is gone: keep the mapping at most `hold` longer, never longer
-        // than it would have been kept anyway. The reaper waiting on its wheel needs no telling: it
-        // reads the deadline again at least once per revolution of the wheel, which is shorter than
-        // any hold worth having.
-        loop {
-            mapping.deadline.cap(hold, Ordering::SeqCst);
-            // A flow attaching meanwhile counts itself before it refreshes the deadline: either
-            // its refresh lands after the line above, or its count is seen here. In the second
-            // case, redo the refresh: the one it made may have landed before the line above, which
-            // then replaced it.
-            if mapping.flows.load(Ordering::SeqCst) == 0 {
-                return;
-            }
-            // As `MappingDeadline::refresh`, but SeqCst: the reasoning here and in the attach path rests
-            // on one total order of these operations and the count's.
-            mapping.deadline.refresh_ordered(Ordering::SeqCst);
-            // That flow may have gone in turn, and brought the deadline in, before the refresh
-            // above: the refresh then left a mapping without a flow on its whole idle timeout,
-            // with nobody left to bring it in. So look again. A flow still counted here brings the
-            // deadline in when it goes (or the last one after it does), after this refresh.
-            if mapping.flows.load(Ordering::SeqCst) != 0 {
-                return;
-            }
+        // The last flow on the mapping is gone: keep the mapping at most its hold longer, never
+        // longer than it would have been kept anyway. A flow attaching meanwhile is counted, and
+        // the mapping does not expire while it is; it brings the deadline in again when it goes.
+        // The reaper waiting on its wheel needs no telling: it reads the deadline again at least
+        // once per revolution of the wheel, which is shorter than any hold worth having.
+        if let Some(hold) = mapping.hold {
+            mapping.deadline.cap(hold);
         }
     }
 }
@@ -971,17 +950,16 @@ mod tests {
         }
     }
 
-    // A flow attaching to a mapping while the only other flow on it goes: either the going flow
-    // sees the new one and leaves the mapping alone, or the new flow's refresh lands after the
-    // hold. Either way, the new flow is not left on a mapping kept only for the hold.
+    // A flow attaching to a mapping while the only other flow on it goes. With no hold to speak
+    // of, the going flow may bring the deadline in to now after the new flow refreshed it: the new
+    // flow's count is what keeps the mapping from expiring under it.
     #[cfg(not(feature = "loom"))]
     #[concurrency::test]
     fn a_flow_attaching_while_the_last_other_one_goes_keeps_the_mapping() {
         use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
 
-        const HOLD: Duration = Duration::from_secs(1);
         let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
-        let pool = narrow_budget_pool().with_closed_hold(Some(HOLD));
+        let pool = narrow_budget_pool().with_closed_hold(Some(Duration::ZERO));
         let going = a_mapping(&pool, &worker);
         let mapping = going.shared();
 
@@ -991,13 +969,21 @@ mod tests {
         };
         drop(going);
         let attached = attaching.join().unwrap_or_else(|_| unreachable!());
+        // The going flow's cap can land after the new flow's refresh: the worst case, made sure of
+        // here rather than left to the scheduler.
+        mapping.deadline.cap(Duration::ZERO);
 
         assert!(
-            attached.expires_at() > clock::deadline(HOLD),
-            "a flow that attached while the last other flow on the mapping went was left on the \
-             hold"
+            !mapping.is_expired(),
+            "a flow that attached while the last other flow on the mapping went was left on an \
+             expired mapping"
         );
-        drop((attached, mapping, pool));
+        drop(attached);
+        assert!(
+            mapping.is_expired(),
+            "sanity: the last flow going applies the hold"
+        );
+        drop((mapping, pool));
     }
 
     // A new flow finding the mapping for its private tuple live, while the last other flow on it
