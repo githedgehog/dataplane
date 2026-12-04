@@ -14,8 +14,8 @@
 use super::NatIpWithBitmap;
 use super::alloc::{AllocatedIp, PoolSet};
 use super::port_alloc::AllocatedPort;
+use crate::NatPort;
 use crate::masquerade::allocation::AllocatorError;
-use crate::port::NatPort;
 use concurrency::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use concurrency::sync::{Arc, Mutex, RwLock};
 use config::external::overlay::vpcpeering::MappingPolicy;

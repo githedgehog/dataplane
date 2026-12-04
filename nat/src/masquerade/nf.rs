@@ -85,7 +85,7 @@ pub struct Masquerade {
 
 impl Masquerade {
     // Use the shared emulation timeout multiplier for masquerade and port forwarding.
-    const TIMEOUT_SCALE: u64 = crate::common::TIMEOUT_SCALE;
+    const TIMEOUT_SCALE: u64 = crate::TIMEOUT_SCALE;
 
     // Internal flow timeouts for masquerading
     //= https://www.rfc-editor.org/rfc/rfc5382#section-5

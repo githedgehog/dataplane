@@ -15,8 +15,8 @@ use net::packet::Packet;
 use std::net::IpAddr;
 use std::num::NonZero;
 
-use crate::common::NatAction;
 use crate::portfw::PortFwState;
+use net::flows::nat_state::NatAction;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NatPacketError {

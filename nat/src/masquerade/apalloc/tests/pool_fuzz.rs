@@ -9,13 +9,13 @@
 #![cfg(test)]
 use crate::masquerade::apalloc::tests::alloc::context::TestTimers;
 
+use crate::NatPort;
 use crate::masquerade::allocation::AllocatorError;
 use crate::masquerade::apalloc::alloc::{PoolSet, map_address};
 use crate::masquerade::apalloc::mapping::{MappingKey, MappingScope};
 use crate::masquerade::apalloc::port_alloc::AllocatedPort;
 use crate::masquerade::apalloc::region::AddrInterval;
 use crate::masquerade::apalloc::setup::{PoolSpec, narrow_budget_specs, pool_sets_for_specs};
-use crate::port::NatPort;
 use bolero::{Driver, TypeGenerator};
 use lpm::prefix::{PortRange, PrefixPortsSet, PrefixWithOptionalPorts};
 use net::ip::NextHeader;

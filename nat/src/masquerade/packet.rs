@@ -4,8 +4,8 @@
 //! Packet mangling routines specific to masquerade
 
 use crate::NatPort;
-use crate::common::NatAction;
 use net::buffer::PacketBufferMut;
+use net::flows::nat_state::NatAction;
 use net::headers::Net;
 use net::headers::{NetError, Transport, TransportError, TryHeaders, TryHeadersMut};
 use net::icmp4::Icmp4Error;

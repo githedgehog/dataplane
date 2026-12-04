@@ -15,7 +15,7 @@ pub use migrate::migrate_tracked_flows;
 use tracectl::trace_target;
 trace_target!("flow-tracker", LevelFilter::INFO, &["nat", "pipeline"]);
 
-use crate::common::TIMEOUT_SCALE;
+use crate::TIMEOUT_SCALE;
 use crate::nat_flows::{HalfFlow, InstallError, NatData, NewFlow, install_pair};
 use crate::static_nat::StaticNatFlowData;
 use concurrency::sync::Arc;

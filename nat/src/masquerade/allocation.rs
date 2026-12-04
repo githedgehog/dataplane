@@ -3,7 +3,7 @@
 
 //! Interface for the NAT allocator managing IP addresses and ports for masquerading.
 
-use crate::port::NatPortError;
+use net::flows::nat_state::NatPortError;
 use net::ip::NextHeader;
 use net::packet::DoneReason;
 use std::fmt::{Debug, Display};
@@ -99,7 +99,7 @@ impl<T: Debug + Display> Display for AllocationResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::NatPortError;
+    use net::flows::nat_state::NatPortError;
 
     // Keep the exhaustive name match and test values in one table.
     macro_rules! error_table {
