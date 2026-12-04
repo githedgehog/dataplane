@@ -789,12 +789,6 @@ impl<T: ?Sized> Weak<T> {
     pub fn upgrade(&self) -> Option<Arc<T>> {
         self.inner.as_ref().map(|a| Arc(a.clone()))
     }
-
-    /// Number of strong references. Under this loom shim, the `Weak` itself is one of them.
-    #[must_use]
-    pub fn strong_count(&self) -> usize {
-        self.inner.as_ref().map_or(0, inner::Arc::strong_count)
-    }
 }
 
 impl<T> Weak<T> {

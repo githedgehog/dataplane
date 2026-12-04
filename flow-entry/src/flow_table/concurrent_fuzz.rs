@@ -53,17 +53,18 @@ use clock::Duration;
 #[cfg_attr(not(feature = "shuttle"), allow(unused_imports))]
 use concurrency::thread::BuilderExt;
 use net::FlowKey;
-use net::flows::nat_state::NatFlowState;
+use net::flows::nat_state::{
+    MappingDeadline, MappingHold, MasqueradeState, NatAction, NatFlowState, NatPort, Owned,
+};
 use net::flows::{FlowInfo, FlowInfoFlags};
-use std::fmt;
+use net::ip::UnicastIpAddr;
+use std::net::Ipv4Addr;
 
-/// Stub [`FlowInfoItem`] payload: a single `Arc<AtomicU8>` that all flows
-/// share within one scenario. The blanket
-/// `impl<T> FlowInfoItem for T where T: Debug + Send + Sync + 'static + Display`
-/// picks this up automatically — no explicit trait impl needed.
+/// Stub payload: a single `Arc<AtomicU8>` that all flows share within one
+/// scenario, kept as the opaque owner of a masquerade mapping hold.
 ///
-/// Purpose: exercise the `RwLock`-guarded `FlowInfoLocked` + `Box<dyn
-/// FlowInfoItem>` plus `extract_ref` path. The shared inner atomic is a
+/// Purpose: exercise the `RwLock`-guarded `FlowInfoLocked` plus the
+/// type-erased `Owned` downcast path. The shared inner atomic is a
 /// `concurrency::sync` atomic, so it is the one piece of state a model
 /// checker definitely sees regardless of which flow a worker hits — it
 /// concentrates the race signal.
@@ -75,11 +76,6 @@ use std::fmt;
 #[derive(Debug)]
 struct StubItem {
     status: Arc<AtomicU8>,
-}
-impl fmt::Display for StubItem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "stub({})", self.status.load(Ordering::Relaxed))
-    }
 }
 
 const STATE_COUNT: u8 = 10;
@@ -183,10 +179,20 @@ fn insert_flows(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<Ato
         // flippers have something to race on.
         {
             let mut guard = fi.locked.write();
-            // Any boxed variant will do: the stub only stands in for NAT state behind the lock.
-            guard.nat = NatFlowState::PortForward(Box::new(StubItem {
+            // The stub only stands in for NAT state behind the lock.
+            let owner = Owned::new(StubItem {
                 status: stub_status.clone(),
-            }));
+            });
+            guard.nat = NatFlowState::Masquerade(MasqueradeState {
+                action: NatAction::SrcNat,
+                use_ip: UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
+                use_port: NatPort::Identifier(1),
+                idle_timeout: Duration::from_secs(60),
+                mapping: Some(MappingHold::new(
+                    MappingDeadline::new(Duration::from_secs(60)),
+                    owner,
+                )),
+            });
         }
         let _ = table.insert_from_arc(&fi);
     }
@@ -200,7 +206,7 @@ trait Stubbed {
 impl Stubbed for NatFlowState {
     fn stub(&self) -> Option<&StubItem> {
         match self {
-            NatFlowState::PortForward(item) => item.downcast_ref::<StubItem>(),
+            NatFlowState::Masquerade(state) => state.mapping.as_ref()?.owner::<StubItem>(),
             _ => None,
         }
     }
