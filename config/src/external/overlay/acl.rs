@@ -1166,6 +1166,195 @@ mod validation_tests {
     }
 
     // =============================================================================================
+    // Peerings where one side has a default expose
+    // =============================================================================================
+
+    // Helper: a peering where VPC-1 owns 10.0.0.0/16 and VPC-2 only has a default expose
+    fn default_manifests() -> (ValidatedManifest, ValidatedManifest) {
+        (
+            manifest("VPC-1", &["10.0.0.0/16"]),
+            default_manifest("VPC-2"),
+        )
+    }
+
+    fn root_v4() -> PrefixPortsSet {
+        [PrefixWithOptionalPorts::from(Prefix::root_v4())].into()
+    }
+
+    fn root_v6() -> PrefixPortsSet {
+        [PrefixWithOptionalPorts::from(Prefix::root_v6())].into()
+    }
+
+    // An empty match on the default side expands to the whole address space of the peering's
+    // family, in both directions
+    #[test]
+    fn test_acl_default_expose_empty_match_covers_root() {
+        let (left, right) = default_manifests();
+
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, match_all());
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, prefixes(&["10.0.0.0/16"]));
+        assert_eq!(validated.pattern.dst, root_v4());
+
+        let r = rule("r", "VPC-2", "VPC-1", AclAction::Allow, match_all());
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, root_v4());
+        assert_eq!(validated.pattern.dst, prefixes(&["10.0.0.0/16"]));
+    }
+
+    // Any prefix of the right family is accepted, unchanged, on the default side, as source or
+    // as destination
+    #[test]
+    fn test_acl_default_expose_any_prefix_accepted() {
+        let (left, right) = default_manifests();
+        let remote = prefixes(&["192.168.0.0/24", "203.0.113.0/24"]);
+
+        let p = pattern(
+            prefixes(&["10.0.0.0/24"]),
+            remote.clone(),
+            AclProtoMatch::tcp(),
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, prefixes(&["10.0.0.0/24"]));
+        assert_eq!(validated.pattern.dst, remote);
+
+        let p = pattern(
+            remote.clone(),
+            prefixes(&["10.0.0.0/24"]),
+            AclProtoMatch::tcp(),
+        );
+        let r = rule("r", "VPC-2", "VPC-1", AclAction::Allow, p);
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, remote);
+        assert_eq!(validated.pattern.dst, prefixes(&["10.0.0.0/24"]));
+    }
+
+    // The default expose may sit on the left side of the peering, in which case the IP family is
+    // taken from the right side
+    #[test]
+    fn test_acl_default_expose_on_left_side() {
+        let left = default_manifest("VPC-1");
+        let right = manifest("VPC-2", &["10.1.0.0/16"]);
+
+        let p = pattern(
+            prefixes(&["192.168.0.0/24"]),
+            PrefixPortsSet::new(),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, prefixes(&["192.168.0.0/24"]));
+        assert_eq!(validated.pattern.dst, prefixes(&["10.1.0.0/16"]));
+
+        let r = rule("r", "VPC-2", "VPC-1", AclAction::Allow, match_all());
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, prefixes(&["10.1.0.0/16"]));
+        assert_eq!(validated.pattern.dst, root_v4());
+    }
+
+    // A manifest with a default expose next to concrete exposes is not restricted to the
+    // concrete prefixes either
+    #[test]
+    fn test_acl_default_expose_with_other_exposes() {
+        let left = manifest("VPC-1", &["10.0.0.0/16"]);
+        let right = VpcManifest::with_exposes(
+            "VPC-2",
+            vec![
+                VpcExpose::empty().ip("10.1.0.0/16".into()),
+                VpcExpose::empty().set_default(),
+            ],
+        )
+        .validate()
+        .unwrap();
+
+        let p = pattern(
+            PrefixPortsSet::new(),
+            prefixes(&["192.168.0.0/24"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.dst, prefixes(&["192.168.0.0/24"]));
+    }
+
+    // The side without a default expose is still checked: no overlap is rejected, partial
+    // overlap is restricted to the manifest
+    #[test]
+    fn test_acl_default_expose_other_side_still_checked() {
+        let (left, right) = default_manifests();
+
+        let p = pattern(
+            prefixes(&["192.168.0.0/24"]),
+            prefixes(&["192.168.1.0/24"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let result = r.validate(&left, &right);
+        assert!(
+            matches!(result, Err(ConfigError::InvalidAcl(_))),
+            "{result:?}"
+        );
+
+        let p = pattern(
+            prefixes(&["192.168.1.0/24"]),
+            prefixes(&["192.168.0.0/24"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-2", "VPC-1", AclAction::Allow, p);
+        let result = r.validate(&left, &right);
+        assert!(
+            matches!(result, Err(ConfigError::InvalidAcl(_))),
+            "{result:?}"
+        );
+
+        let p = pattern(
+            prefixes(&["10.0.0.0/8"]),
+            prefixes(&["192.168.0.0/24"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.src, prefixes(&["10.0.0.0/16"]));
+        assert_eq!(validated.pattern.dst, prefixes(&["192.168.0.0/24"]));
+    }
+
+    // The default side covers the root prefix of the peering's family only: prefixes from the
+    // other family do not overlap with it and are rejected
+    #[test]
+    fn test_acl_default_expose_family_mismatch_rejected() {
+        let (left, right) = default_manifests();
+        let p = pattern(
+            PrefixPortsSet::new(),
+            prefixes(&["2001:db8::/32"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let result = r.validate(&left, &right);
+        assert!(
+            matches!(result, Err(ConfigError::InvalidAcl(_))),
+            "{result:?}"
+        );
+
+        let left = manifest("VPC-1", &["2001:db8:1::/48"]);
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, match_all());
+        let validated = r.validate(&left, &right).expect("should validate");
+        assert_eq!(validated.pattern.dst, root_v6());
+
+        let p = pattern(
+            PrefixPortsSet::new(),
+            prefixes(&["192.168.0.0/24"]),
+            AclProtoMatch::Any,
+        );
+        let r = rule("r", "VPC-1", "VPC-2", AclAction::Allow, p);
+        let result = r.validate(&left, &right);
+        assert!(
+            matches!(result, Err(ConfigError::InvalidAcl(_))),
+            "{result:?}"
+        );
+    }
+
+    // =============================================================================================
     // Rules with "scope: flow"
     // =============================================================================================
 
