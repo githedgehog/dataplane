@@ -5,10 +5,12 @@
 
 use super::flow_info::{FlowInfo, FlowInfoLocked};
 use super::flow_key::FlowKey;
-use crate::flows::nat_state::NatFlowState;
+use crate::flows::nat_state::{
+    MasqueradeState, Nat, NatAction, NatFlowState, NatPort, PortFwState,
+};
 
 use concurrency::sync::Weak;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 
 impl Display for FlowKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,5 +120,64 @@ impl Display for FlowInfoOneLiner<'_> {
 impl FlowInfo {
     pub fn logfmt(&self) -> FlowInfoOneLiner<'_> {
         FlowInfoOneLiner(self)
+    }
+}
+
+impl Display for NatAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NatAction::DstNat => write!(f, "dnat"),
+            NatAction::SrcNat => write!(f, "snat"),
+        }
+    }
+}
+
+impl Display for NatPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NatPort::Port(port) => write!(f, "port:{}", port.get()),
+            NatPort::Identifier(id) => write!(f, "id:{id}"),
+        }
+    }
+}
+
+impl Display for Nat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} ip:{} {} timeouts: {}/{}",
+            self.action,
+            self.use_ip.inner(),
+            self.use_port,
+            self.init_timeout.as_secs(),
+            self.estab_timeout.as_secs(),
+        )
+    }
+}
+
+impl Display for MasqueradeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " {}", self.nat)?;
+        if self.mapping.is_some() {
+            write!(f, " (allocated)")?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for PortFwState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " {} (rules version {})", self.nat, self.version)
+    }
+}
+
+impl Display for NatFlowState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => Ok(()),
+            Self::Masquerade(m) => write!(f, "{m}"),
+            Self::PortForward(p) => write!(f, "{p}"),
+            Self::StaticNat | Self::Tracked => write!(f, " tracked"),
+        }
     }
 }
