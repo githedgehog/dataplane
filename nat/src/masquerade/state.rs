@@ -7,10 +7,8 @@
 
 use super::apalloc::Allocation;
 use super::nf::{Masquerade, MasqueradeError};
-use crate::nat_flows::NatData;
 use crate::{NatEndpoint, NatPort, NatTranslationData};
-use net::flows::FlowInfoLocked;
-use net::flows::nat_state::{MappingHold, MasqueradeState, NatFlowState, Owned};
+use net::flows::nat_state::{MappingHold, MasqueradeState, Owned};
 use net::flows::nat_state::{Nat, NatAction};
 use net::ip::UnicastIpAddr;
 use std::time::Duration;
@@ -78,18 +76,5 @@ impl MasqueradeStateExt for MasqueradeState {
         if let Some(hold) = &self.mapping {
             hold.refresh();
         }
-    }
-}
-
-impl NatData for MasqueradeState {
-    fn try_get(locked: &FlowInfoLocked) -> Option<&Self> {
-        match &locked.nat {
-            NatFlowState::Masquerade(state) => Some(state),
-            _ => None,
-        }
-    }
-
-    fn set(self, locked: &mut FlowInfoLocked) {
-        locked.nat = NatFlowState::Masquerade(self);
     }
 }

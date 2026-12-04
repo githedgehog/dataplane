@@ -8,13 +8,17 @@ use crate::icmp_handler::flow_state::IcmpErrorTranslation;
 use crate::masquerade::state::MasqueradeStateExt;
 use crate::nat_flows::{NatPacketError, nat_packet};
 use net::buffer::PacketBufferMut;
-use net::flows::nat_state::MasqueradeState;
+use net::flows::nat_state::{MasqueradeState, NatFlowState};
 use net::packet::Packet;
 
 impl IcmpErrorTranslation for MasqueradeState {
     const MODE: &'static str = "masquerade";
 
     type Error = NatPacketError;
+
+    fn of(nat: &NatFlowState) -> Option<&Self> {
+        nat.masquerade()
+    }
 
     fn quoted_translation(&self) -> NatTranslationData {
         self.reverse_translation_data()

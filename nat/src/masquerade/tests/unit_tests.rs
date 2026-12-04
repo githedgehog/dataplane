@@ -2,7 +2,6 @@
 // Copyright Open Network Fabric Authors
 
 #![cfg(test)]
-use crate::nat_flows::NatData;
 use flow_entry::flow_table::WorkerFlowTable;
 
 use crate::masquerade::{MasqueradeConfig, NatAllocatorWriter};
@@ -1659,7 +1658,7 @@ fn flow_genid(packet: &Packet<TestBuffer>) -> Option<i64> {
 }
 fn nat_flow_status(packet: &Packet<TestBuffer>) -> Option<ConnState> {
     let flow_info = packet.meta().flow_info.as_ref()?;
-    MasqueradeState::try_get(&flow_info.locked.read())?;
+    flow_info.locked.read().nat.masquerade()?;
     flow_info.conn_state().map(AtomicConnState::load)
 }
 
@@ -1672,7 +1671,7 @@ fn with_masquerade_state<T>(
     read: impl FnOnce(&MasqueradeState) -> T,
 ) -> Option<T> {
     let locked = packet.meta().flow_info.as_ref()?.locked.read();
-    let state = MasqueradeState::try_get(&locked)?;
+    let state = locked.nat.masquerade()?;
     Some(read(state))
 }
 

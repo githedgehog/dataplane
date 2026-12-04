@@ -3,8 +3,7 @@
 
 #![cfg(test)]
 
-use crate::nat_flows::NatData;
-use crate::portfw::{PortForwarder, PortFwEntry, PortFwKey, PortFwState, PortFwTableWriter};
+use crate::portfw::{PortForwarder, PortFwEntry, PortFwKey, PortFwTableWriter};
 use flow_entry::flow_table::WorkerFlowTable;
 use net::flows::{AtomicConnState, ConnState};
 
@@ -43,7 +42,7 @@ fn get_flow_status(packet: &Packet<TestBuffer>) -> Option<FlowStatus> {
 
 fn get_pfw_flow_status(packet: &Packet<TestBuffer>) -> Option<ConnState> {
     let flow_info = packet.meta().flow_info.as_ref()?;
-    PortFwState::try_get(&flow_info.locked.read())?;
+    flow_info.locked.read().nat.port_forward()?;
     flow_info.conn_state().map(AtomicConnState::load)
 }
 
@@ -684,7 +683,7 @@ fn build_test_port_forwarding_table_with_prefixes_and_port_ranges() -> Vec<PortF
 fn hit_port_fw_state_valid(packet: &Packet<TestBuffer>, writer: &PortFwTableWriter) -> bool {
     let flow = packet.meta().flow_info.as_ref().unwrap();
     let locked = flow.locked.read();
-    let state = PortFwState::try_get(&locked).unwrap();
+    let state = locked.nat.port_forward().unwrap();
     state.version == writer.enter().unwrap().version()
 }
 fn hit_port_fw_state_invalid(packet: &Packet<TestBuffer>, writer: &PortFwTableWriter) -> bool {

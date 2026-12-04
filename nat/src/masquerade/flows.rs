@@ -6,8 +6,6 @@ use crate::masquerade::allocation::AllocatorError;
 use crate::masquerade::apalloc::{AnyReservation, NatAllocator};
 use crate::masquerade::nf::{dst_nat_port, src_nat_port};
 use crate::masquerade::state::MasqueradeStateExt;
-use crate::nat_flows::NatData;
-use net::flows::nat_state::MasqueradeState;
 use net::flows::nat_state::NatAction;
 use net::flows::nat_state::NatFlowState;
 
@@ -48,7 +46,7 @@ pub(crate) fn upgrade_all_masquerading_flows(flow_table: &FlowTable, genid: GenI
 
 fn get_flow_masquerading_allocation(flow_info: &FlowInfo) -> Option<(IpAddr, NatPort)> {
     let locked = flow_info.locked.read();
-    let alloc = MasqueradeState::try_get(&locked)?.allocation()?;
+    let alloc = locked.nat.masquerade()?.allocation()?;
 
     debug_assert!(flow_info.get_flags().is_initiator());
     Some((alloc.ip(), alloc.port()))
