@@ -9,7 +9,6 @@
 //! an opaque owner the packet path does not follow.
 
 use crate::flows::atomic_instant::AtomicInstant;
-use crate::flows::flow_info_item::FlowInfoItem;
 use crate::ip::UnicastIpAddr;
 use crate::tcp::port::TcpPort;
 use crate::udp::port::UdpPort;
@@ -299,6 +298,25 @@ pub struct MasqueradeState {
     pub mapping: Option<MappingHold>,
 }
 
+/// How the packets of a port-forwarded flow are translated, and the timeouts of the rule that
+/// opened it.
+#[derive(Debug, Clone, Copy)]
+pub struct PortFwParams {
+    pub action: NatAction,
+    pub use_ip: UnicastIpAddr,
+    pub use_port: NonZero<u16>,
+    pub init_timeout: Duration,
+    pub estab_timeout: Duration,
+}
+
+/// The state of a port-forwarded flow.
+#[derive(Debug, Clone, Copy)]
+pub struct PortFwState {
+    pub params: PortFwParams,
+    /// Version of the port-forwarding table this flow was last validated against.
+    pub version: u64,
+}
+
 /// The NAT state of a flow: which stage created it, and that stage's state.
 #[derive(Debug, Default)]
 pub enum NatFlowState {
@@ -307,9 +325,8 @@ pub enum NatFlowState {
     None,
     /// Masqueraded.
     Masquerade(MasqueradeState),
-    /// Port-forwarded. Port forwarding's state holds its rule, which lives in the NAT crate, so it
-    /// stays boxed there for now; it is off the masquerade path.
-    PortForward(Box<dyn FlowInfoItem>),
+    /// Port-forwarded.
+    PortForward(PortFwState),
     /// Tracked by static NAT.
     StaticNat,
     /// Tracked without NAT (for flow-scoped ACLs).
@@ -345,6 +362,23 @@ impl Display for MasqueradeState {
             self.mapping.as_ref().map_or("", |_| "(allocated)"),
             self.idle_timeout.as_secs(),
         )
+    }
+}
+
+impl Display for PortFwState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let PortFwParams {
+            action,
+            use_ip,
+            use_port,
+            ..
+        } = self.params;
+        let dir = match action {
+            NatAction::DstNat => "to",
+            NatAction::SrcNat => "from",
+        };
+        write!(f, "\n        {action} {dir} ip:{use_ip} port:{use_port}")?;
+        write!(f, " (rules version {})", self.version)
     }
 }
 

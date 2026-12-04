@@ -23,7 +23,9 @@ use config::external::overlay::vpcpeering::VpcExpose;
 use lpm::prefix::{L4Protocol, Prefix, PrefixWithOptionalPorts};
 use net::FlowKey;
 use net::buffer::TestBuffer;
-use net::flows::nat_state::{MasqueradeState, NatAction, NatFlowState, NatPort};
+use net::flows::nat_state::{
+    MasqueradeState, NatAction, NatFlowState, NatPort, PortFwParams, PortFwState,
+};
 use net::flows::{FlowInfo, FlowInfoFlags, FlowStatus};
 use net::headers::Headers;
 use net::ip::UnicastIpAddr;
@@ -80,8 +82,8 @@ fn create_flow_pair(
             locked_reply.nat = placeholder_masquerade();
         }
         if port_fw_state {
-            locked_fwd.nat = NatFlowState::PortForward(Box::new(true));
-            locked_reply.nat = NatFlowState::PortForward(Box::new(true));
+            locked_fwd.nat = placeholder_port_forward();
+            locked_reply.nat = placeholder_port_forward();
         }
     }
     (flow_info_fwd, flow_info_reply)
@@ -95,6 +97,19 @@ fn placeholder_masquerade() -> NatFlowState {
         use_port: NatPort::Identifier(1),
         idle_timeout: std::time::Duration::from_secs(60),
         mapping: None,
+    })
+}
+
+fn placeholder_port_forward() -> NatFlowState {
+    NatFlowState::PortForward(PortFwState {
+        params: PortFwParams {
+            action: NatAction::DstNat,
+            use_ip: UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
+            use_port: std::num::NonZero::new(80).unwrap(),
+            init_timeout: std::time::Duration::from_secs(60),
+            estab_timeout: std::time::Duration::from_secs(60),
+        },
+        version: 0,
     })
 }
 

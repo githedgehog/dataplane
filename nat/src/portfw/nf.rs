@@ -16,12 +16,13 @@ use std::num::NonZero;
 
 use crate::nat_flows::{HalfFlow, InstallError, install_pair};
 use crate::portfw::flow_state::build_portfw_flow_keys;
+use crate::portfw::flow_state::get_packet_port_fw_state;
 use crate::portfw::flow_state::new_port_fw_states;
-use crate::portfw::flow_state::reassign_port_fw_rule;
-use crate::portfw::flow_state::refresh_port_fw_entry;
-use crate::portfw::flow_state::{PortFwParams, get_packet_port_fw_params};
+use crate::portfw::flow_state::refresh_port_fw_flow;
+use crate::portfw::flow_state::update_port_fw_state;
 use crate::portfw::packet::nat_packet;
 use net::flows::nat_state::NatAction;
+use net::flows::nat_state::PortFwParams;
 
 use tracing::{debug, error, warn};
 
@@ -96,10 +97,12 @@ impl PortForwarder {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn do_port_forwarding<Buf: PacketBufferMut>(
         &self,
         packet: &mut Packet<Buf>,
         entry: &Arc<PortFwEntry>,
+        version: u64,
         dst_ip: UnicastIpAddr,
         dst_port: NonZero<u16>,
         new_dst_ip: UnicastIpAddr,
@@ -122,7 +125,8 @@ impl PortForwarder {
             };
 
         let (fw_state, rev_state) =
-            new_port_fw_states(entry, dst_ip, dst_port, new_dst_ip, new_dst_port);
+            new_port_fw_states(entry, version, dst_ip, dst_port, new_dst_ip, new_dst_port);
+
         let forward = HalfFlow {
             key: fw_key,
             state: fw_state,
@@ -168,7 +172,7 @@ impl PortForwarder {
 
         // Clone the translation state before releasing the guard. A concurrent winner's flow
         // may lose its state, so handle a missing state even though a new pair always has one.
-        let Some(params) = outcome.with_state(PortFwState::params) else {
+        let Some(params) = outcome.with_state(|state: &PortFwState| state.params) else {
             error!("Port-forwarding flow {fw_key} carries no port-forwarding state");
             packet.done(DoneReason::InternalFailure);
             outcome.abandon();
@@ -212,7 +216,16 @@ impl PortForwarder {
             return;
         };
 
-        self.do_port_forwarding(packet, entry, dst_ip, dst_port, new_dst_ip, new_dst_port);
+        let version = pfwtable.version();
+        self.do_port_forwarding(
+            packet,
+            entry,
+            version,
+            dst_ip,
+            dst_port,
+            new_dst_ip,
+            new_dst_port,
+        );
     }
 
     fn get_rule_from_pkt_fw_path<Buf: PacketBufferMut>(
@@ -242,11 +255,10 @@ impl PortForwarder {
         // we need to check if the current flow DNATs to the same target ip, port and vpc. Otherwise,
         // we should drop the packet and the flow since we'd sending the traffic to the wrong recipient
         // ... and the communication would be broken anyway (e.g. if TCP)
-        if state.use_ip() != new_ip || state.use_port() != new_port || entry.dst_vpcd != dst_vpcd {
+        if state.use_ip != new_ip || state.use_port != new_port || entry.dst_vpcd != dst_vpcd {
             debug!(
                 "Current state targets a distinct device; {}:{} @ vpc {dst_vpcd}. Will drop",
-                state.use_ip(),
-                state.use_port()
+                state.use_ip, state.use_port
             );
             None
         } else {
@@ -270,8 +282,8 @@ impl PortForwarder {
 
         // get the ip and port that were port-forwarded in the forward direction when this flow was created.
         // These are the ip and port that the packets in reverse path should be SNATed with.
-        let dst_ip = state.use_ip();
-        let dst_port = state.use_port();
+        let dst_ip = state.use_ip;
+        let dst_port = state.use_port;
         let key = PortFwKey::new(dst_vpcd, proto);
         let entry = pfwtable.lookup_matching_rule(key, dst_ip.inner(), dst_port)?;
         debug!("Found compatible port-forwarding rule: {entry}");
@@ -308,19 +320,20 @@ impl PortForwarder {
         let dst_vpcd = flow_info.get_dst_vpcd()?;
 
         // find compatible rule depending on the path this packet lives, forward or reverse
-        let entry = match state.action() {
+        let entry = match state.action {
             NatAction::DstNat => Self::get_rule_from_pkt_fw_path(packet, dst_vpcd, state, pfwtable),
             NatAction::SrcNat => {
                 Self::get_rule_from_pkt_rev_path(packet, dst_vpcd, state, pfwtable)
             }
         };
 
-        // if we found an entry, let the port-forwarding state of the flow (and the one in the reverse path)
-        // point to it so that subsequent packets are fast-forwarded.
+        // if we found an entry, update the port-forwarding state of the flow (and the one in the reverse path)
+        // so that subsequent packets are fast-forwarded.
         if let Some(entry) = entry.as_ref() {
-            reassign_port_fw_rule(flow_info, entry);
+            let version = pfwtable.version();
+            update_port_fw_state(flow_info, entry, version);
             if let Some(related) = flow_info.related.as_ref().and_then(Weak::upgrade) {
-                reassign_port_fw_rule(&related, entry);
+                update_port_fw_state(&related, entry, version);
             }
         }
 
@@ -335,17 +348,20 @@ impl PortForwarder {
         pfwtable: &PortFwTable,
     ) {
         // fast-path based on the flow table
-        if let Some((mut params, live)) = get_packet_port_fw_params(packet) {
-            // packet hit an Active flow with port-forwarding state. Even in that case, it may
-            // happen that the state does not refer to a valid rule because: 1) it was removed
-            // or 2) the configuration changed and the rule was replaced by another one. In both
-            // cases we need to check if the packet, that belongs to a flow that was port-forwarded
-            // in the past, should still be allowed with the new configuration, and, if so, how
-            // much should we extend the flows' lifetimes.
-            if live {
+        if let Some(PortFwState {
+            mut params,
+            version,
+        }) = get_packet_port_fw_state(packet)
+        {
+            // packet hit an Active flow with port-forwarding state. If the flow was validated
+            // against an older version of the table, its rule may have been removed or replaced:
+            // check if the packet should still be allowed with the new configuration, and, if so,
+            // how much should we extend the flows' lifetimes. A newer version is valid: while an
+            // update is published, this worker may still read the previous table.
+            if version >= pfwtable.version() {
                 debug!("Packet hit Active flow referring to VALID port-forwarding rule.");
             } else {
-                debug!("Packet hit Active flow referring to STALE port-forwarding rule.");
+                debug!("Packet hit Active flow referring possibly STALE port-forwarding rule.");
                 let Some(entry) = Self::get_rule_from_pkt(packet, pfwtable, &params) else {
                     debug!("Packet should no longer be forwarded. Will drop and invalidate flows");
                     packet.done(DoneReason::NatNotPortForwarded);
@@ -353,7 +369,8 @@ impl PortForwarder {
                     return;
                 };
                 /* we found a port-forwarding rule that grants access to this packet */
-                params = params.with_timeouts_of(&entry);
+                params.init_timeout = entry.init_timeout();
+                params.estab_timeout = entry.estab_timeout();
             }
 
             // nat the packet
@@ -367,7 +384,7 @@ impl PortForwarder {
             let genid = self.pipeline_data.staging_genid();
 
             // refresh flow state and status
-            refresh_port_fw_entry(packet, &params, genid);
+            refresh_port_fw_flow(packet, &params, genid);
         } else {
             // Slow path: we did not hit a flow, or, if we did, it was not Active or did not contain port-forwarding state.
             self.try_port_forwarding(packet, pfwtable);
