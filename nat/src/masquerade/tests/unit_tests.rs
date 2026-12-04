@@ -4,8 +4,6 @@
 #![cfg(test)]
 use flow_entry::flow_table::WorkerFlowTable;
 
-use crate::common::NatAction;
-use crate::masquerade::state::MasqueradeState;
 use crate::masquerade::{MasqueradeConfig, NatAllocatorWriter};
 use crate::{IcmpErrorHandler, Masquerade};
 use ahash::HashMap;
@@ -18,6 +16,8 @@ use config::external::overlay::vpcpeering::{
     MappingPolicy, VpcExpose, VpcManifest, VpcPeering, VpcPeeringTable,
 };
 use flow_entry::flow_table::{FlowLookup, FlowTable, TimerRegistry};
+use net::flows::nat_state::MasqueradeState;
+use net::flows::nat_state::NatAction;
 use net::flows::{AtomicConnState, ConnState};
 // The real flow-filter links dpdk-sys, which cannot build under miri; it is only used by tests with
 // #[dpdk::with_eal] below. The miri-eligible tests use the local TestFlowFilter mock instead.
@@ -25,7 +25,6 @@ use net::flows::{AtomicConnState, ConnState};
 use flow_filter::{FlowFilter, FlowFilterContext, FlowFilterContextWriter};
 use net::buffer::{PacketBufferMut, TestBuffer};
 use net::eth::mac::Mac;
-use net::flows::flow_info_item::ExtractRef;
 use net::flows::{FlowInfo, FlowStatus};
 use net::headers::{
     EmbeddedTransport, TryEmbeddedTransport as _, TryIcmp4, TryInnerIpv4, TryIpv4, TryUdp,
@@ -1659,12 +1658,7 @@ fn flow_genid(packet: &Packet<TestBuffer>) -> Option<i64> {
 }
 fn nat_flow_status(packet: &Packet<TestBuffer>) -> Option<ConnState> {
     let flow_info = packet.meta().flow_info.as_ref()?;
-    flow_info
-        .locked
-        .read()
-        .masquerade_data
-        .as_ref()?
-        .extract_ref::<MasqueradeState>()?;
+    flow_info.locked.read().nat.masquerade()?;
     flow_info.conn_state().map(AtomicConnState::load)
 }
 
@@ -1677,10 +1671,7 @@ fn with_masquerade_state<T>(
     read: impl FnOnce(&MasqueradeState) -> T,
 ) -> Option<T> {
     let locked = packet.meta().flow_info.as_ref()?.locked.read();
-    let state = locked
-        .masquerade_data
-        .as_ref()?
-        .extract_ref::<MasqueradeState>()?;
+    let state = locked.nat.masquerade()?;
     Some(read(state))
 }
 
@@ -1753,7 +1744,7 @@ fn establish_tcp_connection(pipeline: &mut DynPipeline<'static, TestBuffer>) {
     assert_eq!(nat_flow_status(&output), Some(ConnState::Established));
 
     // configured timeout for the flow
-    let timeout = with_masquerade_state(&output, MasqueradeState::idle_timeout).unwrap();
+    let timeout = with_masquerade_state(&output, |state| state.nat.estab_timeout).unwrap();
 
     // check that flow timeouts "match" the ones configured, allowing for 5 second error (for the test)
     let flow_info_ack = output.meta().flow_info.as_ref().unwrap();
@@ -1790,7 +1781,7 @@ async fn test_masquerade_check() {
     let out = process_packet(&mut pipeline, packet);
 
     // packet hit flow with SRC nat rule
-    let action = with_masquerade_state(&out, MasqueradeState::action)
+    let action = with_masquerade_state(&out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::SrcNat);
 
@@ -1800,7 +1791,7 @@ async fn test_masquerade_check() {
     let out = process_packet(&mut pipeline, reply);
 
     // packet hit flow with dst nat rule
-    let action = with_masquerade_state(&out, MasqueradeState::action)
+    let action = with_masquerade_state(&out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::DstNat);
     assert_eq!(nat_flow_status(&out).unwrap(), ConnState::Established);
@@ -1816,11 +1807,14 @@ async fn test_masquerade_check() {
     assert_eq!(flow_table.active_len(), Some(2));
 }
 
+// The deadline the flow's outbound traffic gives its mapping: published to the mapping when the flow
+// lets go of it.
 fn mapping_deadline(packet: &Packet<TestBuffer>) -> Option<std::time::Instant> {
     with_masquerade_state(packet, |state| {
         state
-            .allocation()
-            .map(crate::masquerade::apalloc::Allocation::expires_at)
+            .mapping
+            .as_ref()
+            .map(net::flows::nat_state::MappingHold::expires_at)
     })
     .flatten()
 }
@@ -1881,7 +1875,7 @@ async fn test_masquerade_tcp_reset() {
     let reply_out = process_packet(&mut pipeline, reply);
 
     // packet hits flow with dst nat rule. Nat flow status becomes reset and flow is cancelled
-    let action = with_masquerade_state(&reply_out, MasqueradeState::action)
+    let action = with_masquerade_state(&reply_out, |state| state.nat.action)
         .expect("Must have flow info w/ masquerade state");
     assert_eq!(action, NatAction::DstNat);
     assert_eq!(nat_flow_status(&out).unwrap(), ConnState::Reset);

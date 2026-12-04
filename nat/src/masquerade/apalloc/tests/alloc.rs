@@ -1698,7 +1698,7 @@ mod std_tests {
 
         // Past the original deadline, but refreshed on the way so the reaper has to go round again
         timers.advance(idle / 2).await;
-        alloc.allocation.refresh();
+        alloc.allocation.deadline().refresh();
         timers.advance(idle).await;
         drop(alloc);
 
@@ -1863,6 +1863,8 @@ mod std_tests {
             )
             .unwrap();
         let tuple = (alloc.allocation.ip(), alloc.allocation.port());
+        // A mapping does not expire while a flow holds it.
+        drop(alloc);
 
         tokio::time::advance(idle_timeout + std::time::Duration::from_secs(1)).await;
 
@@ -1909,8 +1911,10 @@ mod std_tests {
         // at each step should keep pushing the deadline out from that point.
         for _ in 0..3 {
             tokio::time::advance(idle_timeout / 2).await;
-            alloc.allocation.refresh();
+            alloc.allocation.deadline().refresh();
         }
+        // A mapping does not expire while a flow holds it: let go, so the deadline alone decides.
+        drop(alloc);
 
         let still_live = allocator
             .allocate_typed(

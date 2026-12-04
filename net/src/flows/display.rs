@@ -5,9 +5,12 @@
 
 use super::flow_info::{FlowInfo, FlowInfoLocked};
 use super::flow_key::FlowKey;
+use crate::flows::nat_state::{
+    MasqueradeState, Nat, NatAction, NatFlowState, NatPort, PortFwState,
+};
 
 use concurrency::sync::Weak;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 
 impl Display for FlowKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -35,18 +38,12 @@ impl Display for FlowInfoLocked {
         if let Some(data) = &self.dst_vpcd {
             writeln!(f, "      dst-vpcd:{data}")?;
         }
-        if let Some(data) = &self.port_fw_data {
-            writeln!(f, "      port-forwarding:{data}")?;
-        }
-        if let Some(data) = &self.masquerade_data {
-            writeln!(f, "      masquerading:{data}")?;
-        }
-        if let Some(data) = &self.static_nat_data {
-            writeln!(f, "      static-nat:{data}")?;
-        }
-        if let Some(_data) = &self.tracked_data {
-            // TODO: Print _data if it ever becomes non-empty in the case of no NAT
-            writeln!(f, "      no-nat")?;
+        match &self.nat {
+            NatFlowState::None => {}
+            NatFlowState::PortForward(_) => writeln!(f, "      port-forwarding:{}", self.nat)?,
+            NatFlowState::Masquerade(_) => writeln!(f, "      masquerading:{}", self.nat)?,
+            NatFlowState::StaticNat => writeln!(f, "      static-nat:{}", self.nat)?,
+            NatFlowState::Tracked => writeln!(f, "      no-nat")?,
         }
         Ok(())
     }
@@ -85,18 +82,12 @@ impl Display for FlowInfoLockedOneLiner<'_> {
         if let Some(data) = &locked.dst_vpcd {
             write!(f, "dst-vpcd:{data} ")?;
         }
-        if let Some(data) = &locked.port_fw_data {
-            write!(f, "port-forwarding:{data} ")?;
-        }
-        if let Some(data) = &locked.masquerade_data {
-            write!(f, "masquerading:{data} ")?;
-        }
-        if let Some(data) = &locked.static_nat_data {
-            write!(f, "static-nat:{data} ")?;
-        }
-        if let Some(_data) = &locked.tracked_data {
-            // TODO: Print _data if it ever becomes non-empty in the case of no NAT
-            write!(f, "no-nat ")?;
+        match &locked.nat {
+            NatFlowState::None => {}
+            NatFlowState::PortForward(_) => write!(f, "port-forwarding:{} ", locked.nat)?,
+            NatFlowState::Masquerade(_) => write!(f, "masquerading:{} ", locked.nat)?,
+            NatFlowState::StaticNat => write!(f, "static-nat:{} ", locked.nat)?,
+            NatFlowState::Tracked => write!(f, "no-nat ")?,
         }
         Ok(())
     }
@@ -129,5 +120,64 @@ impl Display for FlowInfoOneLiner<'_> {
 impl FlowInfo {
     pub fn logfmt(&self) -> FlowInfoOneLiner<'_> {
         FlowInfoOneLiner(self)
+    }
+}
+
+impl Display for NatAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NatAction::DstNat => write!(f, "dnat"),
+            NatAction::SrcNat => write!(f, "snat"),
+        }
+    }
+}
+
+impl Display for NatPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NatPort::Port(port) => write!(f, "port:{}", port.get()),
+            NatPort::Identifier(id) => write!(f, "id:{id}"),
+        }
+    }
+}
+
+impl Display for Nat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} ip:{} {} timeouts: {}/{}",
+            self.action,
+            self.use_ip.inner(),
+            self.use_port,
+            self.init_timeout.as_secs(),
+            self.estab_timeout.as_secs(),
+        )
+    }
+}
+
+impl Display for MasqueradeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " {}", self.nat)?;
+        if self.mapping.is_some() {
+            write!(f, " (allocated)")?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for PortFwState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " {} (rules version {})", self.nat, self.version)
+    }
+}
+
+impl Display for NatFlowState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => Ok(()),
+            Self::Masquerade(m) => write!(f, "{m}"),
+            Self::PortForward(p) => write!(f, "{p}"),
+            Self::StaticNat | Self::Tracked => write!(f, " tracked"),
+        }
     }
 }

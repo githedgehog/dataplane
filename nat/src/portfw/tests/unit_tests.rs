@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use crate::portfw::{PortForwarder, PortFwEntry, PortFwKey, PortFwState, PortFwTableWriter};
+use crate::portfw::{PortForwarder, PortFwEntry, PortFwKey, PortFwTableWriter};
 use flow_entry::flow_table::WorkerFlowTable;
 use net::flows::{AtomicConnState, ConnState};
 
@@ -12,7 +12,6 @@ use flow_entry::flow_table::{FlowLookup, FlowTable};
 use lpm::prefix::Prefix;
 use net::buffer::TestBuffer;
 use net::flows::FlowStatus;
-use net::flows::flow_info_item::ExtractRef;
 use net::headers::{TryHeaders, TryTcpMut};
 use net::ip::NextHeader;
 use net::packet::test_utils::{build_test_tcp_ipv4_packet, build_test_udp_ipv4_packet};
@@ -43,26 +42,8 @@ fn get_flow_status(packet: &Packet<TestBuffer>) -> Option<FlowStatus> {
 
 fn get_pfw_flow_status(packet: &Packet<TestBuffer>) -> Option<ConnState> {
     let flow_info = packet.meta().flow_info.as_ref()?;
-    flow_info
-        .locked
-        .read()
-        .port_fw_data
-        .as_ref()?
-        .extract_ref::<PortFwState>()?;
+    flow_info.locked.read().nat.port_forward()?;
     flow_info.conn_state().map(AtomicConnState::load)
-}
-
-fn get_pfw_flow_state_rule(packet: &Packet<TestBuffer>) -> Option<Arc<PortFwEntry>> {
-    packet
-        .meta()
-        .flow_info
-        .as_ref()?
-        .locked
-        .read()
-        .port_fw_data
-        .as_ref()
-        .and_then(|s| s.extract_ref::<PortFwState>())
-        .and_then(|state| state.rule.upgrade())
 }
 
 // build a reply for a given packet
@@ -97,6 +78,10 @@ fn build_reply(packet: &Packet<TestBuffer>) -> Packet<TestBuffer> {
 
 // build a sample port forwarding table
 fn build_test_port_forwarding_ruleset() -> Vec<PortFwEntry> {
+    build_test_port_forwarding_ruleset_with(None)
+}
+
+fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<Duration>) -> Vec<PortFwEntry> {
     let mut ruleset = vec![];
     let key = PortFwKey::new(vpcd1(), NextHeader::TCP);
     let entry = PortFwEntry::new(
@@ -107,7 +92,7 @@ fn build_test_port_forwarding_ruleset() -> Vec<PortFwEntry> {
         (3022, 3022),
         (22, 22),
         None,
-        None,
+        estab_timeout,
     )
     .unwrap();
     ruleset.push(entry);
@@ -121,7 +106,7 @@ fn build_test_port_forwarding_ruleset() -> Vec<PortFwEntry> {
         (3053, 3053),
         (53, 53),
         None,
-        None,
+        estab_timeout,
     )
     .unwrap();
     ruleset.push(entry);
@@ -686,37 +671,15 @@ fn build_test_port_forwarding_table_with_prefixes_and_port_ranges() -> Vec<PortF
     ruleset
 }
 
-fn hit_port_fw_state_invalid(packet: &Packet<TestBuffer>) -> bool {
-    // should have reference to some entry
+// Tell if the flow a packet hit was last validated against the current port-forwarding table
+fn hit_port_fw_state_valid(packet: &Packet<TestBuffer>, writer: &PortFwTableWriter) -> bool {
     let flow = packet.meta().flow_info.as_ref().unwrap();
-
-    // flow entry should have port-forwarding state
     let locked = flow.locked.read();
-    let state = locked
-        .port_fw_data
-        .as_ref()
-        .unwrap()
-        .extract_ref::<PortFwState>()
-        .unwrap();
-
-    // tell if port forwarding state is valid
-    state.rule().upgrade().is_none()
+    let state = locked.nat.port_forward().unwrap();
+    state.version == writer.enter().unwrap().version()
 }
-fn hit_port_fw_state_valid(packet: &Packet<TestBuffer>) -> bool {
-    // should have reference to some entry
-    let flow = packet.meta().flow_info.as_ref().unwrap();
-
-    // flow entry should have port-forwarding state
-    let locked = flow.locked.read();
-    let state = locked
-        .port_fw_data
-        .as_ref()
-        .unwrap()
-        .extract_ref::<PortFwState>()
-        .unwrap();
-
-    // tell if port forwarding state is valid
-    state.rule().upgrade().is_some()
+fn hit_port_fw_state_invalid(packet: &Packet<TestBuffer>, writer: &PortFwTableWriter) -> bool {
+    !hit_port_fw_state_valid(packet, writer)
 }
 
 #[cfg_attr(not(emulated), traced_test)]
@@ -733,7 +696,7 @@ async fn test_nf_port_forwarding_with_port_ranges() {
     // send another packet to be port-forwarded: it should hit a flow
     let packet = udp_packet_to_port_forward();
     let output = process_packet(&mut pipeline, packet);
-    assert!(hit_port_fw_state_valid(&output));
+    assert!(hit_port_fw_state_valid(&output, &writer));
 
     // the flow table should have 2 flows
     assert_eq!(flow_table.len(), Some(2));
@@ -743,7 +706,7 @@ async fn test_nf_port_forwarding_with_port_ranges() {
     let reply = build_reply(&output);
     let output = process_packet(&mut pipeline, reply);
     assert!(!output.is_done());
-    assert!(hit_port_fw_state_valid(&output));
+    assert!(hit_port_fw_state_valid(&output, &writer));
 
     // clear table: all rules will be gone
     writer.update_table(&[]).unwrap();
@@ -755,7 +718,7 @@ async fn test_nf_port_forwarding_with_port_ranges() {
     // but it should not be valid for port-forwarding.
     let packet = udp_packet_to_port_forward();
     let output = process_packet(&mut pipeline, packet);
-    assert!(hit_port_fw_state_invalid(&output));
+    assert!(hit_port_fw_state_invalid(&output, &writer));
 
     println!("{}", flow_table.shared());
 }
@@ -774,7 +737,7 @@ async fn test_nf_port_forwarding_with_prefixes_and_port_ranges() {
     // send another packet to be port-forwarded: it should hit a flow
     let packet = udp_packet_to_port_forward();
     let output = process_packet(&mut pipeline, packet);
-    assert!(hit_port_fw_state_valid(&output));
+    assert!(hit_port_fw_state_valid(&output, &writer));
 
     // the flow table should have 2 flows
     assert_eq!(flow_table.len(), Some(2));
@@ -784,7 +747,7 @@ async fn test_nf_port_forwarding_with_prefixes_and_port_ranges() {
     let reply = build_reply(&output);
     let output = process_packet(&mut pipeline, reply);
     assert!(!output.is_done());
-    assert!(hit_port_fw_state_valid(&output));
+    assert!(hit_port_fw_state_valid(&output, &writer));
 
     // clear table: all rules will be gone
     writer.update_table(&[]).unwrap();
@@ -796,7 +759,7 @@ async fn test_nf_port_forwarding_with_prefixes_and_port_ranges() {
     // but it should not be valid for port-forwarding.
     let packet = udp_packet_to_port_forward();
     let output = process_packet(&mut pipeline, packet);
-    assert!(hit_port_fw_state_invalid(&output));
+    assert!(hit_port_fw_state_invalid(&output, &writer));
 
     println!("{}", flow_table.shared());
 }
@@ -846,10 +809,29 @@ async fn test_nf_port_forwarding_compatible_rule_updates_preserves_flows() {
     assert!(output.meta().flow_info.is_some());
     assert_eq!(get_flow_status(&output), Some(FlowStatus::Active));
     assert_eq!(get_pfw_flow_status(&output), Some(ConnState::Established));
-    let rule_referenced = get_pfw_flow_state_rule(&output);
-    assert_eq!(rule_referenced.as_ref().unwrap().as_ref(), &entry);
+    assert!(hit_port_fw_state_valid(&output, &writer));
 
     println!("{}", flow_table.shared());
+}
+
+#[tokio::test]
+async fn a_timeout_change_reaches_live_flows() {
+    let ruleset = build_test_port_forwarding_ruleset();
+    let (flow_table, mut pipeline, mut writer) = setup_pipeline(&ruleset);
+    establish_tcp_connection(&mut pipeline);
+
+    // Same rules, with a longer established timeout
+    let estab_timeout = PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP * 2;
+    let ruleset = build_test_port_forwarding_ruleset_with(Some(estab_timeout));
+    writer
+        .update_table_and_flows(&ruleset, flow_table.shared(), 1)
+        .unwrap();
+
+    let before = clock::now();
+    let output = process_packet(&mut pipeline, tcp_packet_to_port_forward());
+    assert_eq!(get_pfw_flow_status(&output), Some(ConnState::Established));
+    let flow_info = output.meta().flow_info.as_ref().unwrap();
+    assert!(flow_info.expires_at() >= before + estab_timeout);
 }
 
 #[cfg_attr(not(emulated), traced_test)]
@@ -900,8 +882,7 @@ async fn test_nf_port_forwarding_incompatible_rule_updates_remove_flows() {
         get_pfw_flow_status(&output),
         Some(ConnState::Established) // this remains established. That's fine.
     );
-    let rule_referenced = get_pfw_flow_state_rule(&output);
-    assert!(rule_referenced.is_none()); // flow did not get a new reference to a rule
+    assert!(hit_port_fw_state_invalid(&output, &writer)); // flow was not revalidated
     assert_eq!(output.get_done(), Some(DoneReason::NatNotPortForwarded)); // packet was dropped
 
     println!("{}", flow_table.shared());

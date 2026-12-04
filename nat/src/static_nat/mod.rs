@@ -3,7 +3,6 @@
 
 //! Static NAT implementation
 
-mod flow_data;
 mod flows;
 pub mod natrw;
 pub mod nf;
@@ -12,7 +11,6 @@ pub mod setup;
 pub(crate) mod tests;
 
 // re-exports
-pub(crate) use flow_data::StaticNatFlowData;
 pub use flows::invalidate_stale_static_nat_flows;
 pub use natrw::NatTablesReaderFactory;
 pub(crate) use nf::translate_flow_key;

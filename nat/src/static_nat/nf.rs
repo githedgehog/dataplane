@@ -9,8 +9,6 @@ use crate::flow_tracker::{needs_tracking, refresh_tracked_flow, track_new_flow};
 use crate::icmp_handler::icmp_error_msg::{
     IcmpErrorMsgError, nat_translate_icmp_inner_dst, nat_translate_icmp_inner_src,
 };
-use crate::nat_flows::NatData;
-use crate::static_nat::StaticNatFlowData;
 pub use crate::static_nat::natrw::{NatTablesReader, NatTablesWriter}; // re-export
 use concurrency::sync::Arc;
 use flow_entry::flow_table::WorkerFlowTable;
@@ -19,6 +17,7 @@ use net::FlowKey;
 use net::buffer::PacketBufferMut;
 use net::flow_key::FlowAddrs;
 use net::flows::FlowInfoFlags;
+use net::flows::nat_state::NatFlowState;
 use net::headers::{
     Net, NetError, Transport, TryEmbeddedTransport, TryHeaders, TryHeadersMut, TryInnerIp,
     TryTcpUdpMut, TryTransportMut,
@@ -485,13 +484,13 @@ impl StaticNat {
         if let Some(flow) = packet.meta().flow_info.as_ref()
             && flow.is_active()
         {
-            if StaticNatFlowData::try_get(&flow.locked.read()).is_some() {
+            if matches!(flow.locked.read().nat, NatFlowState::StaticNat) {
                 refresh_tracked_flow(packet, flow);
             }
             return;
         }
         let genid = self.pipeline_data.staging_genid();
-        let state = || StaticNatFlowData;
+        let state = || NatFlowState::StaticNat;
         track_new_flow(
             self.name(),
             &self.flow_table,

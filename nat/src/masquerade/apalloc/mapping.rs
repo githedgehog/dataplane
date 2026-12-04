@@ -14,13 +14,13 @@
 use super::NatIpWithBitmap;
 use super::alloc::{AllocatedIp, PoolSet};
 use super::port_alloc::AllocatedPort;
+use crate::NatPort;
 use crate::masquerade::allocation::AllocatorError;
-use crate::port::NatPort;
 use concurrency::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use concurrency::sync::{Arc, Mutex, RwLock};
 use config::external::overlay::vpcpeering::MappingPolicy;
 use flow_entry::flow_table::{Schedule, SideTimer, TimerRef};
-use net::flows::atomic_instant::AtomicInstant;
+use net::flows::nat_state::MappingDeadline;
 #[cfg(not(miri))]
 use shuttle_dashmap::DashMap;
 use smallvec::SmallVec;
@@ -115,8 +115,9 @@ impl<I: NatIpWithBitmap> MappingKey<I> {
 #[derive(Debug)]
 pub struct Mapping<I: NatIpWithBitmap> {
     allocation: AllocatedPort<I>,
-    expires_at: AtomicInstant,
-    idle_timeout: Duration,
+    /// Shared with the flows holding this mapping: they keep it from expiring, and publish their
+    /// last outbound deadline to it when they let go.
+    deadline: MappingDeadline,
     /// How long, at most, the mapping is kept once the last flow on it is gone, if not for the
     /// rest of its idle timeout (see [`FlowMapping`]). It depends on the protocol only, as the pool
     /// the mapping comes from does.
@@ -129,17 +130,13 @@ pub struct Mapping<I: NatIpWithBitmap> {
 
 impl<I: NatIpWithBitmap> Mapping<I> {
     fn new(allocation: AllocatedPort<I>, idle_timeout: Duration, hold: Option<Duration>) -> Self {
-        // An AtomicInstant cannot go below the instant it starts from: an earlier one is stored as
-        // that instant. The last flow going brings the deadline forward, so start from now. Nor
-        // can it go more than usize::MAX nanoseconds (some 584 years) past it, where it panics:
-        // the pool caps the idle timeout well short of that (see MAX_IDLE_TIMEOUT).
+        // A deadline cannot go more than usize::MAX nanoseconds (some 584 years) past the instant
+        // it starts from, where it panics: the pool caps the idle timeout well short of that (see
+        // MAX_IDLE_TIMEOUT).
         debug_assert!(idle_timeout <= super::alloc::MAX_IDLE_TIMEOUT);
-        let expires_at = AtomicInstant::new(clock::now());
-        expires_at.store(clock::deadline(idle_timeout), Ordering::Relaxed);
         Self {
             allocation,
-            expires_at,
-            idle_timeout,
+            deadline: MappingDeadline::new(idle_timeout),
             hold,
             timer: Mutex::new(None),
             flows: AtomicUsize::new(0),
@@ -175,19 +172,22 @@ impl<I: NatIpWithBitmap> Mapping<I> {
     }
 
     pub(crate) fn expires_at(&self) -> Instant {
-        self.expires_at.load(Ordering::Relaxed)
+        self.deadline.expires_at()
     }
 
+    /// The deadline, for a flow holding this mapping.
+    pub(crate) fn deadline(&self) -> MappingDeadline {
+        self.deadline.clone()
+    }
+
+    fn is_held(&self) -> bool {
+        self.flows.load(Ordering::SeqCst) > 0
+    }
+
+    // Expired once no flow holds it and its deadline has passed. A flow publishes its deadline
+    // before it stops being counted, so once none is, the deadline accounts for every flow.
     fn is_expired(&self) -> bool {
-        self.expires_at() <= clock::now()
-    }
-
-    // From RFC 4787 REQ-6, any outbound packet on any flow sharing a mapping refreshes it,
-    // independent of that flow's own idle timer. The clock is monotonic, given that several flows
-    // on different cores may refresh concurrently, and we must never make it go backwards.
-    pub(crate) fn refresh(&self) {
-        let new = clock::deadline(self.idle_timeout);
-        self.expires_at.fetch_max(new, Ordering::Relaxed);
+        !self.is_held() && self.expires_at() <= clock::now()
     }
 }
 
@@ -205,15 +205,11 @@ impl<I: NatIpWithBitmap> FlowMapping<I> {
     ///
     /// A mapping in its subscriber's table is attached to with that table's lock held (read or
     /// write): the reaper takes the write lock to check that the mapping expired and remove it,
-    /// so a mapping found live under the lock is refreshed before the reaper can look again, and
+    /// so a mapping found live under the lock is counted before the reaper can look again, and
     /// the flow never holds a mapping that is no longer in the table.
     pub(crate) fn attach(mapping: Arc<Mapping<I>>) -> Self {
         mapping.flows.fetch_add(1, Ordering::SeqCst);
-        // Refreshing after counting is what keeps the last flow going concurrently from leaving
-        // this one on the hold: see `Drop`.
-        mapping
-            .expires_at
-            .fetch_max(clock::deadline(mapping.idle_timeout), Ordering::SeqCst);
+        mapping.deadline.refresh();
         Self { mapping }
     }
 
@@ -245,36 +241,13 @@ impl<I: NatIpWithBitmap> Drop for FlowMapping<I> {
         if mapping.flows.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;
         }
-        let Some(hold) = mapping.hold else {
-            return;
-        };
-        // The last flow on the mapping is gone: keep the mapping at most `hold` longer, never longer
-        // than it would have been kept anyway. The reaper waiting on its wheel needs no telling: it
-        // reads the deadline again at least once per revolution of the wheel, which is shorter than
-        // any hold worth having.
-        loop {
-            mapping
-                .expires_at
-                .fetch_min(clock::deadline(hold), Ordering::SeqCst);
-            // A flow attaching meanwhile counts itself before it refreshes the deadline: either
-            // its refresh lands after the line above, or its count is seen here. In the second
-            // case, redo the refresh: the one it made may have landed before the line above, which
-            // then replaced it.
-            if mapping.flows.load(Ordering::SeqCst) == 0 {
-                return;
-            }
-            // As `Mapping::refresh`, but SeqCst: the reasoning here and in the attach path rests
-            // on one total order of these operations and the count's.
-            mapping
-                .expires_at
-                .fetch_max(clock::deadline(mapping.idle_timeout), Ordering::SeqCst);
-            // That flow may have gone in turn, and brought the deadline in, before the refresh
-            // above: the refresh then left a mapping without a flow on its whole idle timeout,
-            // with nobody left to bring it in. So look again. A flow still counted here brings the
-            // deadline in when it goes (or the last one after it does), after this refresh.
-            if mapping.flows.load(Ordering::SeqCst) != 0 {
-                return;
-            }
+        // The last flow on the mapping is gone: keep the mapping at most its hold longer, never
+        // longer than it would have been kept anyway. A flow attaching meanwhile is counted, and
+        // the mapping does not expire while it is; it brings the deadline in again when it goes.
+        // The reaper waiting on its wheel needs no telling: it reads the deadline again at least
+        // once per revolution of the wheel, which is shorter than any hold worth having.
+        if let Some(hold) = mapping.hold {
+            mapping.deadline.cap(hold);
         }
     }
 }
@@ -383,6 +356,7 @@ impl<I: NatIpWithBitmap> Subscriber<I> {
         guard.insert(key, mapping.clone());
         drop(guard);
         timers.schedule(Box::new(MappingReaper {
+            recheck: clock::now(),
             subscriber: self.clone(),
             subscriber_ip: src_ip,
             key,
@@ -606,7 +580,16 @@ impl<I: NatIpWithBitmap> Drop for PoolReapers<I> {
 // configuration change handed it to). When the mapping's deadline passes, it re-checks for a
 // concurrent refresh and expires the mapping otherwise, then reaps the owning Subscriber too if
 // it is now empty, so a Paired-pooled address is not pinned forever once nothing uses it any more.
+//
+// While flows hold the mapping, it does not expire, and the reaper looks again every
+// 1/HELD_RECHECKS of an idle timeout. Once the last flow lets go, the reaper waits for the deadline
+// that flow published (or the hold, if shorter) instead: the wheel reads the deadline again at least
+// once per revolution, so the mapping outlives it by at most that.
+const HELD_RECHECKS: u32 = 8;
+
 struct MappingReaper<I: NatIpWithBitmap> {
+    /// When to look again at a mapping that was held the last time.
+    recheck: Instant,
     subscriber: Arc<Subscriber<I>>,
     subscriber_ip: I,
     key: MappingKey<I>,
@@ -617,7 +600,13 @@ struct MappingReaper<I: NatIpWithBitmap> {
 
 impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
     fn deadline(&self) -> Instant {
-        self.mapping.expires_at()
+        // The recheck only spaces out the looks at a held mapping, whose deadline may be long
+        // past: it must not keep a mapping that no flow holds any more past its own deadline.
+        if self.mapping.is_held() {
+            self.mapping.expires_at().max(self.recheck)
+        } else {
+            self.mapping.expires_at()
+        }
     }
 
     fn bind(&self, timer: TimerRef) {
@@ -638,16 +627,22 @@ impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
         if self.mapping.expires_at() > now {
             return true;
         }
-        // A refresh can land between that check and the write lock; then the mapping keeps its
-        // entry, and has to keep this reaper too: no other path starts one for an entry already in
-        // the table.
-        !reap_expired_mapping(
-            &self.subscriber,
-            self.subscriber_ip,
-            self.key,
-            &self.mapping,
-            &self.subscribers,
-        )
+        // A refresh or a new flow can land between that check and the write lock; then the mapping
+        // keeps its entry, and has to keep this reaper too: no other path starts one for an entry
+        // already in the table.
+        let done = !self.mapping.is_held()
+            && reap_expired_mapping(
+                &self.subscriber,
+                self.subscriber_ip,
+                self.key,
+                &self.mapping,
+                &self.subscribers,
+            );
+        if !done {
+            let period = self.mapping.deadline.idle_timeout() / HELD_RECHECKS;
+            self.recheck = clock::saturating_add(now, period);
+        }
+        !done
     }
 }
 
@@ -962,17 +957,16 @@ mod tests {
         }
     }
 
-    // A flow attaching to a mapping while the only other flow on it goes: either the going flow
-    // sees the new one and leaves the mapping alone, or the new flow's refresh lands after the
-    // hold. Either way, the new flow is not left on a mapping kept only for the hold.
+    // A flow attaching to a mapping while the only other flow on it goes. With no hold to speak
+    // of, the going flow may bring the deadline in to now after the new flow refreshed it: the new
+    // flow's count is what keeps the mapping from expiring under it.
     #[cfg(not(feature = "loom"))]
     #[concurrency::test]
     fn a_flow_attaching_while_the_last_other_one_goes_keeps_the_mapping() {
         use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
 
-        const HOLD: Duration = Duration::from_secs(1);
         let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
-        let pool = narrow_budget_pool().with_closed_hold(Some(HOLD));
+        let pool = narrow_budget_pool().with_closed_hold(Some(Duration::ZERO));
         let going = a_mapping(&pool, &worker);
         let mapping = going.shared();
 
@@ -982,13 +976,21 @@ mod tests {
         };
         drop(going);
         let attached = attaching.join().unwrap_or_else(|_| unreachable!());
+        // The going flow's cap can land after the new flow's refresh: the worst case, made sure of
+        // here rather than left to the scheduler.
+        mapping.deadline.cap(Duration::ZERO);
 
         assert!(
-            attached.expires_at() > clock::deadline(HOLD),
-            "a flow that attached while the last other flow on the mapping went was left on the \
-             hold"
+            !mapping.is_expired(),
+            "a flow that attached while the last other flow on the mapping went was left on an \
+             expired mapping"
         );
-        drop((attached, mapping, pool));
+        drop(attached);
+        assert!(
+            mapping.is_expired(),
+            "sanity: the last flow going applies the hold"
+        );
+        drop((mapping, pool));
     }
 
     // A new flow finding the mapping for its private tuple live, while the last other flow on it
@@ -1052,6 +1054,124 @@ mod tests {
         drop((attached, other, subscriber, pool, worker));
     }
 
+    // A flow's hold keeps its mapping past the mapping's own deadline: the reaper leaves it, and a
+    // new flow from the same private tuple still joins it (EIM).
+    #[tokio::test(start_paused = true)]
+    async fn a_held_mapping_outlives_its_deadline() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let pool = narrow_budget_pool();
+        let flow = a_mapping(&pool, &worker);
+        let mapping = flow.shared();
+
+        tokio::time::advance(pool.idle_timeout() * 2).await;
+        worker.expire_all(clock::now());
+        assert!(!mapping.is_expired(), "a held mapping expired");
+        assert_eq!(worker.timers(), 1, "the reaper of a held mapping is gone");
+        let joined = a_mapping(&pool, &worker);
+        assert!(
+            Arc::ptr_eq(&joined.shared(), &mapping),
+            "a flow from the same private tuple did not join the held mapping"
+        );
+        drop((flow, joined));
+    }
+
+    // Once the last hold goes, the mapping expires at the deadline its flow's outbound traffic gave
+    // it, and the reaper, which last found it held, takes it within 1/HELD_RECHECKS of an idle
+    // timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_mapping_goes_soon_after_its_last_flow_lets_go() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+        use net::flows::nat_state::{MappingHold, Owned};
+
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let pool = narrow_budget_pool().with_closed_hold(None);
+        let idle = pool.idle_timeout();
+        let flow = a_mapping(&pool, &worker);
+        let mapping = flow.shared();
+        let hold = MappingHold::new(flow.deadline(), Owned::new(flow));
+
+        // The flow's last outbound packet, then the flow idles on, past that deadline
+        tokio::time::advance(idle / 2).await;
+        hold.refresh();
+        let last = hold.expires_at();
+        tokio::time::advance(idle * 3 / 2).await;
+        worker.expire_all(clock::now());
+        assert!(
+            !mapping.is_expired(),
+            "sanity: the flow still holds the mapping"
+        );
+
+        drop(hold);
+        assert_eq!(
+            mapping.expires_at(),
+            last,
+            "the flow's deadline was not published"
+        );
+        assert!(
+            mapping.is_expired(),
+            "the mapping outlived its deadline once let go"
+        );
+
+        tokio::time::advance(idle / HELD_RECHECKS).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            0,
+            "the reaper did not take the mapping in time"
+        );
+        let subscriber_ip = Ipv4Addr::from(u32::try_from(BASE).unwrap_or_else(|_| unreachable!()));
+        let key = MappingKey::new(port(1), MappingScope::Independent);
+        assert!(
+            pool.subscribers()
+                .get(subscriber_ip)
+                .is_none_or(|s| s.live_mapping(&key).is_none()),
+            "the mapping is still in its subscriber's table"
+        );
+    }
+
+    // A long idle timeout spaces the reaper's looks at a held mapping far apart. Once the last flow
+    // lets go, the mapping must still go at its hold, not at the reaper's next look.
+    #[tokio::test(start_paused = true)]
+    async fn a_released_mapping_goes_at_its_hold_not_at_the_next_recheck() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+
+        const IDLE: Duration = Duration::from_hours(2);
+        const HOLD: Duration = Duration::from_mins(4);
+        let specs = vec![PoolSpec::new(vec![AddrInterval::new(BASE, BASE)], IDLE)];
+        let pool = pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| unreachable!())
+            .with_closed_hold(Some(HOLD));
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let flow = a_mapping(&pool, &worker);
+
+        // The reaper finds the mapping held past its deadline, and looks again much later
+        tokio::time::advance(IDLE).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            1,
+            "sanity: the reaper keeps a held mapping"
+        );
+        assert!(
+            IDLE / HELD_RECHECKS > HOLD * 2,
+            "sanity: the next look must be well past the hold to tell them apart"
+        );
+
+        drop(flow);
+        // Past the hold, plus a revolution of the wheel for the reaper to read the deadline again
+        tokio::time::advance(HOLD + Duration::from_secs(90)).await;
+        worker.expire_all(clock::now());
+        assert_eq!(
+            worker.timers(),
+            0,
+            "the mapping was kept until the reaper's next look, past its hold"
+        );
+    }
+
     // A configured idle timeout has no upper bound (see GH 1854), and deadlines are computed as
     // "now + timeout". We use a saturating helper to avoid overflow; make sure it doesn't regress.
     #[test]
@@ -1076,7 +1196,7 @@ mod tests {
                 &timers,
             )
             .expect("the pool has room");
-        mapping.refresh();
+        mapping.deadline().refresh();
 
         assert!(
             !mapping.is_expired(),
@@ -1154,14 +1274,12 @@ mod tests {
             .subscribers()
             .get(subscriber_ip)
             .expect("a subscriber row exists after the first mapping");
+        // A mapping does not expire while a flow holds it.
+        let flow = doomed;
+        let doomed = flow.shared();
+        drop(flow);
         assert!(
-            reap_expired_mapping(
-                &owner,
-                subscriber_ip,
-                key2,
-                &doomed.shared(),
-                expired.subscribers()
-            ),
+            reap_expired_mapping(&owner, subscriber_ip, key2, &doomed, expired.subscribers()),
             "an expired mapping should be reaped, and its reaper told it is done"
         );
         assert!(owner.live_mapping(&key2).is_none());

@@ -3,111 +3,26 @@
 
 //! Port forwarding flow state
 
-#![allow(clippy::single_match_else)]
-
 use net::buffer::PacketBufferMut;
 use net::flow_key::FlowKeyError;
-use net::flows::{FlowInfoLocked, FlowStatus};
+use net::flows::FlowStatus;
+use net::flows::nat_state::{Nat, NatFlowState, NatPort, PortFwState};
 use net::ip::UnicastIpAddr;
 use net::packet::{Packet, VpcDiscriminant};
 use net::{FlowKey, IpProtoKey};
 
-use std::fmt::Display;
 use std::num::NonZero;
-
-use concurrency::sync::{Arc, Weak};
 
 use flow_entry::flow_table::FlowInfo;
 
-use crate::common::NatAction;
-use crate::nat_flows::{NatData, packet_flow_keys};
+use crate::nat_flows::packet_flow_keys;
 use crate::portfw::PortFwEntry;
 use net::flows::ConnState;
 use net::flows::conn_tracking::advance_flow;
+use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
 use tracing::{debug, error, warn};
-
-#[derive(Debug, Clone)]
-pub struct PortFwState {
-    pub(crate) action: NatAction,
-    use_ip: UnicastIpAddr,
-    use_port: NonZero<u16>,
-    pub(crate) rule: Weak<PortFwEntry>,
-}
-impl PortFwState {
-    #[must_use]
-    pub fn new_snat(
-        use_ip: UnicastIpAddr,
-        use_port: NonZero<u16>,
-        rule: Weak<PortFwEntry>,
-    ) -> Self {
-        Self {
-            action: NatAction::SrcNat,
-            use_ip,
-            use_port,
-            rule,
-        }
-    }
-    #[must_use]
-    pub fn new_dnat(
-        use_ip: UnicastIpAddr,
-        use_port: NonZero<u16>,
-        rule: Weak<PortFwEntry>,
-    ) -> Self {
-        Self {
-            action: NatAction::DstNat,
-            use_ip,
-            use_port,
-            rule,
-        }
-    }
-    #[must_use]
-    pub fn action(&self) -> NatAction {
-        self.action
-    }
-    #[must_use]
-    pub fn use_ip(&self) -> UnicastIpAddr {
-        self.use_ip
-    }
-    #[must_use]
-    pub fn use_port(&self) -> NonZero<u16> {
-        self.use_port
-    }
-    #[must_use]
-    pub fn rule(&self) -> &Weak<PortFwEntry> {
-        &self.rule
-    }
-}
-
-impl NatData for PortFwState {
-    fn try_get(locked: &FlowInfoLocked) -> Option<&Self> {
-        locked.port_fw_data.as_deref()?.downcast_ref::<Self>()
-    }
-
-    fn try_get_mut(locked: &mut FlowInfoLocked) -> Option<&mut Self> {
-        locked.port_fw_data.as_deref_mut()?.downcast_mut::<Self>()
-    }
-
-    fn set(self, locked: &mut FlowInfoLocked) {
-        locked.port_fw_data = Some(Box::new(self));
-    }
-}
-
-impl Display for PortFwState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let dir = match self.action {
-            NatAction::DstNat => "to",
-            NatAction::SrcNat => "from",
-        };
-        write!(f, "\n        {}", self.action)?;
-        writeln!(f, " {dir} ip:{} port:{}", self.use_ip, self.use_port)?;
-        match self.rule.upgrade() {
-            Some(entry) => write!(f, "        rule: {entry}"),
-            None => write!(f, "        rule: removed"),
-        }
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PortFwKeyError {
@@ -143,32 +58,45 @@ pub(crate) fn build_portfw_flow_keys<Buf: PacketBufferMut>(
     Ok((initial_flow_key, key_reverse))
 }
 
-/// Build the port-forwarding states for the forward and reverse flows of a pair.
+/// Build the port-forwarding states for the forward and reverse flows of a pair, validated
+/// against version `version` of the table holding `entry`.
 pub(crate) fn new_port_fw_states(
-    entry: &Arc<PortFwEntry>,
+    entry: &PortFwEntry,
+    version: u64,
     dst_ip: UnicastIpAddr,
     dst_port: NonZero<u16>,
     new_dst_ip: UnicastIpAddr,
     new_dst_port: NonZero<u16>,
 ) -> (PortFwState, PortFwState) {
-    let rule = Arc::downgrade(entry);
-    let forward = PortFwState::new_dnat(new_dst_ip, new_dst_port, rule.clone());
-    let reverse = PortFwState::new_snat(dst_ip, dst_port, rule);
+    let state = |action, use_ip, use_port| PortFwState {
+        nat: Nat {
+            action,
+            use_ip,
+            use_port: NatPort::Port(use_port),
+            init_timeout: entry.init_timeout(),
+            estab_timeout: entry.estab_timeout(),
+        },
+        version,
+    };
+    let forward = state(NatAction::DstNat, new_dst_ip, new_dst_port);
+    let reverse = state(NatAction::SrcNat, dst_ip, dst_port);
     (forward, reverse)
 }
 
-/// Update a flow's port-forwarding rule for subsequent packets.
+/// Record that a port-forwarded flow was validated against version `version` of the table, where
+/// `entry` allows it: take the timeouts of `entry` for subsequent packets.
 ///
 /// Used by configuration migration and by packets that trigger stale-rule revalidation.
-pub(crate) fn reassign_port_fw_rule(flow_info: &FlowInfo, entry: &Arc<PortFwEntry>) {
-    let mut flow_info_locked = flow_info.locked.write();
-    if let Some(state) = PortFwState::try_get_mut(&mut flow_info_locked) {
-        state.rule = Arc::downgrade(entry);
+pub(crate) fn revalidate_port_fw_state(flow_info: &FlowInfo, entry: &PortFwEntry, version: u64) {
+    let mut locked = flow_info.locked.write();
+    if let NatFlowState::PortForward(state) = &mut locked.nat {
+        state.nat.init_timeout = entry.init_timeout();
+        state.nat.estab_timeout = entry.estab_timeout();
+        state.version = version;
     }
 }
 
-/// Check if the flow entry that a packet was annotated with contains any _VALID_
-/// port-forwarding state. If so, provide a clone of it.
+/// Copy the port-forwarding state of the active flow a packet was annotated with, if any.
 pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
     packet: &Packet<Buf>,
 ) -> Option<PortFwState> {
@@ -183,13 +111,9 @@ pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
     }
     // Release the guard before logging: displaying the flow takes the lock again, and a recursive
     // read blocks if a writer (flow migration) is waiting.
-    let state = {
-        let guard = flow.locked.read();
-        let Some(state) = PortFwState::try_get(&guard) else {
-            debug!("Packet flow-info does not contain port-forwarding state");
-            return None;
-        };
-        state.clone()
+    let Some(state) = flow.locked.read().nat.port_forward().copied() else {
+        debug!("Packet flow-info does not contain port-forwarding state");
+        return None;
     };
     debug!("Packet hit entry with port-forwarding state: {flow}");
     Some(state)
@@ -207,7 +131,7 @@ pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
 /// elaborate TCP state machine with ack & seqn numbers.
 pub(crate) fn refresh_port_fw_entry<Buf: PacketBufferMut>(
     packet: &Packet<Buf>,
-    entry: &PortFwEntry,
+    nat: &Nat,
     genid: i64,
 ) {
     let Some(flow) = packet.meta().flow_info.as_ref() else {
@@ -218,8 +142,8 @@ pub(crate) fn refresh_port_fw_entry<Buf: PacketBufferMut>(
     // connection was reset or closed, invalidate the flows in both directions. In either case,
     // the packet is let through.
     let new_status = advance_flow(packet, flow, |status| match status {
-        ConnState::Established => Some(entry.estab_timeout()),
-        _ => Some(entry.init_timeout()),
+        ConnState::Established => Some(nat.estab_timeout),
+        _ => Some(nat.init_timeout),
     });
 
     if new_status.is_some_and(|status| !status.is_terminal()) {

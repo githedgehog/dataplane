@@ -5,9 +5,12 @@
 
 use crate::FlowKey;
 use crate::flows::FlowInfoFlags;
+use crate::flows::conn_tracking::SynProxyState;
 use crate::flows::flow_info::{FlowInfo, FlowInfoError, FlowStatus};
+use crate::tcp::TcpMss;
 use bolero::TypeGenerator;
 use clock::Duration;
+use concurrency::sync::Arc;
 
 #[derive(Debug, Clone, Copy, TypeGenerator)]
 struct Millis(u16);
@@ -527,4 +530,43 @@ fn the_destination_vpc_is_remembered() {
                 );
             });
         });
+}
+
+// The packet path refreshes the half a packet hits only; the other half must not expire under it.
+#[test]
+fn the_halves_of_a_pair_share_their_state() {
+    let start = clock::now();
+    let (one, two) = FlowInfo::related_pair(
+        start + Duration::from_secs(1),
+        key(1),
+        FlowInfoFlags::INITIATOR,
+        key(2),
+        FlowInfoFlags::default(),
+    )
+    .unwrap_or_else(|_| unreachable!());
+    assert!(one.reset_expiry_unchecked(Duration::from_hours(1)).is_ok());
+    assert_eq!(
+        two.expires_at(),
+        one.expires_at(),
+        "the halves expire apart"
+    );
+    assert!(two.expires_at() >= start + Duration::from_hours(1));
+    assert!(
+        one.conn_state()
+            .zip(two.conn_state())
+            .is_some_and(|(a, b)| a.is_shared_with(b))
+    );
+    let mss = TcpMss::new(1460).unwrap_or_else(|_| unreachable!());
+    one.set_syn_proxy(Arc::new(SynProxyState::new(100, 1000, mss, 1024)));
+    assert!(
+        one.syn_proxy()
+            .zip(two.syn_proxy())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    );
+
+    let single = FlowInfo::new(key(3), start + Duration::from_secs(1));
+    single.extend_expiry_unchecked(Duration::from_secs(1));
+    assert_eq!(single.expires_at(), start + Duration::from_secs(2));
+    assert!(single.conn_state().is_none());
+    assert!(single.syn_proxy().is_none());
 }

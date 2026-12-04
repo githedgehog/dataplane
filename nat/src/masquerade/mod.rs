@@ -7,7 +7,6 @@ pub(crate) mod apalloc;
 mod flows;
 pub(crate) mod icmp_handling;
 mod nf;
-mod packet;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -21,7 +20,6 @@ pub use allocator_writer::MasqueradeConfig;
 pub use allocator_writer::{NatAllocatorReader, NatAllocatorReaderFactory, NatAllocatorWriter};
 pub use apalloc::MasqueradeUsage;
 pub use nf::Masquerade;
-pub(crate) use state::MasqueradeState;
 #[cfg(test)]
 pub(crate) use tests::probe;
 

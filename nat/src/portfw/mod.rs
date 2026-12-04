@@ -7,13 +7,12 @@ mod flow_state;
 mod flows;
 pub(crate) mod icmp_handling;
 mod nf;
-mod packet;
 mod portfwtable;
 #[cfg(test)]
 mod tests;
 
 // re-exports
-pub use flow_state::PortFwState;
+pub use net::flows::nat_state::PortFwState;
 pub use nf::PortForwarder;
 pub use portfwtable::PortFwTableError;
 pub use portfwtable::access::{

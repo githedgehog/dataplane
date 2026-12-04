@@ -53,16 +53,18 @@ use clock::Duration;
 #[cfg_attr(not(feature = "shuttle"), allow(unused_imports))]
 use concurrency::thread::BuilderExt;
 use net::FlowKey;
-use net::flows::{ExtractRef, FlowInfo, FlowInfoFlags};
-use std::fmt;
+use net::flows::nat_state::{
+    MappingDeadline, MappingHold, MasqueradeState, Nat, NatAction, NatFlowState, NatPort, Owned,
+};
+use net::flows::{FlowInfo, FlowInfoFlags};
+use net::ip::UnicastIpAddr;
+use std::net::Ipv4Addr;
 
-/// Stub [`FlowInfoItem`] payload: a single `Arc<AtomicU8>` that all flows
-/// share within one scenario. The blanket
-/// `impl<T> FlowInfoItem for T where T: Debug + Send + Sync + 'static + Display`
-/// picks this up automatically — no explicit trait impl needed.
+/// Stub payload: a single `Arc<AtomicU8>` that all flows share within one
+/// scenario, kept as the opaque owner of a masquerade mapping hold.
 ///
-/// Purpose: exercise the `RwLock`-guarded `FlowInfoLocked` + `Box<dyn
-/// FlowInfoItem>` plus `extract_ref` path. The shared inner atomic is a
+/// Purpose: exercise the `RwLock`-guarded `FlowInfoLocked` plus the
+/// type-erased `Owned` downcast path. The shared inner atomic is a
 /// `concurrency::sync` atomic, so it is the one piece of state a model
 /// checker definitely sees regardless of which flow a worker hits — it
 /// concentrates the race signal.
@@ -74,11 +76,6 @@ use std::fmt;
 #[derive(Debug)]
 struct StubItem {
     status: Arc<AtomicU8>,
-}
-impl fmt::Display for StubItem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "stub({})", self.status.load(Ordering::Relaxed))
-    }
 }
 
 const STATE_COUNT: u8 = 10;
@@ -182,15 +179,43 @@ fn insert_flows(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<Ato
         // flippers have something to race on.
         {
             let mut guard = fi.locked.write();
-            guard.masquerade_data = Some(Box::new(StubItem {
+            // The stub only stands in for NAT state behind the lock.
+            let owner = Owned::new(StubItem {
                 status: stub_status.clone(),
-            }));
+            });
+            guard.nat = NatFlowState::Masquerade(MasqueradeState {
+                nat: Nat {
+                    action: NatAction::SrcNat,
+                    use_ip: UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
+                    use_port: NatPort::Identifier(1),
+                    init_timeout: Duration::from_secs(60),
+                    estab_timeout: Duration::from_secs(60),
+                },
+                mapping: Some(MappingHold::new(
+                    MappingDeadline::new(Duration::from_secs(60)),
+                    owner,
+                )),
+            });
         }
         let _ = table.insert_from_arc(&fi);
     }
 }
 
 /// Apply one [`Op`] across the whole key set.
+/// The stub a flow's NAT state stands in for, if any.
+trait Stubbed {
+    fn stub(&self) -> Option<&StubItem>;
+}
+
+impl Stubbed for NatFlowState {
+    fn stub(&self) -> Option<&StubItem> {
+        match self {
+            NatFlowState::Masquerade(state) => state.mapping.as_ref()?.owner::<StubItem>(),
+            _ => None,
+        }
+    }
+}
+
 fn apply_op(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<AtomicU8>, op: Op) {
     match op {
         Op::Insert => {
@@ -224,12 +249,7 @@ fn apply_op(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<AtomicU
         Op::ReadStubStatus => {
             for k in keys {
                 if let Some(fi) = table.lookup(k)
-                    && let Some(stub) = fi
-                        .locked
-                        .read()
-                        .masquerade_data
-                        .as_ref()
-                        .extract_ref::<StubItem>()
+                    && let Some(stub) = fi.locked.read().nat.stub()
                 {
                     // The shared status is only ever advanced within
                     // 0..STATE_COUNT; an out-of-range byte means a torn write
@@ -242,12 +262,7 @@ fn apply_op(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<AtomicU
         Op::AdvanceStatus => {
             for k in keys {
                 if let Some(fi) = table.lookup(k)
-                    && let Some(stub) = fi
-                        .locked
-                        .read()
-                        .masquerade_data
-                        .as_ref()
-                        .extract_ref::<StubItem>()
+                    && let Some(stub) = fi.locked.read().nat.stub()
                 {
                     // Advance the shared status one step, modelling a packet
                     // driving the NAT state machine via this flow.
@@ -327,7 +342,7 @@ impl Scenario {
                 );
             }
             let guard = v.locked.read();
-            if let Some(stub) = guard.masquerade_data.as_ref().extract_ref::<StubItem>() {
+            if let Some(stub) = guard.nat.stub() {
                 let s = stub.status.load(Ordering::Relaxed);
                 assert!(s < STATE_COUNT, "stub status out of range: {s}");
             }

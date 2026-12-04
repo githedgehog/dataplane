@@ -18,7 +18,8 @@ use timer_wheel::TimerRef;
 use tracing::debug;
 
 use super::conn_tracking::SynProxyState;
-use super::{AtomicConnState, AtomicInstant, FlowInfoItem};
+use super::nat_state::NatFlowState;
+use super::{AtomicConnState, AtomicInstant};
 use crate::FlowKey;
 use crate::tcp::TcpFlags;
 
@@ -176,15 +177,13 @@ impl FlowInfoFlags {
     }
 }
 
-// We need NAT information to use downcast to avoid circular dependencies between crates.
+/// The state of a flow behind its lock: where it goes, and the NAT stage that created it.
 #[derive(Debug, Default)]
+#[repr(C)]
 pub struct FlowInfoLocked {
     pub dst_vpcd: Option<VpcDiscriminant>,
-    pub masquerade_data: Option<Box<dyn FlowInfoItem>>,
-    pub port_fw_data: Option<Box<dyn FlowInfoItem>>,
-    pub static_nat_data: Option<Box<dyn FlowInfoItem>>,
-    // Data for flows tracked without NAT, required for flow-scoped user ACL rules
-    pub tracked_data: Option<Box<dyn FlowInfoItem>>,
+    /// Inline: the packet path reads it on every packet, so it must not be a pointer away.
+    pub nat: NatFlowState,
 }
 
 /// Object that represents a flow of packets.
@@ -193,29 +192,56 @@ pub struct FlowInfoLocked {
 /// the flow table gets a key automatically. `genid` is the last generation id where
 /// this flow is valid (accepted by the flow-filter). As such, it increases on config
 /// changes (if the flow is acceptable under a new configuration), or the flow should
-/// no longer have status `Active`. `conn_state` is the status of the connection that a pair of
-/// related flows tracks, shared by the two flows of the pair; flows outside a pair have none.
+/// no longer have status `Active`. The two flows of a related pair share a [`PairState`]: the
+/// status of the connection they track, their expiry, and the SYN proxy's state if it set the
+/// connection up; flows outside a pair have none of these.
+///
+/// # Layout
+///
+/// The pipeline runs each stage over a whole burst before the next, so every stage that reads a
+/// field on a cold line of its own waits for DRAM again. The fields every packet reads therefore
+/// come first, in the [`HOT_BYTES`](Self::HOT_BYTES) that share a cache line with the `Arc` counts
+/// the flow lookup has just touched; the state read by some stages follows, and what only the
+/// control plane and expiry read comes last. (The allocator only promises 16-byte alignment, so
+/// those 64 bytes may straddle two adjacent lines.)
 #[derive(Debug)]
+#[repr(C)]
 pub struct FlowInfo {
-    expires_at: AtomicInstant,
-    flowkey: FlowKey,
-    genid: AtomicI64,
+    // Hot: read by the stages on every packet.
     status: AtomicFlowStatus,
     flags: FlowInfoFlags,
-    conn_state: Option<AtomicConnState>,
+    genid: AtomicI64,
+    pair: Option<Arc<PairState>>,
+    /// The expiry of a flow outside a pair. A flow in a pair expires with its pair.
+    expires_at: AtomicInstant,
+    // Warm: read by the stages that use it.
+    pub locked: RwLock<FlowInfoLocked>,
+    // Cold.
     // TCP flags of the segment that created the flow, see [`FlowInfo::opening_tcp_flags`]
     opening_tcp_flags: OnceLock<TcpFlags>,
-    // State of a connection set up through the SYN proxy, see [`FlowInfo::syn_proxy`]
-    syn_proxy: OnceLock<Arc<SynProxyState>>,
-    pub locked: RwLock<FlowInfoLocked>,
     pub related: Option<Weak<FlowInfo>>,
     /// The expiry timer of this flow, once the flow is in a table.
     timer: Mutex<Option<TimerRef>>,
+    flowkey: FlowKey,
 }
 
-// TODO: We need a way to stuff an Arc<FlowInfo> into the packet
-// meta data.  That means this has to move to net or we need a generic
-// meta data extension method.
+/// What the two flows of a related pair share: one line, for the packet path to read and write,
+/// whichever half a packet hits.
+#[derive(Debug)]
+pub struct PairState {
+    conn_state: AtomicConnState,
+    /// When both halves expire. A packet on either half keeps the pair alive.
+    expires_at: AtomicInstant,
+    /// State of a connection set up through the SYN proxy, see [`FlowInfo::syn_proxy`]
+    syn_proxy: OnceLock<Arc<SynProxyState>>,
+}
+
+impl FlowInfo {
+    /// The bytes after an `Arc`'s two counts that are still in its first cache line: where the
+    /// fields every packet reads have to be.
+    pub const HOT_BYTES: usize = 64 - 2 * size_of::<usize>();
+}
+
 impl FlowInfo {
     #[must_use]
     pub fn new(flowkey: FlowKey, expires_at: Instant) -> Self {
@@ -225,9 +251,8 @@ impl FlowInfo {
             genid: AtomicI64::new(0),
             status: AtomicFlowStatus::from(FlowStatus::Detached),
             flags: FlowInfoFlags::default(),
-            conn_state: None,
+            pair: None,
             opening_tcp_flags: OnceLock::new(),
-            syn_proxy: OnceLock::new(),
             locked: RwLock::new(FlowInfoLocked::default()),
             related: None,
             timer: Mutex::new(None),
@@ -251,9 +276,9 @@ impl FlowInfo {
         self.flags
     }
 
-    /// Set the connection status of a flow
-    fn set_conn_state(mut self, conn_state: AtomicConnState) -> Self {
-        self.conn_state = Some(conn_state);
+    /// Make a flow one half of a pair
+    fn set_pair(mut self, pair: Arc<PairState>) -> Self {
+        self.pair = Some(pair);
         self
     }
 
@@ -261,7 +286,21 @@ impl FlowInfo {
     /// of a pair built with [`FlowInfo::related_pair`] share it.
     #[must_use]
     pub fn conn_state(&self) -> Option<&AtomicConnState> {
-        self.conn_state.as_ref()
+        self.pair.as_deref().map(|pair| &pair.conn_state)
+    }
+
+    /// Where the state shared with the other half of the pair lives, if the flow is in a pair: for
+    /// a caller that prefetches it. Reading through it is not supported.
+    #[must_use]
+    pub fn pair_ptr(&self) -> Option<*const u8> {
+        self.pair.as_ref().map(|pair| Arc::as_ptr(pair).cast())
+    }
+
+    /// The deadline this flow expires at: its pair's, or its own.
+    fn deadline(&self) -> &AtomicInstant {
+        self.pair
+            .as_deref()
+            .map_or(&self.expires_at, |pair| &pair.expires_at)
     }
 
     #[must_use]
@@ -295,16 +334,20 @@ impl FlowInfo {
     /// The state of the connection, if the SYN proxy set it up. Both flows of the pair share it.
     #[must_use]
     pub fn syn_proxy(&self) -> Option<&Arc<SynProxyState>> {
-        self.syn_proxy.get()
+        self.pair.as_deref().and_then(|pair| pair.syn_proxy.get())
     }
 
-    /// Record that the SYN proxy set up the connection of this flow, see [`FlowInfo::syn_proxy`].
+    /// Record that the SYN proxy set up the connection of the pair this flow belongs to, for both
+    /// halves, see [`FlowInfo::syn_proxy`].
     ///
-    /// Call this at most once per flow, before inserting the flow into a flow table, so that all
-    /// lookups see the state.
+    /// Call this at most once per pair, on either half, before inserting the pair into a flow
+    /// table, so that all lookups see the state. A flow outside a pair cannot hold the state.
     pub fn set_syn_proxy(&self, state: Arc<SynProxyState>) {
-        let result = self.syn_proxy.set(state);
-        debug_assert!(result.is_ok(), "SYN proxy state set twice for a flow");
+        let result = self.pair.as_deref().map(|pair| pair.syn_proxy.set(state));
+        debug_assert!(
+            matches!(result, Some(Ok(()))),
+            "SYN proxy state set twice for a pair, or for a flow outside a pair"
+        );
     }
 
     #[must_use]
@@ -348,7 +391,8 @@ impl FlowInfo {
     /// So, there is a chicken-and-egg problem which cannot be solved with safe code.
     ///
     /// This associated function creates a pair of related `FlowInfo`s by construction. Both share
-    /// the same connection status, starting as one-way. The intended usage is
+    /// the same connection status, starting as one-way, and the same expiry: a packet on either
+    /// half extends both, and they expire together. The intended usage is
     /// to call this function when a couple of related flow entries are needed and later insert them in the
     /// flow-table.
     ///
@@ -375,7 +419,11 @@ impl FlowInfo {
             ));
         }
 
-        let conn_state = AtomicConnState::new();
+        let pair = Arc::new(PairState {
+            conn_state: AtomicConnState::new(),
+            expires_at: AtomicInstant::new(expires_at),
+            syn_proxy: OnceLock::new(),
+        });
         let mut one: Arc<MaybeUninit<Self>> = Arc::new_uninit();
         let mut two: Arc<MaybeUninit<Self>> = Arc::new_uninit();
 
@@ -397,13 +445,13 @@ impl FlowInfo {
             one_p.write(
                 FlowInfo::new(key1, expires_at)
                     .set_flags(flags1)
-                    .set_conn_state(conn_state.clone())
+                    .set_pair(pair.clone())
                     .set_related(two_weak),
             );
             two_p.write(
                 FlowInfo::new(key2, expires_at)
                     .set_flags(flags2)
-                    .set_conn_state(conn_state)
+                    .set_pair(pair)
                     .set_related(one_weak),
             );
             // turn back into Arc's
@@ -411,8 +459,9 @@ impl FlowInfo {
         }
     }
 
+    /// When the flow expires; for a flow in a pair, when the pair does.
     pub fn expires_at(&self) -> Instant {
-        self.expires_at.load(Ordering::Relaxed)
+        self.deadline().load(Ordering::Relaxed)
     }
 
     /// Extend the expiry of the flow if it is not expired.
@@ -436,7 +485,7 @@ impl FlowInfo {
     /// This method is thread-safe.
     ///
     pub fn extend_expiry_unchecked(&self, duration: Duration) {
-        self.expires_at.fetch_add(duration, Ordering::Relaxed);
+        self.deadline().fetch_add(duration, Ordering::Relaxed);
     }
 
     /// Reset the expiry of the flow if it is not expired.
@@ -472,7 +521,7 @@ impl FlowInfo {
     pub fn reset_expiry_unchecked(&self, duration: Duration) -> Result<(), FlowInfoError> {
         let new = clock::deadline(duration);
         // Acquire: see cap_expiry().
-        let previous = self.expires_at.fetch_max(new, Ordering::Acquire);
+        let previous = self.deadline().fetch_max(new, Ordering::Acquire);
         if previous > new {
             return Err(FlowInfoError::TimeoutUnchanged);
         }
@@ -495,7 +544,7 @@ impl FlowInfo {
         // Release, paired with the Acquire in reset_expiry_unchecked(): the extension and the cap
         // are read-modify-writes of the one deadline, so whichever lands second sees the first,
         // and the extender sees what the capper stored before capping.
-        self.expires_at
+        self.deadline()
             .fetch_min(clock::deadline(duration), Ordering::Release);
     }
 
@@ -629,5 +678,31 @@ mod contract {
                 _ => unreachable!(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod layout {
+    use super::*;
+    use core::mem::offset_of;
+
+    /// Every field every packet reads fits after the `Arc` counts in their cache line.
+    #[test]
+    fn the_hot_fields_share_the_first_cache_line() {
+        let hot_end = [
+            offset_of!(FlowInfo, status) + size_of::<AtomicFlowStatus>(),
+            offset_of!(FlowInfo, flags) + size_of::<FlowInfoFlags>(),
+            offset_of!(FlowInfo, genid) + size_of::<AtomicI64>(),
+            offset_of!(FlowInfo, pair) + size_of::<Option<Arc<PairState>>>(),
+            offset_of!(FlowInfo, expires_at) + size_of::<AtomicInstant>(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or_default();
+        assert!(
+            hot_end <= FlowInfo::HOT_BYTES,
+            "the hot fields end at byte {hot_end}, past the {} that share the Arc counts' line",
+            FlowInfo::HOT_BYTES
+        );
     }
 }

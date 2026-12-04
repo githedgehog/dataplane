@@ -3,13 +3,13 @@
 
 //! Helpers to create NAT flow pairs
 
-use super::NatData;
 use concurrency::sync::Arc;
 use flow_entry::flow_table::WorkerFlowTable;
 use flow_entry::flow_table::table::{FlowTableError, PairInsertion};
 use net::FlowKey;
 use net::buffer::PacketBufferMut;
 use net::flow_key::FlowKeyError;
+use net::flows::nat_state::NatFlowState;
 use net::flows::{FlowInfo, FlowInfoError};
 use net::packet::{Packet, PacketMeta, VpcDiscriminant};
 use std::time::Duration;
@@ -35,9 +35,9 @@ pub(crate) fn packet_flow_keys<Buf: PacketBufferMut>(
 }
 
 /// One half of a pair of flows to install.
-pub(crate) struct HalfFlow<S> {
+pub(crate) struct HalfFlow {
     pub(crate) key: FlowKey,
-    pub(crate) state: S,
+    pub(crate) state: NatFlowState,
     pub(crate) dst_vpcd: VpcDiscriminant,
 }
 
@@ -65,10 +65,9 @@ impl NewFlow {
         }
     }
 
-    /// Run `f` on the state of type `S` of the forward flow, if it has one.
-    pub(crate) fn with_state<S: NatData, R>(&self, f: impl FnOnce(&S) -> R) -> Option<R> {
-        let locked = self.flow().locked.read();
-        S::try_get(&locked).map(f)
+    /// Run `f` on the NAT state of the forward flow.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&NatFlowState) -> Option<R>) -> Option<R> {
+        f(&self.flow().locked.read().nat)
     }
 }
 
@@ -86,10 +85,10 @@ pub(crate) enum InstallError {
     Flow(#[from] FlowInfoError),
 }
 
-fn set_up_flow<S: NatData>(flow: &FlowInfo, state: S, dst_vpcd: VpcDiscriminant) {
+fn set_up_flow(flow: &FlowInfo, state: NatFlowState, dst_vpcd: VpcDiscriminant) {
     debug!("Setting up flow state: {} -> {state}", flow.flowkey());
     let mut locked = flow.locked.write();
-    state.set(&mut locked);
+    locked.nat = state;
     locked.dst_vpcd = Some(dst_vpcd);
 }
 
@@ -100,12 +99,12 @@ fn set_up_flow<S: NatData>(flow: &FlowInfo, state: S, dst_vpcd: VpcDiscriminant)
 /// before insertion. It returns the generation to give the pair, or `None` to refuse the pair.
 ///
 /// If the table already holds a flow with the forward key, return this flow instead.
-pub(crate) fn install_pair<S: NatData>(
+pub(crate) fn install_pair(
     table: &WorkerFlowTable,
     meta: &PacketMeta,
     timeout: Duration,
-    forward: HalfFlow<S>,
-    reverse: HalfFlow<S>,
+    forward: HalfFlow,
+    reverse: HalfFlow,
     admit: impl FnOnce() -> Option<i64>,
 ) -> Result<NewFlow, InstallError> {
     let (forward_flow, reverse_flow) = FlowInfo::related_pair(
@@ -121,10 +120,10 @@ pub(crate) fn install_pair<S: NatData>(
     if let Some(flags) = meta.tcp_flags {
         forward_flow.set_opening_tcp_flags(flags);
     }
-    // Both flows of a connection set up by the SYN proxy translate its sequence numbers
+    // Both flows of a connection set up by the SYN proxy translate its sequence numbers: they
+    // share the state through their pair
     if let Some(state) = &meta.syn_proxy {
         forward_flow.set_syn_proxy(state.clone());
-        reverse_flow.set_syn_proxy(state.clone());
     }
 
     // Claim both keys before exposing either half to lookups or competing creators.

@@ -145,6 +145,14 @@ mod test {
     use tracing_test::traced_test;
 
     fn build_sample_port_forwarding_rule(dst_port: u16) -> PortFwEntry {
+        build_sample_rule_with_timeouts(dst_port, None, None)
+    }
+
+    fn build_sample_rule_with_timeouts(
+        dst_port: u16,
+        init_timeout: Option<Duration>,
+        estab_timeout: Option<Duration>,
+    ) -> PortFwEntry {
         let key = PortFwKey::new(
             VpcDiscriminant::VNI(2000.try_into().unwrap()),
             NextHeader::TCP,
@@ -156,8 +164,8 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (dst_port, dst_port),
             (22, 22),
-            None,
-            None,
+            init_timeout,
+            estab_timeout,
         )
         .unwrap()
     }
@@ -200,14 +208,13 @@ mod test {
         bolero::check!()
             .with_type::<(u16, u16)>()
             .for_each(|&(initial, established)| {
+                let init = Duration::from_secs(u64::from(initial) + 1);
+                let estab = Duration::from_secs(u64::from(established) + 3);
+                let one = Duration::from_secs(1);
                 let rules = [
-                    build_sample_port_forwarding_rule(22),
-                    build_sample_port_forwarding_rule(22),
+                    build_sample_rule_with_timeouts(22, Some(init), Some(estab)),
+                    build_sample_rule_with_timeouts(22, Some(init + one), Some(estab + one)),
                 ];
-                rules[0].set_init_timeout(Duration::from_secs(u64::from(initial) + 1));
-                rules[0].set_estab_timeout(Duration::from_secs(u64::from(established) + 3));
-                rules[1].set_init_timeout(rules[0].init_timeout() + Duration::from_secs(1));
-                rules[1].set_estab_timeout(rules[0].estab_timeout() + Duration::from_secs(1));
                 let before = rules
                     .each_ref()
                     .map(|rule| (rule.init_timeout(), rule.estab_timeout()));
@@ -227,9 +234,11 @@ mod test {
     #[test]
     fn rejected_ruleset_preserves_published_timeouts() {
         let original = build_sample_port_forwarding_rule(22);
-        let replacement = build_sample_port_forwarding_rule(22);
-        replacement.set_init_timeout(original.init_timeout() + Duration::from_secs(1));
-        replacement.set_estab_timeout(original.estab_timeout() + Duration::from_secs(1));
+        let replacement = build_sample_rule_with_timeouts(
+            22,
+            Some(original.init_timeout() + Duration::from_secs(1)),
+            Some(original.estab_timeout() + Duration::from_secs(1)),
+        );
         let mut conflicting = build_sample_port_forwarding_rule(22);
         conflicting.int_prefix = "192.168.1.2/32".parse().unwrap();
         let rules = [original.clone(), replacement, conflicting];
@@ -304,30 +313,81 @@ mod test {
         assert!(weak.upgrade().is_none());
     }
 
+    // Flows copy the timeouts of their rule, and only take new ones when the table's version
+    // changes. So a timeout change must bump the version, and must not reach the rules the
+    // caller installed before.
+    #[test]
+    fn a_timeout_change_takes_a_table_update() {
+        let mut writer = PortFwTableWriter::new();
+        let reader = writer.reader();
+        let rule = build_sample_port_forwarding_rule(22);
+        writer.update_table(std::slice::from_ref(&rule)).unwrap();
+        let version = reader.enter().unwrap().version();
+        let installed = (rule.init_timeout(), rule.estab_timeout());
+
+        let changed = build_sample_rule_with_timeouts(
+            22,
+            Some(installed.0 + Duration::from_secs(1)),
+            Some(installed.1 + Duration::from_secs(1)),
+        );
+        writer.update_table(std::slice::from_ref(&changed)).unwrap();
+
+        let table = reader.enter().unwrap();
+        let stored = table.lookup_rule(&rule).unwrap();
+        assert_eq!(
+            (stored.init_timeout(), stored.estab_timeout()),
+            (changed.init_timeout(), changed.estab_timeout())
+        );
+        assert_ne!(
+            table.version(),
+            version,
+            "the update did not bump the version"
+        );
+        assert_eq!(
+            (rule.init_timeout(), rule.estab_timeout()),
+            installed,
+            "the update changed the caller's rule"
+        );
+    }
+
+    // Flows on an unchanged table keep the fast path
+    #[test]
+    fn an_unchanged_ruleset_keeps_the_version() {
+        let mut writer = PortFwTableWriter::new();
+        let reader = writer.reader();
+        let rules = [
+            build_sample_port_forwarding_rule(1),
+            build_sample_port_forwarding_rule(2),
+        ];
+        writer.update_table(&rules).unwrap();
+        let version = reader.enter().unwrap().version();
+
+        writer.update_table(&rules).unwrap();
+        assert_eq!(reader.enter().unwrap().version(), version);
+
+        writer.update_table(&rules[..1]).unwrap();
+        assert_ne!(reader.enter().unwrap().version(), version);
+    }
+
     #[test]
     #[cfg_attr(not(emulated), traced_test)]
-    fn test_port_forwarding_access_modify_rules_keeps_refs() {
+    fn test_port_forwarding_access_modify_rules() {
         let mut pfw_table_w = PortFwTableWriter::new();
         let reader = pfw_table_w.reader();
         let rule = build_sample_port_forwarding_rule(22);
-
-        let weak;
 
         // add a ruleset with one rule
         pfw_table_w
             .update_table(std::slice::from_ref(&rule))
             .unwrap();
-        if let Some(pfwtable) = reader.enter() {
-            assert!(pfwtable.contains_rule(&rule));
-            weak = pfwtable.lookup_rule_ref(&rule).unwrap();
-            assert!(weak.upgrade().is_some());
-        } else {
-            unreachable!()
-        }
+        assert!(reader.enter().unwrap().contains_rule(&rule));
 
-        // update the original rule and add it again but with distinct timeouts
-        rule.set_init_timeout(Duration::from_secs(10));
-        rule.set_estab_timeout(Duration::from_secs(123));
+        // add the same rule again but with distinct timeouts
+        let rule = build_sample_rule_with_timeouts(
+            22,
+            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(123)),
+        );
 
         // check that rule has been changed
         pfw_table_w
@@ -339,8 +399,6 @@ mod test {
             assert_eq!(stored.init_timeout(), rule.init_timeout());
             assert_eq!(stored.estab_timeout(), rule.estab_timeout());
         }
-        // reference has not been dropped
-        assert!(weak.upgrade().is_some());
     }
 
     #[test]
@@ -379,9 +437,11 @@ mod test {
         let r4 = build_sample_port_forwarding_rule(4); // FIXME: test key collisions
 
         // modify rule r2
-        let r2mod = r2.clone();
-        r2mod.set_init_timeout(Duration::from_mins(10));
-        r2mod.set_estab_timeout(Duration::from_hours(2));
+        let r2mod = build_sample_rule_with_timeouts(
+            2,
+            Some(Duration::from_mins(10)),
+            Some(Duration::from_hours(2)),
+        );
 
         // update the table with [r2mod, r3, r4]
         pfwt_w
@@ -397,7 +457,7 @@ mod test {
             assert!(pfwtable.contains_rule(&r4), "Should remain");
 
             assert!(w1.upgrade().is_none());
-            assert!(w2.upgrade().is_some());
+            assert!(w2.upgrade().is_none(), "modified, so replaced");
             assert!(w3.upgrade().is_some());
         }
     }

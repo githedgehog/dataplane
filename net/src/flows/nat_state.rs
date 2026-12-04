@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Open Network Fabric Authors
+
+//! The NAT state carried by a flow.
+//!
+//! A flow is created by one NAT stage (masquerade, port forwarding, static NAT, or plain tracking)
+//! and carries that stage's state inline, in [`NatFlowState`]: no separate allocation for the
+//! packet path to chase. A masquerade mapping, which belongs to the NAT crate, is kept here only as
+//! an opaque owner the packet path does not follow.
+
+use crate::flows::atomic_instant::AtomicInstant;
+use crate::ip::UnicastIpAddr;
+use crate::tcp::port::TcpPort;
+use crate::udp::port::UdpPort;
+use concurrency::sync::Arc;
+use concurrency::sync::atomic::Ordering;
+use std::any::Any;
+use std::fmt::{self, Debug};
+use std::num::NonZero;
+use std::time::Duration;
+
+/// A type to represent a NAT action
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NatAction {
+    DstNat,
+    SrcNat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum NatPortError {
+    #[error("invalid port ({0})")]
+    InvalidPort(u16),
+    #[error("wrong type (port/identfier {0})")]
+    WrongType(u16),
+}
+
+/// A type to represent L4 ports (TCP/UDP) or identifier (ICMP v4, v6) usable in NAT.
+#[cfg_attr(any(test, feature = "bolero"), derive(bolero::TypeGenerator))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NatPort {
+    Port(NonZero<u16>),
+    Identifier(u16),
+}
+
+impl NatPort {
+    #[must_use]
+    pub fn new_port(port: NonZero<u16>) -> NatPort {
+        NatPort::Port(port)
+    }
+
+    /// A port from a raw value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NatPortError::InvalidPort`] for port 0.
+    pub fn new_port_checked(port: u16) -> Result<NatPort, NatPortError> {
+        NonZero::new(port).map_or(Err(NatPortError::InvalidPort(port)), |port| {
+            Ok(NatPort::Port(port))
+        })
+    }
+
+    #[must_use]
+    pub fn new_identifier(port: u16) -> NatPort {
+        NatPort::Identifier(port)
+    }
+
+    #[must_use]
+    pub fn as_u16(self) -> u16 {
+        match self {
+            NatPort::Port(port) => port.into(),
+            NatPort::Identifier(port) => port,
+        }
+    }
+}
+
+impl From<TcpPort> for NatPort {
+    fn from(port: TcpPort) -> Self {
+        Self::new_port(port.into())
+    }
+}
+
+impl TryFrom<NatPort> for TcpPort {
+    type Error = NatPortError;
+
+    fn try_from(port: NatPort) -> Result<Self, Self::Error> {
+        match port {
+            NatPort::Port(port) => Ok(TcpPort::new(port)),
+            NatPort::Identifier(id) => Err(NatPortError::WrongType(id)),
+        }
+    }
+}
+
+impl From<UdpPort> for NatPort {
+    fn from(port: UdpPort) -> Self {
+        Self::new_port(port.into())
+    }
+}
+
+impl TryFrom<NatPort> for UdpPort {
+    type Error = NatPortError;
+
+    fn try_from(port: NatPort) -> Result<Self, Self::Error> {
+        match port {
+            NatPort::Port(port) => Ok(UdpPort::new(port)),
+            NatPort::Identifier(id) => Err(NatPortError::WrongType(id)),
+        }
+    }
+}
+
+impl TryFrom<NatPort> for NonZero<u16> {
+    type Error = NatPortError;
+
+    fn try_from(port: NatPort) -> Result<Self, Self::Error> {
+        port.as_u16()
+            .try_into()
+            .map_err(|_| NatPortError::InvalidPort(port.as_u16()))
+    }
+}
+
+impl From<NatPort> for u16 {
+    fn from(port: NatPort) -> Self {
+        port.as_u16()
+    }
+}
+
+/// Something a flow keeps alive for the NAT crate, without knowing or touching it.
+pub struct Owned(Box<dyn Any + Send + Sync>);
+
+impl Owned {
+    /// Keep `value` alive for as long as the flow lives.
+    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+        Self(Box::new(value))
+    }
+
+    /// The value, if it is a `T`.
+    #[must_use]
+    pub fn get<T: Any>(&self) -> Option<&T> {
+        self.0.downcast_ref()
+    }
+}
+
+impl Debug for Owned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Owned(..)")
+    }
+}
+
+/// The deadline of a masquerade mapping, shared between the mapping and the flows holding it.
+///
+/// The packet path does not touch it. Each flow keeps its own outbound deadline (see
+/// [`MappingHold`]) and publishes it here when it lets go of the mapping, and the mapping does not
+/// expire while any flow holds it (the NAT crate counts them). So outbound traffic still keeps the
+/// mapping alive (RFC 4787 REQ-6), without every packet writing a line of its own, shared with
+/// every flow on the mapping.
+#[derive(Debug, Clone)]
+pub struct MappingDeadline {
+    expires_at: Arc<AtomicInstant>,
+    idle_timeout: Duration,
+}
+
+impl MappingDeadline {
+    /// A mapping deadline `idle_timeout` from now.
+    #[must_use]
+    pub fn new(idle_timeout: Duration) -> Self {
+        // An AtomicInstant cannot go below the instant it starts from: an earlier one is stored as
+        // that instant. A deadline can be brought in (see `cap`), so start from now.
+        let expires_at = AtomicInstant::new(clock::now());
+        expires_at.store(clock::deadline(idle_timeout), Ordering::Relaxed);
+        Self {
+            expires_at: Arc::new(expires_at),
+            idle_timeout,
+        }
+    }
+
+    /// When the mapping expires, if no flow holds it by then.
+    #[must_use]
+    pub fn expires_at(&self) -> std::time::Instant {
+        self.expires_at.load(Ordering::Relaxed)
+    }
+
+    /// How long the mapping lives once idle.
+    #[must_use]
+    pub fn idle_timeout(&self) -> Duration {
+        self.idle_timeout
+    }
+
+    /// Push the deadline to `idle_timeout` from now (a new flow joining the mapping). Several
+    /// threads may do so at once, and the deadline must never go backwards.
+    pub fn refresh(&self) {
+        self.expires_at
+            .fetch_max(clock::deadline(self.idle_timeout), Ordering::Relaxed);
+    }
+
+    /// Bring the deadline in to at most `duration` from now. Never moves it later.
+    pub fn cap(&self, duration: Duration) {
+        self.expires_at
+            .fetch_min(clock::deadline(duration), Ordering::Relaxed);
+    }
+}
+
+/// A flow's hold on its masquerade mapping: the mapping itself (owned by the NAT crate, opaque
+/// here), and the flow's own outbound deadline.
+///
+/// Outbound packets push only the flow's deadline, which lives inline in the flow. Letting go of
+/// the hold publishes it to the mapping, before the owner is dropped and the mapping learns that
+/// the flow is gone.
+pub struct MappingHold {
+    deadline: MappingDeadline,
+    outbound: AtomicInstant,
+    owner: Owned,
+}
+
+impl MappingHold {
+    /// Hold the mapping that `deadline` belongs to, kept alive by `owner`, from now.
+    #[must_use]
+    pub fn new(deadline: MappingDeadline, owner: Owned) -> Self {
+        Self {
+            outbound: AtomicInstant::new(clock::deadline(deadline.idle_timeout)),
+            deadline,
+            owner,
+        }
+    }
+
+    /// An outbound packet: the mapping is to live `idle_timeout` from now at least.
+    pub fn refresh(&self) {
+        let new = clock::deadline(self.deadline.idle_timeout);
+        self.outbound.fetch_max(new, Ordering::Relaxed);
+    }
+
+    /// The deadline this flow's outbound traffic gives the mapping.
+    #[must_use]
+    pub fn expires_at(&self) -> std::time::Instant {
+        self.outbound.load(Ordering::Relaxed)
+    }
+
+    /// The mapping, if it is a `T`.
+    #[must_use]
+    pub fn owner<T: Any>(&self) -> Option<&T> {
+        self.owner.get()
+    }
+
+    /// The mapping's deadline.
+    #[must_use]
+    pub fn deadline(&self) -> &MappingDeadline {
+        &self.deadline
+    }
+}
+
+impl Drop for MappingHold {
+    fn drop(&mut self) {
+        // The owner is dropped after this, and with it the flow's count on the mapping: whoever
+        // sees that count drop sees this flow's deadline too.
+        let outbound = self.outbound.load(Ordering::Relaxed);
+        self.deadline
+            .expires_at
+            .fetch_max(outbound, Ordering::Relaxed);
+    }
+}
+
+impl Debug for MappingHold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MappingHold")
+            .field("deadline", &self.deadline)
+            .field("outbound", &self.outbound)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The main piece of state for stateful NAT that describes how packets are Natted
+/// and how long should the corresponding flows be kept alive (timeouts).
+/// This type is COMMON to Masquerading and Port-forwarding.
+#[derive(Debug, Clone, Copy)]
+pub struct Nat {
+    pub action: NatAction,
+    pub use_ip: UnicastIpAddr,
+    pub use_port: NatPort,
+    pub init_timeout: Duration,
+    pub estab_timeout: Duration,
+}
+
+/// The state kept in a flow for a masqueraded flow
+#[derive(Debug)]
+pub struct MasqueradeState {
+    pub nat: Nat,
+    pub mapping: Option<MappingHold>,
+}
+
+/// The state in a flow for a port-forwarded flow.
+#[derive(Debug, Clone, Copy)]
+pub struct PortFwState {
+    pub nat: Nat,
+    pub version: u64,
+}
+
+/// The NAT state of a flow: which stage created it, and that stage's state.
+#[derive(Debug, Default)]
+pub enum NatFlowState {
+    #[default]
+    None,
+    Masquerade(MasqueradeState),
+    PortForward(PortFwState),
+    StaticNat,
+    Tracked,
+}
+
+impl NatFlowState {
+    #[must_use]
+    pub fn is_masquerade(&self) -> bool {
+        matches!(self, Self::Masquerade(_))
+    }
+
+    #[must_use]
+    pub fn is_port_forward(&self) -> bool {
+        matches!(self, Self::PortForward(_))
+    }
+
+    #[must_use]
+    pub fn masquerade(&self) -> Option<&MasqueradeState> {
+        match self {
+            Self::Masquerade(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn port_forward(&self) -> Option<&PortFwState> {
+        match self {
+            Self::PortForward(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// Tracked, by static NAT or without NAT.
+    #[must_use]
+    pub fn is_tracked(&self) -> bool {
+        matches!(self, Self::StaticNat | Self::Tracked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Outbound packets write only the flow's own deadline, and the mapping learns it when the flow
+    // lets go.
+    #[test]
+    fn a_hold_publishes_its_deadline_when_dropped() {
+        let deadline = MappingDeadline::new(Duration::from_secs(60));
+        let initial = deadline.expires_at();
+        let hold = MappingHold::new(deadline.clone(), Owned::new(()));
+
+        std::thread::sleep(Duration::from_millis(2));
+        hold.refresh();
+        let outbound = hold.expires_at();
+        assert!(
+            outbound > initial,
+            "an outbound packet did not push the flow's deadline"
+        );
+        assert_eq!(
+            deadline.expires_at(),
+            initial,
+            "an outbound packet wrote the mapping's shared deadline"
+        );
+
+        drop(hold);
+        assert_eq!(
+            deadline.expires_at(),
+            outbound,
+            "the flow's deadline was not published"
+        );
+    }
+}
