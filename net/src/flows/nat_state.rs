@@ -290,7 +290,7 @@ impl Debug for MappingHold {
 
 /// What a masqueraded flow translates to, and for the outbound half, the mapping it holds.
 #[derive(Debug)]
-pub struct MasqueradeFlow {
+pub struct MasqueradeState {
     pub action: NatAction,
     pub use_ip: UnicastIpAddr,
     pub use_port: NatPort,
@@ -306,7 +306,7 @@ pub enum NatFlowState {
     #[default]
     None,
     /// Masqueraded.
-    Masquerade(MasqueradeFlow),
+    Masquerade(MasqueradeState),
     /// Port-forwarded. Port forwarding's state holds its rule, which lives in the NAT crate, so it
     /// stays boxed there for now; it is off the masquerade path.
     PortForward(Box<dyn FlowInfoItem>),
@@ -334,7 +334,7 @@ impl NatFlowState {
     }
 }
 
-impl Display for MasqueradeFlow {
+impl Display for MasqueradeState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,

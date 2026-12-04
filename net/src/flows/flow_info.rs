@@ -242,9 +242,6 @@ impl FlowInfo {
     pub const HOT_BYTES: usize = 64 - 2 * size_of::<usize>();
 }
 
-// TODO: We need a way to stuff an Arc<FlowInfo> into the packet
-// meta data.  That means this has to move to net or we need a generic
-// meta data extension method.
 impl FlowInfo {
     #[must_use]
     pub fn new(flowkey: FlowKey, expires_at: Instant) -> Self {

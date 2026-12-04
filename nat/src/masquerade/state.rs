@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-//! The state a masqueraded flow carries: [`MasqueradeFlow`], kept inline in the flow by `net`.
-//! Masquerade builds and reads it through [`MasqueradeStateExt`].
+//! The state a masqueraded flow carries.
+//! Note: [`MasqueradeState`] was moved to `net` so that it could be kept inline with the flow.
+//! Trait [`MasqueradeStateExt`] allows building and reading it.
 
 use super::apalloc::Allocation;
 use super::nf::MasqueradeError;
@@ -11,12 +12,9 @@ use crate::common::NatAction;
 use crate::nat_flows::NatData;
 use crate::{NatEndpoint, NatPort, NatTranslationData};
 use net::flows::FlowInfoLocked;
-use net::flows::nat_state::{MappingHold, MasqueradeFlow, NatFlowState, Owned};
+use net::flows::nat_state::{MappingHold, MasqueradeState, NatFlowState, Owned};
 use net::ip::UnicastIpAddr;
 use std::time::Duration;
-
-/// The masquerade state of one half of a flow pair.
-pub type MasqueradeState = MasqueradeFlow;
 
 /// What masquerade does with a [`MasqueradeState`].
 pub(crate) trait MasqueradeStateExt: Sized {
