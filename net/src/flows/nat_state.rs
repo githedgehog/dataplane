@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-//! The NAT state a flow carries.
+//! The NAT state carried by a flow.
 //!
 //! A flow is created by one NAT stage (masquerade, port forwarding, static NAT, or plain tracking)
 //! and carries that stage's state inline, in [`NatFlowState`]: no separate allocation for the
@@ -22,9 +22,7 @@ use std::time::Duration;
 /// A type to represent a NAT action
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NatAction {
-    /// Nat destination address and ports
     DstNat,
-    /// Nat source address and ports
     SrcNat,
 }
 
@@ -45,8 +43,7 @@ pub enum NatPortError {
     WrongType(u16),
 }
 
-/// `NatPort` is a type to represent L4 ports (TCP/UDP) or identifier (ICMP v4, v6) usable in
-/// stateful NAT.
+/// A type to represent L4 ports (TCP/UDP) or identifier (ICMP v4, v6) usable in NAT.
 #[cfg_attr(any(test, feature = "bolero"), derive(bolero::TypeGenerator))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NatPort {
@@ -54,7 +51,7 @@ pub enum NatPort {
     Identifier(u16),
 }
 
-impl std::fmt::Display for NatPort {
+impl Display for NatPort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NatPort::Port(port) => write!(f, "port:{}", port.get()),
@@ -287,49 +284,40 @@ impl Debug for MappingHold {
     }
 }
 
-/// What a masqueraded flow translates to, and for the outbound half, the mapping it holds.
-#[derive(Debug)]
-pub struct MasqueradeState {
+/// The main piece of state for stateful NAT that describes how packets are Natted
+/// and how long should the corresponding flows be kept alive (timeouts).
+/// This type is COMMON to Masquerading and Port-forwarding.
+#[derive(Debug, Clone, Copy)]
+pub struct Nat {
     pub action: NatAction,
     pub use_ip: UnicastIpAddr,
     pub use_port: NatPort,
-    pub idle_timeout: Duration,
-    /// The outbound half's hold on its mapping.
-    pub mapping: Option<MappingHold>,
-}
-
-/// How the packets of a port-forwarded flow are translated, and the timeouts of the rule that
-/// opened it.
-#[derive(Debug, Clone, Copy)]
-pub struct PortFwParams {
-    pub action: NatAction,
-    pub use_ip: UnicastIpAddr,
-    pub use_port: NonZero<u16>,
     pub init_timeout: Duration,
     pub estab_timeout: Duration,
 }
 
-/// The state of a port-forwarded flow.
+/// The state kept in a flow for a masqueraded flow
+#[derive(Debug)]
+pub struct MasqueradeState {
+    pub nat: Nat,
+    pub mapping: Option<MappingHold>,
+}
+
+/// The state in a flow for a port-forwarded flow.
 #[derive(Debug, Clone, Copy)]
 pub struct PortFwState {
-    pub params: PortFwParams,
-    /// Version of the port-forwarding table this flow was last validated against.
+    pub nat: Nat,
     pub version: u64,
 }
 
 /// The NAT state of a flow: which stage created it, and that stage's state.
 #[derive(Debug, Default)]
 pub enum NatFlowState {
-    /// Not created by a NAT or tracking stage.
     #[default]
     None,
-    /// Masqueraded.
     Masquerade(MasqueradeState),
-    /// Port-forwarded.
     PortForward(PortFwState),
-    /// Tracked by static NAT.
     StaticNat,
-    /// Tracked without NAT (for flow-scoped ACLs).
     Tracked,
 }
 
@@ -351,34 +339,33 @@ impl NatFlowState {
     }
 }
 
-impl Display for MasqueradeState {
+impl Display for Nat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            " {} ip:{} {} {} timeout: {}",
+            "{} ip:{} {} timeouts: {}/{}",
             self.action,
             self.use_ip.inner(),
             self.use_port,
-            self.mapping.as_ref().map_or("", |_| "(allocated)"),
-            self.idle_timeout.as_secs(),
+            self.init_timeout.as_secs(),
+            self.estab_timeout.as_secs(),
         )
+    }
+}
+
+impl Display for MasqueradeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " {}", self.nat)?;
+        if self.mapping.is_some() {
+            write!(f, " (allocated)")?;
+        }
+        Ok(())
     }
 }
 
 impl Display for PortFwState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let PortFwParams {
-            action,
-            use_ip,
-            use_port,
-            ..
-        } = self.params;
-        let dir = match action {
-            NatAction::DstNat => "to",
-            NatAction::SrcNat => "from",
-        };
-        write!(f, "\n        {action} {dir} ip:{use_ip} port:{use_port}")?;
-        write!(f, " (rules version {})", self.version)
+        write!(f, " {} (rules version {})", self.nat, self.version)
     }
 }
 

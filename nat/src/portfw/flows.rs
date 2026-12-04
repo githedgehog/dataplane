@@ -12,7 +12,7 @@ use net::FlowKey;
 
 use crate::portfw::flow_state::revalidate_port_fw_state;
 use crate::portfw::{PortFwEntry, PortFwKey, PortFwState, PortFwTable};
-use net::flows::nat_state::NatAction;
+use net::flows::nat_state::{NatAction, NatPort};
 
 #[allow(unused)]
 use tracing::{debug, error, warn};
@@ -63,7 +63,7 @@ pub(crate) fn migrate_port_forwarded_flows<'a>(
 fn reverse_state(flow_info: &FlowInfo) -> Option<PortFwState> {
     let locked = flow_info.locked.read();
     let state = PortFwState::try_get(&locked)?;
-    (state.params.action == NatAction::SrcNat).then_some(*state)
+    (state.nat.action == NatAction::SrcNat).then_some(*state)
 }
 
 /// Find the new rule matching this flow's published tuple and backend.
@@ -76,8 +76,10 @@ fn rule_for(
     reverse_flow: &FlowInfo,
     table: &PortFwTable,
 ) -> Option<Arc<PortFwEntry>> {
-    let published_ip = state.params.use_ip.inner();
-    let published_port = state.params.use_port;
+    let published_ip = state.nat.use_ip.inner();
+    let NatPort::Port(published_port) = state.nat.use_port else {
+        return None;
+    };
 
     let key = PortFwKey::new(reverse_flow.get_dst_vpcd()?, reverse_key.proto());
     let entry = table.lookup_matching_rule(key, published_ip, published_port)?;

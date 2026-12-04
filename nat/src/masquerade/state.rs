@@ -6,13 +6,12 @@
 //! Trait [`MasqueradeStateExt`] allows building and reading it.
 
 use super::apalloc::Allocation;
-use super::nf::MasqueradeError;
-use super::packet::NatTranslate;
+use super::nf::{Masquerade, MasqueradeError};
 use crate::nat_flows::NatData;
 use crate::{NatEndpoint, NatPort, NatTranslationData};
 use net::flows::FlowInfoLocked;
-use net::flows::nat_state::NatAction;
 use net::flows::nat_state::{MappingHold, MasqueradeState, NatFlowState, Owned};
+use net::flows::nat_state::{Nat, NatAction};
 use net::ip::UnicastIpAddr;
 use std::time::Duration;
 
@@ -24,10 +23,7 @@ pub(crate) trait MasqueradeStateExt: Sized {
         src_port: NatPort,
         idle_timeout: Duration,
     ) -> Result<(Self, Self), MasqueradeError>;
-    fn as_translate(&self) -> NatTranslate;
-    fn idle_timeout(&self) -> Duration;
     fn allocation(&self) -> Option<&Allocation>;
-    fn action(&self) -> NatAction;
     fn reverse_translation_data(&self) -> NatTranslationData;
     fn set_allocation(&mut self, allocation: Allocation);
     /// Push the outbound half's hold on its mapping out, for an outbound packet.
@@ -47,46 +43,32 @@ impl MasqueradeStateExt for MasqueradeState {
     ) -> Result<(Self, Self), MasqueradeError> {
         let use_ip = UnicastIpAddr::try_from(alloc.ip())
             .map_err(|_| MasqueradeError::PoolAddressNotUnicast(alloc.ip()))?;
-        let snat = Self {
-            action: NatAction::SrcNat,
+        // Masquerade does not use the initial timeout yet: see Masquerade::refresh_masquerade_state.
+        let nat = |action, use_ip, use_port| Nat {
+            action,
             use_ip,
-            use_port: alloc.port(),
-            idle_timeout,
+            use_port,
+            init_timeout: Masquerade::MASQUERADE_ONEWAY_TIMEOUT,
+            estab_timeout: idle_timeout,
+        };
+        let snat = Self {
+            nat: nat(NatAction::SrcNat, use_ip, alloc.port()),
             mapping: Some(holding(alloc)),
         };
         let dnat = Self {
-            action: NatAction::DstNat,
-            use_ip: src_ip,
-            use_port: src_port,
-            idle_timeout,
+            nat: nat(NatAction::DstNat, src_ip, src_port),
             mapping: None,
         };
         Ok((snat, dnat))
-    }
-
-    fn as_translate(&self) -> NatTranslate {
-        NatTranslate {
-            action: self.action,
-            use_ip: self.use_ip,
-            nat_port: self.use_port,
-        }
-    }
-
-    fn idle_timeout(&self) -> Duration {
-        self.idle_timeout
     }
 
     fn allocation(&self) -> Option<&Allocation> {
         self.mapping.as_ref()?.owner::<Allocation>()
     }
 
-    fn action(&self) -> NatAction {
-        self.action
-    }
-
     fn reverse_translation_data(&self) -> NatTranslationData {
-        let endpoint = NatEndpoint::with_port(self.use_ip.inner(), self.use_port);
-        NatTranslationData::reverse_of(self.action, endpoint)
+        let endpoint = NatEndpoint::with_port(self.nat.use_ip.inner(), self.nat.use_port);
+        NatTranslationData::reverse_of(self.nat.action, endpoint)
     }
 
     fn set_allocation(&mut self, allocation: Allocation) {

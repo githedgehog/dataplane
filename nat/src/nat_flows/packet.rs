@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-//! Port forwarding packet helpers. These helpers are only meaningful
-//! in a port-forwarding context since they expect packets to be IPv4/IPv6
-//! with UDP/TCP payloads.
+//! Packet translation for masqueraded and port-forwarded flows
 
+use crate::NatPort;
 use net::buffer::PacketBufferMut;
-use net::headers::Net;
+use net::flows::nat_state::{Nat, NatAction};
 use net::headers::{
-    NetError, Transport, TransportError, TryHeaders, TryHeadersMut, UpperLayerProto,
+    Net, NetError, Transport, TransportError, TryHeaders, TryHeadersMut, UpperLayerProto,
 };
+use net::icmp4::Icmp4Error;
+use net::icmp6::Icmp6Error;
 use net::ip::{NextHeader, UnicastIpAddr};
 use net::packet::Packet;
 use std::net::IpAddr;
-use std::num::NonZero;
 
-use net::flows::nat_state::NatAction;
-use net::flows::nat_state::PortFwParams;
+use tracing::debug;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NatPacketError {
@@ -24,19 +23,23 @@ pub(crate) enum NatPacketError {
     UpdateNet(#[from] NetError),
     #[error("Failed to update transport header")]
     UpdateTransport(#[from] TransportError),
+    #[error("Failed to update `ICMPv4` header")]
+    UpdateIcmpv4(#[from] Icmp4Error),
+    #[error("Failed to update `ICMPv6` header")]
+    UpdateIcmpv6(#[from] Icmp6Error),
     #[error("Failed to NAT packet: unsupported traffic")]
     UnsupportedTraffic,
 }
 
-#[inline]
-fn is_port_forwardable(proto: UpperLayerProto) -> bool {
+// Go by the upper-layer protocol, not by the transport header: the body of a non-first fragment
+// may parse as one.
+fn is_tcp_or_udp(proto: UpperLayerProto) -> bool {
     matches!(
         proto,
         UpperLayerProto::Carried(NextHeader::UDP | NextHeader::TCP)
     )
 }
 
-#[inline]
 fn is_icmp(proto: UpperLayerProto, net: &Net) -> bool {
     matches!(
         (proto, net),
@@ -45,18 +48,13 @@ fn is_icmp(proto: UpperLayerProto, net: &Net) -> bool {
     )
 }
 
-#[inline]
-/// Perform source-nat/pat for a packet
-fn snat_packet<Buf: PacketBufferMut>(
+/// Source-NAT a packet. Ports are only rewritten for TCP/UDP, identifiers only for ICMP queries.
+/// Tell if the packet was modified.
+fn snat<Buf: PacketBufferMut>(
     packet: &mut Packet<Buf>,
-    new_src_ip: UnicastIpAddr,
-    new_src_port: NonZero<u16>,
+    new_src: UnicastIpAddr,
+    natport: NatPort,
 ) -> Result<bool, NatPacketError> {
-    debug_assert!(
-        !packet.meta().is_src_natted(),
-        "Trying to apply double source NAT to packet!"
-    );
-
     let mut modified = false;
     let proto = packet.upper_layer_proto();
     // Request a full recomputation when a checksum delta cannot be applied, including to an IPv6
@@ -70,57 +68,65 @@ fn snat_packet<Buf: PacketBufferMut>(
         .transport()
         .done()
     {
-        // traffic can be port forwarded: it's Ip + UDP/TCP
-        Some((_, ip, tp)) if is_port_forwardable(proto) => {
-            if ip.src_addr() != new_src_ip.inner() {
-                ip.try_set_source_updating_checksum(new_src_ip, Some(tp))?;
+        Some((_, ip, tp)) if is_tcp_or_udp(proto) => {
+            if ip.src_addr() != new_src.inner() {
+                ip.try_set_source_updating_checksum(new_src, Some(tp))?;
                 modified = true;
             }
-            if let Some(p) = tp.src_port()
-                && p != new_src_port
+            if let NatPort::Port(port) = natport {
+                // Capture the old value before applying its checksum delta.
+                let old_port = tp.src_port();
+                if old_port != Some(port) {
+                    tp.try_set_source(port)?;
+                    if !old_port
+                        .is_some_and(|old| tp.increment_checksum_for_u16(old.get(), port.get()))
+                    {
+                        needs_full_recompute = true;
+                    }
+                    modified = true;
+                }
+            }
+        }
+        // Keep `Transport` to apply the checksum rules for each ICMP version.
+        Some((_, ip, tp))
+            if matches!(tp, Transport::Icmp4(_) | Transport::Icmp6(_)) && is_icmp(proto, ip) =>
+        {
+            if ip.src_addr() != new_src.inner() {
+                // Only ICMPv6 includes the address in its checksum.
+                ip.try_set_source_updating_checksum(new_src, Some(tp))?;
+                modified = true;
+            }
+            if let NatPort::Identifier(id) = natport
+                && let Some(current) = tp.identifier()
+                && current != id
             {
-                tp.try_set_source(new_src_port)?;
-                if !tp.increment_checksum_for_u16(p.get(), new_src_port.get()) {
+                tp.try_set_identifier(id)?;
+                if !tp.increment_checksum_for_u16(current, id) {
+                    // ICMPv4 zero results require full recomputation.
                     needs_full_recompute = true;
                 }
                 modified = true;
             }
         }
-        // Translate ICMP error addresses using each version's pseudo-header rules.
-        Some((_, ip, tp))
-            if matches!(tp, Transport::Icmp4(_) | Transport::Icmp6(_)) && is_icmp(proto, ip) =>
-        {
-            if ip.src_addr() != new_src_ip.inner() {
-                ip.try_set_source_updating_checksum(new_src_ip, Some(tp))?;
-                modified = true;
-            }
-        }
-        _ => {
-            return Err(NatPacketError::UnsupportedTraffic);
-        }
+        _ => return Err(NatPacketError::UnsupportedTraffic),
     }
     if modified {
+        packet.meta_mut().src_natted(true);
         if needs_full_recompute {
             // Preserve refresh requests from earlier stages.
             packet.meta_mut().set_checksum_refresh(true);
         }
-        packet.meta_mut().src_natted(true);
     }
     Ok(modified)
 }
 
-#[inline]
-/// Perform dst-nat/pat for a packet
-fn dnat_packet<Buf: PacketBufferMut>(
+/// Destination-NAT a packet. Ports are only rewritten for TCP/UDP, identifiers only for ICMP
+/// queries. Tell if the packet was modified.
+fn dnat<Buf: PacketBufferMut>(
     packet: &mut Packet<Buf>,
-    new_dst_ip: IpAddr,
-    new_dst_port: NonZero<u16>,
+    new_dst: IpAddr,
+    natport: NatPort,
 ) -> Result<bool, NatPacketError> {
-    debug_assert!(
-        !packet.meta().is_dst_natted(),
-        "Trying to apply double destination NAT to packet!"
-    );
-
     let mut modified = false;
     let proto = packet.upper_layer_proto();
     let mut needs_full_recompute = packet.headers().has_zero_ipv6_udp_checksum();
@@ -132,52 +138,65 @@ fn dnat_packet<Buf: PacketBufferMut>(
         .transport()
         .done()
     {
-        Some((_, ip, tp)) if is_port_forwardable(proto) => {
-            if ip.dst_addr() != new_dst_ip {
-                ip.try_set_destination_updating_checksum(new_dst_ip, Some(tp))?;
+        Some((_, ip, tp)) if is_tcp_or_udp(proto) => {
+            if ip.dst_addr() != new_dst {
+                ip.try_set_destination_updating_checksum(new_dst, Some(tp))?;
                 modified = true;
             }
-            if let Some(p) = tp.dst_port()
-                && p != new_dst_port
+            if let NatPort::Port(port) = natport {
+                let old_port = tp.dst_port();
+                if old_port != Some(port) {
+                    tp.try_set_destination(port)?;
+                    if !old_port
+                        .is_some_and(|old| tp.increment_checksum_for_u16(old.get(), port.get()))
+                    {
+                        needs_full_recompute = true;
+                    }
+                    modified = true;
+                }
+            }
+        }
+        // Keep `Transport` to apply the checksum rules for each ICMP version.
+        Some((_, ip, tp))
+            if matches!(tp, Transport::Icmp4(_) | Transport::Icmp6(_)) && is_icmp(proto, ip) =>
+        {
+            if ip.dst_addr() != new_dst {
+                ip.try_set_destination_updating_checksum(new_dst, Some(tp))?;
+                modified = true;
+            }
+            if let NatPort::Identifier(id) = natport
+                && let Some(current) = tp.identifier()
+                && current != id
             {
-                tp.try_set_destination(new_dst_port)?;
-                if !tp.increment_checksum_for_u16(p.get(), new_dst_port.get()) {
+                tp.try_set_identifier(id)?;
+                if !tp.increment_checksum_for_u16(current, id) {
+                    // ICMPv4 zero results require full recomputation.
                     needs_full_recompute = true;
                 }
                 modified = true;
             }
         }
-        // Translate the outer address of an ICMP error.
-        Some((_, ip, tp))
-            if matches!(tp, Transport::Icmp4(_) | Transport::Icmp6(_)) && is_icmp(proto, ip) =>
-        {
-            if ip.dst_addr() != new_dst_ip {
-                ip.try_set_destination_updating_checksum(new_dst_ip, Some(tp))?;
-                modified = true;
-            }
-        }
-        _ => {
-            return Err(NatPacketError::UnsupportedTraffic);
-        }
+        _ => return Err(NatPacketError::UnsupportedTraffic),
     }
     if modified {
+        packet.meta_mut().dst_natted(true);
         if needs_full_recompute {
             // Preserve refresh requests from earlier stages.
             packet.meta_mut().set_checksum_refresh(true);
         }
-        packet.meta_mut().dst_natted(true);
     }
     Ok(modified)
 }
 
-/// Perform src or dst nat for a packet, depending on the action indicated in state
+/// Translate a packet as `nat` says. Tell if the packet was modified.
 pub(crate) fn nat_packet<Buf: PacketBufferMut>(
     packet: &mut Packet<Buf>,
-    state: &PortFwParams,
+    nat: &Nat,
 ) -> Result<bool, NatPacketError> {
-    match state.action {
-        NatAction::DstNat => dnat_packet(packet, state.use_ip.inner(), state.use_port),
-        NatAction::SrcNat => snat_packet(packet, state.use_ip, state.use_port),
+    debug!("Translating packet: {nat}");
+    match nat.action {
+        NatAction::SrcNat => snat(packet, nat.use_ip, nat.use_port),
+        NatAction::DstNat => dnat(packet, nat.use_ip.inner(), nat.use_port),
     }
 }
 
@@ -187,12 +206,40 @@ mod checksum_test {
     use super::*;
     use net::buffer::TestBuffer;
     use net::checksum::Checksum;
-    use net::headers::{TryHeaders, TryIpv4, TryTransport};
-    use net::ip::NextHeader;
+    use net::headers::{TryIpv4, TryTransport};
     use net::packet::test_utils::{
         build_test_ipv4_packet_with_transport, build_test_ipv6_packet_with_transport,
         build_test_tcp_ipv4_packet,
     };
+    use std::num::NonZero;
+
+    fn port() -> NatPort {
+        NatPort::Port(NonZero::new(4321).unwrap())
+    }
+
+    fn v4() -> UnicastIpAddr {
+        UnicastIpAddr::try_from(IpAddr::from([9, 9, 9, 9])).unwrap()
+    }
+
+    fn v6() -> UnicastIpAddr {
+        UnicastIpAddr::try_from(IpAddr::from([
+            0x20, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
+        ]))
+        .unwrap()
+    }
+
+    fn translate(
+        packet: &mut Packet<TestBuffer>,
+        source: bool,
+        ip: UnicastIpAddr,
+        natport: NatPort,
+    ) -> bool {
+        if source {
+            snat(packet, ip, natport).expect("snat")
+        } else {
+            dnat(packet, ip.inner(), natport).expect("dnat")
+        }
+    }
 
     fn transport_checksum(packet: &Packet<TestBuffer>) -> Option<u16> {
         packet.headers().try_transport().and_then(|tp| match tp {
@@ -205,17 +252,11 @@ mod checksum_test {
 
     /// Check checksum correctness and that no full recomputation was requested.
     fn agrees_with_recompute(mut packet: Packet<TestBuffer>, source: bool) {
-        let new_ip = UnicastIpAddr::try_from(IpAddr::from([9, 9, 9, 9])).unwrap();
-        let new_port = NonZero::new(4321).unwrap();
-        let modified = if source {
-            snat_packet(&mut packet, new_ip, new_port).expect("snat_packet")
-        } else {
-            dnat_packet(&mut packet, new_ip.inner(), new_port).expect("dnat_packet")
-        };
+        let modified = translate(&mut packet, source, v4(), port());
         assert!(modified, "the test packet was not actually translated");
         assert!(
             !packet.meta().checksum_refresh(),
-            "port forwarding asked for a full payload recompute; the incremental path was skipped"
+            "translation asked for a full payload recompute; the incremental path was skipped"
         );
         packet
             .headers()
@@ -263,22 +304,59 @@ mod checksum_test {
                 }
                 _ => unreachable!(),
             }
-            let new_ip = UnicastIpAddr::try_from(IpAddr::from([
-                0x20, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
-            ]))
-            .unwrap();
-            let new_port = NonZero::new(4321).unwrap();
-            let modified = if source {
-                snat_packet(&mut packet, new_ip, new_port).expect("snat_packet")
-            } else {
-                dnat_packet(&mut packet, new_ip.inner(), new_port).expect("dnat_packet")
-            };
+            let modified = translate(&mut packet, source, v6(), port());
             assert!(modified, "the test packet was not actually translated");
             assert!(
                 packet.meta().checksum_refresh(),
                 "a zero IPv6 UDP checksum was translated without requesting a recompute"
             );
         }
+    }
+
+    /// Check address and identifier updates for both ICMP versions.
+    /// Only `ICMPv6` includes addresses in its checksum.
+    fn icmp_translation_agrees_with_a_recompute(next_header: NextHeader, ipv6: bool, source: bool) {
+        let (mut packet, ip): (Packet<TestBuffer>, _) = if ipv6 {
+            let packet = build_test_ipv6_packet_with_transport(64, Some(next_header)).unwrap();
+            (packet, v6())
+        } else {
+            let packet = build_test_ipv4_packet_with_transport(64, Some(next_header)).unwrap();
+            (packet, v4())
+        };
+        translate(&mut packet, source, ip, NatPort::Identifier(4321));
+
+        let before = transport_checksum(&packet);
+        if packet.meta().checksum_refresh() {
+            // ICMPv4 zero results may require full recomputation.
+            return;
+        }
+        packet.update_checksums();
+        assert_eq!(
+            before,
+            transport_checksum(&packet),
+            "after an ICMP translation the checksum disagrees with a full recompute, and \
+             checksum_refresh was not set either -- so nothing would ever fix it"
+        );
+    }
+
+    #[test]
+    fn icmp4_snat_agrees_with_a_recompute() {
+        icmp_translation_agrees_with_a_recompute(NextHeader::ICMP, false, true);
+    }
+
+    #[test]
+    fn icmp6_snat_agrees_with_a_recompute() {
+        icmp_translation_agrees_with_a_recompute(NextHeader::ICMP6, true, true);
+    }
+
+    #[test]
+    fn icmp4_dnat_agrees_with_a_recompute() {
+        icmp_translation_agrees_with_a_recompute(NextHeader::ICMP, false, false);
+    }
+
+    #[test]
+    fn icmp6_dnat_agrees_with_a_recompute() {
+        icmp_translation_agrees_with_a_recompute(NextHeader::ICMP6, true, false);
     }
 
     /// `ICMPv4` has no pseudo-header, so address translation must preserve its checksum.
@@ -288,8 +366,7 @@ mod checksum_test {
             build_test_ipv4_packet_with_transport(64, Some(NextHeader::ICMP)).unwrap();
         let before = transport_checksum(&packet);
 
-        let new_ip = UnicastIpAddr::try_from(IpAddr::from([9, 9, 9, 9])).unwrap();
-        snat_packet(&mut packet, new_ip, NonZero::new(4321).unwrap()).expect("snat_packet");
+        translate(&mut packet, true, v4(), port());
 
         assert_eq!(
             transport_checksum(&packet),
@@ -308,11 +385,7 @@ mod checksum_test {
             build_test_ipv6_packet_with_transport(64, Some(NextHeader::ICMP6)).unwrap();
         let before = transport_checksum(&packet);
 
-        let new_ip = UnicastIpAddr::try_from(IpAddr::from([
-            0x20, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
-        ]))
-        .unwrap();
-        snat_packet(&mut packet, new_ip, NonZero::new(4321).unwrap()).expect("snat_packet");
+        translate(&mut packet, true, v6(), port());
 
         let incremental = transport_checksum(&packet);
         assert_ne!(

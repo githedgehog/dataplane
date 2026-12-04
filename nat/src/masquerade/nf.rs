@@ -8,9 +8,9 @@ use crate::masquerade::NatAllocatorWriter;
 use crate::masquerade::allocation::{AllocationResult, AllocatorError};
 use crate::masquerade::allocator_writer::NatAllocatorReader;
 use crate::masquerade::apalloc::{Allocation, NatAllocator};
-use crate::masquerade::packet::{NatPacketError, NatTranslate, masquerade};
 use crate::masquerade::state::MasqueradeStateExt;
 use crate::nat_flows::{HalfFlow, InstallError, NatData, NewFlow, install_pair, packet_flow_keys};
+use crate::nat_flows::{NatPacketError, nat_packet};
 use clock::Duration;
 use concurrency::sync::Arc;
 use flow_entry::flow_table::WorkerFlowTable;
@@ -20,6 +20,7 @@ use net::flow_key::{FlowAddrs, IcmpProtoKey};
 use net::flows::ConnState;
 use net::flows::conn_tracking::{FlowSide, advance_flow, cap_pair_expiry, transport_proto};
 use net::flows::nat_state::MasqueradeState;
+use net::flows::nat_state::Nat;
 use net::flows::{FlowInfo, FlowInfoError};
 use net::headers::{TryHeaders, TryIp, TryTcp};
 use net::ip::{NextHeader, UnicastIpAddr};
@@ -212,7 +213,10 @@ impl Masquerade {
     }
 
     fn closing_timeout(state: &MasqueradeState) -> Duration {
-        state.idle_timeout().min(Self::MASQUERADE_CLOSING_TIMEOUT)
+        state
+            .nat
+            .estab_timeout
+            .min(Self::MASQUERADE_CLOSING_TIMEOUT)
     }
 
     /// Update the `FlowStatus` of a masqueraded flow with a packet, depending on the direction of the
@@ -224,7 +228,7 @@ impl Masquerade {
     ) {
         let new_status = advance_flow(packet, flow_info, |status| match status {
             ConnState::TwoWay => Some(Self::MASQUERADE_TWOWAY_TIMEOUT),
-            ConnState::Established => Some(state.idle_timeout()),
+            ConnState::Established => Some(state.nat.estab_timeout),
             // advance_flow() invalidates the pair
             ConnState::Closed | ConnState::Reset => None,
             ConnState::CClosing
@@ -275,10 +279,7 @@ impl Masquerade {
 
     // Get the flow info referred to by the packet and, if found, check its masquerade state.
     // Refresh the flow status and update the flow or invalidate it
-    fn get_masquerade_state<Buf: PacketBufferMut>(
-        &self,
-        packet: &Packet<Buf>,
-    ) -> Option<NatTranslate> {
+    fn get_masquerade_state<Buf: PacketBufferMut>(&self, packet: &Packet<Buf>) -> Option<Nat> {
         if let Some(stamped) = packet.meta().flow_info.as_ref()
             && let Some(xlate) = Self::masquerade_state_of(packet, stamped)
         {
@@ -298,7 +299,7 @@ impl Masquerade {
     fn masquerade_state_of<Buf: PacketBufferMut>(
         packet: &Packet<Buf>,
         flow_info: &Arc<FlowInfo>,
-    ) -> Option<NatTranslate> {
+    ) -> Option<Nat> {
         if !flow_info.is_active() {
             debug!("Hit INACTIVE flow: {}", flow_info.logfmt());
             return None;
@@ -320,9 +321,9 @@ impl Masquerade {
             flow_info.invalidate_pair();
             return None;
         }
-        let xlate = state.as_translate();
+        let nat = state.nat;
         Self::refresh_masquerade_state(packet, flow_info, state);
-        Some(xlate)
+        Some(nat)
     }
 
     // Look up for a session by passing the parameters that make up a flow key.
@@ -335,12 +336,12 @@ impl Masquerade {
         src_vpcd: Option<VpcDiscriminant>,
         addrs: FlowAddrs,
         proto_key_info: IpProtoKey,
-    ) -> Option<(NatTranslate, Duration)> {
+    ) -> Option<(Nat, Duration)> {
         let flow_key = FlowKey::new(src_vpcd, addrs, proto_key_info);
         let flow_info = self.flow_table.lookup(&flow_key)?;
         let value = flow_info.locked.read();
         let state = MasqueradeState::try_get(&value)?;
-        Some((state.as_translate(), state.idle_timeout()))
+        Some((state.nat, state.nat.estab_timeout))
     }
 
     fn get_reverse_mapping(
@@ -537,7 +538,8 @@ impl Masquerade {
 
         // Hot path: if we have a session with masquerade state, translate the packet
         if let Some(translate) = self.get_masquerade_state(packet) {
-            return Ok(masquerade(packet, &translate)?);
+            nat_packet(packet, &translate)?;
+            return Ok(());
         }
 
         // If no allocator has been configured, drop the packet
@@ -578,11 +580,11 @@ impl Masquerade {
 
         // check that the masquerade state is readable
         let translate = outcome
-            .with_state(MasqueradeState::as_translate)
+            .with_state(|state: &MasqueradeState| state.nat)
             .ok_or(MasqueradeError::Bug("Unexpected masquerade state miss"))?;
 
         // translate the packet
-        if let Err(e) = masquerade(packet, &translate) {
+        if let Err(e) = nat_packet(packet, &translate) {
             outcome.abandon();
             return Err(e.into());
         }
@@ -935,10 +937,10 @@ mod race {
         let locked = reverse.locked.read();
         let answers = MasqueradeState::try_get(&locked)
             .unwrap_or_else(|| unreachable!("the reverse half carries masquerade state"))
-            .as_translate();
+            .nat;
         drop(locked);
         assert_eq!(
-            (answers.use_ip.inner(), answers.nat_port),
+            (answers.use_ip.inner(), answers.use_port),
             (
                 first_key.src_ip(),
                 NatPort::new_port_checked(4000).unwrap_or_else(|_| unreachable!())

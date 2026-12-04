@@ -23,9 +23,7 @@ use config::external::overlay::vpcpeering::VpcExpose;
 use lpm::prefix::{L4Protocol, Prefix, PrefixWithOptionalPorts};
 use net::FlowKey;
 use net::buffer::TestBuffer;
-use net::flows::nat_state::{
-    MasqueradeState, NatAction, NatFlowState, NatPort, PortFwParams, PortFwState,
-};
+use net::flows::nat_state::{MasqueradeState, Nat, NatAction, NatFlowState, NatPort, PortFwState};
 use net::flows::{FlowInfo, FlowInfoFlags, FlowStatus};
 use net::headers::Headers;
 use net::ip::UnicastIpAddr;
@@ -98,25 +96,26 @@ fn create_flow_pair(
 /// Masquerade state with arbitrary contents: the flow filter only looks at its kind.
 fn placeholder_masquerade() -> NatFlowState {
     NatFlowState::Masquerade(MasqueradeState {
-        action: NatAction::SrcNat,
-        use_ip: UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
-        use_port: NatPort::Identifier(1),
-        idle_timeout: std::time::Duration::from_secs(60),
+        nat: placeholder_nat(NatAction::SrcNat, NatPort::Identifier(1)),
         mapping: None,
     })
 }
 
 fn placeholder_port_forward() -> NatFlowState {
     NatFlowState::PortForward(PortFwState {
-        params: PortFwParams {
-            action: NatAction::DstNat,
-            use_ip: UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
-            use_port: std::num::NonZero::new(80).unwrap(),
-            init_timeout: std::time::Duration::from_secs(60),
-            estab_timeout: std::time::Duration::from_secs(60),
-        },
+        nat: placeholder_nat(NatAction::DstNat, NatPort::new_port_checked(80).unwrap()),
         version: 0,
     })
+}
+
+fn placeholder_nat(action: NatAction, use_port: NatPort) -> Nat {
+    Nat {
+        action,
+        use_ip: UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
+        use_port,
+        init_timeout: std::time::Duration::from_secs(60),
+        estab_timeout: std::time::Duration::from_secs(60),
+    }
 }
 
 fn attach_flow(

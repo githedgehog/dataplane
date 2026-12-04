@@ -54,7 +54,7 @@ use clock::Duration;
 use concurrency::thread::BuilderExt;
 use net::FlowKey;
 use net::flows::nat_state::{
-    MappingDeadline, MappingHold, MasqueradeState, NatAction, NatFlowState, NatPort, Owned,
+    MappingDeadline, MappingHold, MasqueradeState, Nat, NatAction, NatFlowState, NatPort, Owned,
 };
 use net::flows::{FlowInfo, FlowInfoFlags};
 use net::ip::UnicastIpAddr;
@@ -184,10 +184,13 @@ fn insert_flows(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<Ato
                 status: stub_status.clone(),
             });
             guard.nat = NatFlowState::Masquerade(MasqueradeState {
-                action: NatAction::SrcNat,
-                use_ip: UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
-                use_port: NatPort::Identifier(1),
-                idle_timeout: Duration::from_secs(60),
+                nat: Nat {
+                    action: NatAction::SrcNat,
+                    use_ip: UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
+                    use_port: NatPort::Identifier(1),
+                    init_timeout: Duration::from_secs(60),
+                    estab_timeout: Duration::from_secs(60),
+                },
                 mapping: Some(MappingHold::new(
                     MappingDeadline::new(Duration::from_secs(60)),
                     owner,
