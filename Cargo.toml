@@ -200,7 +200,7 @@ linkme = { version = "0.3.38", default-features = false, features = [] }
 loom = { version = "0.7.3", default-features = false, features = [] }
 memmap2 = { version = "0.9.12", default-features = false, features = [] }
 metrics = { version = "0.25.1", default-features = false, features = [] }
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false, features = [] }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false, features = [] }
 miette = { version = "7.6.0", default-features = false, features = [] }
 mio = { version = "1.2.5", default-features = false, features = [] }
 multi_index_map = { version = "0.16.0", default-features = false, features = [] }
