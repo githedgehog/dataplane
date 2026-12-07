@@ -345,9 +345,9 @@
     },
     "linux-fancy": {
       "type": "Url",
-      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
       "unpack": true,
-      "hash": "sha256-inFOLlK1ezLidzIKWLE6RNWJZK/p+UzpZJ8/3i3p9cI=",
+      "hash": "sha256-mU4nAUBsOUKwnsvt0Vs68palO6I9PfqCWHZCf79IC3E=",
       "frozen": true
     },
     "mermaid": {
@@ -361,17 +361,17 @@
       "version_upper_bound": null,
       "release_prefix": "mermaid@",
       "submodules": false,
-      "version": "mermaid@12.4.0",
-      "revision": "36d2f322483700dfd060c02f3c73a7f68c1435dc",
-      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@12.4.0",
-      "hash": "sha256-G9Wud+ruW9Osqr10cK96tEFlFWFi26i8x1dNcIZfznY="
+      "version": "mermaid@12.4.1",
+      "revision": "e010c37358fd1df74777fd093e60168ec98a1c2e",
+      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@12.4.1",
+      "hash": "sha256-BkYPjzGEixf9ya8vZ7Li7lAmujvyzPVNDulEYXuLrw4="
     },
     "nixpkgs": {
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1132592.d9479961b0aa/nixexprs.tar.xz",
-      "hash": "sha256-5EFZaov0q2rc2+iyo6SZwY8qZcJ/TjB0v9i/UniJoZI="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1133931.0239e8531fa8/nixexprs.tar.xz",
+      "hash": "sha256-uQzpsz0bX2OFFM/SyUbvl4N3J5nL1sd1f97MCLuWV3M="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "9ced63795a71849b80c134d79d3238ee3e291b60",
-      "url": "https://github.com/linux-rdma/perftest/archive/9ced63795a71849b80c134d79d3238ee3e291b60.tar.gz",
-      "hash": "sha256-Tz+Ejy/Xo2KmKARaWzWAK+YlH+QlkSW3nvvAFYuWvkk="
+      "revision": "67ce315d15de2574cc60198303adc0156ceff3e0",
+      "url": "https://github.com/linux-rdma/perftest/archive/67ce315d15de2574cc60198303adc0156ceff3e0.tar.gz",
+      "hash": "sha256-YS7Es5KBx6qUbutaFEXkqV51YCFA5/8YBJd5dG969LI="
     },
     "rdma-core": {
       "type": "Git",
@@ -441,29 +441,29 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "2218bb2a9ebb59adb5280d7be8e67ac792d26a01",
-      "url": "https://github.com/oxalica/rust-overlay/archive/2218bb2a9ebb59adb5280d7be8e67ac792d26a01.tar.gz",
-      "hash": "sha256-B/eSq/sL/JDRiuIJ9gm/SbcbWR+e637Rq1VoD1mBy84="
+      "revision": "3634862b2b099c01fad1fad1be7896458f22a279",
+      "url": "https://github.com/oxalica/rust-overlay/archive/3634862b2b099c01fad1fad1be7896458f22a279.tar.gz",
+      "hash": "sha256-6bXEjVZ9ZLtXiCQEyTBYIllCpCq3DokJT1bHLCYoWbw="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-buildinfo-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-buildinfo-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
       "unpack": false,
-      "hash": "sha256-tVls2+Q2KGwpkjtqGaXb3WF0xkvC43GuhN0ZpQBYWKQ=",
+      "hash": "sha256-ifZPkcGmCrS8liY7a6VLTOplFCehC7LZR5balvtuyrM=",
       "frozen": true
     },
     "ubuntu-kernel-image": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
       "unpack": false,
-      "hash": "sha256-FPdqFa3jCMdnvnm/KDPwpKlGC15PwHfO4YrJmQLuBtU=",
+      "hash": "sha256-yZWuEQMG0fdxSWIQVWr5CIUIC7hR0bmUPVzq1zkOtM0=",
       "frozen": true
     },
     "ubuntu-kernel-modules": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-modules-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-modules-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
       "unpack": false,
-      "hash": "sha256-8zfACJ5c99y5vIvV/UK6+sCaJM/fJLaz7evg/YJxTfI=",
+      "hash": "sha256-D4fWLCpyBOTifnt/ejkV05uSD8H6wUX8MVVkstOg85s=",
       "frozen": true
     }
   },
