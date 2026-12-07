@@ -524,9 +524,11 @@ fn reaping_a_subscriber_races_a_fresh_mapping_on_it_without_corruption() {
         let key1 = MappingKey::new(port(1), MappingScope::Independent);
         let key2 = MappingKey::new(port(2), MappingScope::Independent);
 
+        // Keep the mapping, but not as a flow: a flow on it would keep it from expiring.
         let mapping1 = pool
             .get_or_create_mapping(subscriber_ip, key1, false, &timers)
-            .expect("room for the first mapping");
+            .expect("room for the first mapping")
+            .shared();
         let subscriber = pool
             .subscribers()
             .get(subscriber_ip)
@@ -535,9 +537,9 @@ fn reaping_a_subscriber_races_a_fresh_mapping_on_it_without_corruption() {
         let reaper = {
             let subscriber = subscriber.clone();
             let subscribers = pool.subscribers().clone();
-            let mapping1 = mapping1.shared();
+            let mapping1 = mapping1.clone();
             thread::spawn(move || {
-                reap_expired_mapping(&subscriber, subscriber_ip, key1, &mapping1, &subscribers);
+                reap_expired_mapping(&subscriber, subscriber_ip, key1, &mapping1, &subscribers)
             })
         };
         let fresh = {
@@ -548,7 +550,8 @@ fn reaping_a_subscriber_races_a_fresh_mapping_on_it_without_corruption() {
             })
         };
 
-        reaper.join().expect("the reaper thread panicked");
+        let reaped = reaper.join().expect("the reaper thread panicked");
+        assert!(reaped, "the mapping was not reaped, so there was no race");
         let outcome = fresh.join().expect("the fresh-mapping thread panicked");
 
         let mapping2 = outcome.expect("a fresh mapping must always succeed, even mid-race");
