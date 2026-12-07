@@ -41,6 +41,6 @@ mod stage;
 #[cfg(test)]
 mod tests;
 
-pub use config::external::synproxy::FlowTableThresholds;
-pub use control::{Counters, SynProxyControl, SynProxyMode};
+pub use config::external::synproxy::{FlowTableThresholds, SynProxyMode};
+pub use control::{Counters, SynProxyControl};
 pub use stage::{SynCookieChecker, SynProxy};

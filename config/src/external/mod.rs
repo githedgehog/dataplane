@@ -20,6 +20,7 @@ use gwgroup::GwGroupTable;
 use names::GatewayName;
 use overlay::{Overlay, ValidatedOverlay};
 use std::num::NonZero;
+use synproxy::SynProxyConfig;
 use tracing::debug;
 use underlay::Underlay;
 
@@ -38,6 +39,8 @@ pub struct ExternalConfig {
     pub communities: PriorityCommunityTable, /* priority-to-community table */
     #[builder(default)]
     pub flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
+    #[builder(default)]
+    pub syn_proxy: SynProxyConfig, /* SYN proxy settings, from the gateway's annotations */
 }
 impl ExternalConfig {
     pub const BLANK_GENID: GenId = 0;
@@ -54,6 +57,7 @@ impl ExternalConfig {
             gwgroups: GwGroupTable::new(),
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
+            syn_proxy: SynProxyConfig::default(),
         }
     }
 
@@ -154,6 +158,7 @@ impl ExternalConfig {
             gwgroups: self.gwgroups,
             communities: self.communities,
             flow_table_capacity: self.flow_table_capacity,
+            syn_proxy: self.syn_proxy,
         };
         debug!("Community table:\n{}", validated_external.communities());
         debug!("Gateway-groups are:\n{}", validated_external.gwgroups);
@@ -171,6 +176,7 @@ pub struct ValidatedExternalConfig {
     gwgroups: GwGroupTable,    /* gateway group table */
     communities: PriorityCommunityTable, /* priority-to-community table */
     flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
+    syn_proxy: SynProxyConfig, /* SYN proxy settings */
 }
 
 impl ValidatedExternalConfig {
@@ -185,6 +191,7 @@ impl ValidatedExternalConfig {
             gwgroups: GwGroupTable::new(),
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
+            syn_proxy: SynProxyConfig::default(),
         }
     }
 
@@ -226,5 +233,10 @@ impl ValidatedExternalConfig {
     #[must_use]
     pub fn flow_table_capacity(&self) -> Option<&NonZero<usize>> {
         self.flow_table_capacity.as_ref()
+    }
+
+    #[must_use]
+    pub fn syn_proxy(&self) -> &SynProxyConfig {
+        &self.syn_proxy
     }
 }

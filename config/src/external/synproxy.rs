@@ -124,6 +124,40 @@ impl Display for FlowTableThresholds {
     }
 }
 
+/// Whether the proxy answers SYNs.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SynProxyMode {
+    /// The proxy lets SYNs through. It keeps handling the connections it set up. The default.
+    #[default]
+    Off = 0,
+    /// The proxy answers SYNs with cookies.
+    On = 1,
+    /// The proxy answers SYNs with cookies under pressure: while the flow table is nearly full,
+    /// or for SYNs over a committed rate.
+    Auto = 2,
+}
+
+impl Display for SynProxyMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SynProxyMode::Off => write!(f, "off"),
+            SynProxyMode::On => write!(f, "on"),
+            SynProxyMode::Auto => write!(f, "auto"),
+        }
+    }
+}
+
+/// The SYN proxy settings of the gateway. Settings the configuration leaves out take their
+/// defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SynProxyConfig {
+    /// The mode of the proxy when the dataplane starts, or when this setting changes
+    pub mode: SynProxyMode,
+    /// When the flow table turns the proxy on and off, in auto mode
+    pub flow_table: FlowTableThresholds,
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

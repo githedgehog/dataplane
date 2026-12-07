@@ -19,6 +19,7 @@ pub mod offload;
 pub mod overlay;
 pub mod peering;
 pub mod ratelimit;
+pub mod synproxy;
 pub mod tracecfg;
 pub mod underlay;
 mod units;
