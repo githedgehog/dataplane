@@ -6,9 +6,8 @@
 //!
 //! In auto mode, the proxy turns on by itself under pressure:
 //!
-//! - For all connections that get flows, while the flow table is nearly full. It turns on at
-//!   [`ON_PERCENT`] of the capacity of the table, and off below [`OFF_PERCENT`], after
-//!   [`MIN_ACTIVE`].
+//! - For all connections that get flows, while the flow table is nearly full. See
+//!   [`FlowTableThresholds`] for when it turns on and off.
 //! - For a SYN that a rate limiter rule on SYNs let through in excess of a committed rate. Such a
 //!   meter then sets how many unverified SYNs per second may create flows. Meters on all traffic
 //!   do not count: their excess says nothing about new connections.
@@ -17,6 +16,7 @@ use crate::cookie::{CookieKey, SLOT};
 use clock::Instant;
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use config::external::synproxy::FlowTableThresholds;
 use flow_entry::flow_table::FlowTable;
 use net::buffer::PacketBufferMut;
 use net::flows::AtomicInstant;
@@ -29,25 +29,37 @@ use std::time::Duration;
 /// cookie.
 pub const GRACE_PERIOD: Duration = SLOT.saturating_mul(2);
 
-/// In auto mode, the proxy turns on for all connections when the flow table reaches this
-/// percentage of its capacity.
-pub const ON_PERCENT: usize = 80;
+// The thresholds are packed in one word, so that workers read them all at once: the "on" percentage
+// in bits 56 to 63, the "off" percentage in bits 48 to 55, and the minimum time on, in
+// milliseconds, in bits 0 to 47.
+const MILLIS_BITS: u32 = 48;
+const MILLIS_MASK: u64 = (1 << MILLIS_BITS) - 1;
+const _: () = assert!(FlowTableThresholds::MAX_MIN_ACTIVE.as_millis() <= MILLIS_MASK as u128);
 
-/// In auto mode, the proxy turns off again when the flow table is below this percentage of its
-/// capacity, and has been on for at least [`MIN_ACTIVE`].
-pub const OFF_PERCENT: usize = 70;
+fn pack(thresholds: FlowTableThresholds) -> u64 {
+    // The assertion above keeps min_active within MILLIS_MASK
+    let millis = u64::try_from(thresholds.min_active().as_millis())
+        .map_or(MILLIS_MASK, |ms| ms.min(MILLIS_MASK));
+    (u64::from(thresholds.on_percent()) << 56)
+        | (u64::from(thresholds.off_percent()) << MILLIS_BITS)
+        | millis
+}
 
-/// In auto mode, how long the proxy stays on at least, once the flow table turned it on.
-///
-/// The half-open flows of a SYN flood expire within seconds once the proxy is on. Without this,
-/// the proxy would turn off and on again every few seconds during a long flood.
-pub const MIN_ACTIVE: Duration = Duration::from_secs(60);
+#[allow(clippy::cast_possible_truncation)] // Shifted or masked to 8 bits
+fn unpack(word: u64) -> FlowTableThresholds {
+    let on_percent = (word >> 56) as u8;
+    let off_percent = ((word >> MILLIS_BITS) & 0xff) as u8;
+    let min_active = Duration::from_millis(word & MILLIS_MASK);
+    // Packed from valid thresholds: the default never shows
+    FlowTableThresholds::new(on_percent, off_percent, min_active).unwrap_or_default()
+}
 
 /// Whether the proxy answers SYNs.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SynProxyMode {
-    /// The proxy lets SYNs through. It keeps handling the connections it set up.
+    /// The proxy lets SYNs through. It keeps handling the connections it set up. The default.
+    #[default]
     Off = 0,
     /// The proxy answers SYNs with cookies.
     On = 1,
@@ -109,6 +121,7 @@ fn percent(live: usize, capacity: usize) -> usize {
 /// Tell if the flow table is under pressure, in auto mode, given whether it was and since when,
 /// and how many entries it holds. Return `None` if nothing changes.
 fn next_active(
+    thresholds: FlowTableThresholds,
     active: bool,
     since: Instant,
     live: usize,
@@ -116,11 +129,13 @@ fn next_active(
     now: Instant,
 ) -> Option<bool> {
     let used = live.saturating_mul(100);
-    if !active && used >= capacity.saturating_mul(ON_PERCENT) {
+    let on = capacity.saturating_mul(usize::from(thresholds.on_percent()));
+    let off = capacity.saturating_mul(usize::from(thresholds.off_percent()));
+    if !active && used >= on {
         Some(true)
     } else if active
-        && used < capacity.saturating_mul(OFF_PERCENT)
-        && now.saturating_duration_since(since) >= MIN_ACTIVE
+        && used < off
+        && now.saturating_duration_since(since) >= thresholds.min_active()
     {
         Some(false)
     } else {
@@ -131,6 +146,8 @@ fn next_active(
 #[derive(Debug)]
 struct Shared {
     mode: AtomicU8,
+    // The packed FlowTableThresholds
+    thresholds: AtomicU64,
     // When the proxy is not on, it accepts cookies until then
     accept_cookies_until: AtomicInstant,
     // In auto mode, whether the flow table is under pressure, and since when
@@ -164,7 +181,8 @@ impl SynProxyControl {
     fn build(flow_table: Option<Arc<FlowTable>>) -> Self {
         let now = clock::now();
         Self(Arc::new(Shared {
-            mode: AtomicU8::new(SynProxyMode::Off as u8),
+            mode: AtomicU8::new(SynProxyMode::default() as u8),
+            thresholds: AtomicU64::new(pack(FlowTableThresholds::DEFAULT)),
             accept_cookies_until: AtomicInstant::new(now),
             active: AtomicBool::new(false),
             active_since: AtomicInstant::new(now),
@@ -197,6 +215,18 @@ impl SynProxyControl {
         self.0.mode.store(mode as u8, Ordering::Release);
     }
 
+    /// When the flow table turns the proxy on and off, in auto mode.
+    #[must_use]
+    pub fn flow_table_thresholds(&self) -> FlowTableThresholds {
+        unpack(self.0.thresholds.load(Ordering::Relaxed))
+    }
+
+    /// Change when the flow table turns the proxy on and off, in auto mode. The workers use the
+    /// new thresholds from their next burst.
+    pub fn set_flow_table_thresholds(&self, thresholds: FlowTableThresholds) {
+        self.0.thresholds.store(pack(thresholds), Ordering::Relaxed);
+    }
+
     /// Tell if the flow table is under pressure, in auto mode.
     #[must_use]
     pub(crate) fn is_active(&self) -> bool {
@@ -221,7 +251,8 @@ impl SynProxyControl {
         } else {
             now
         };
-        let next = next_active(active, since, live, capacity, now)?;
+        let thresholds = self.flow_table_thresholds();
+        let next = next_active(thresholds, active, since, live, capacity, now)?;
         // Record when the pressure started before the workers can see it. A worker that loses
         // the race below writes about the same instant.
         if next {
@@ -349,10 +380,8 @@ impl Display for SynProxyControl {
                 writeln!(f, "  answering SYNs over a committed rate only")?;
             }
             if let Some(percent) = self.flow_table_percent() {
-                writeln!(
-                    f,
-                    "  flow table:          {percent}% full (on at {ON_PERCENT}%, off below {OFF_PERCENT}%)"
-                )?;
+                let thresholds = self.flow_table_thresholds();
+                writeln!(f, "  flow table:          {percent}% full ({thresholds})")?;
             }
         }
         let answers_all =
@@ -384,7 +413,8 @@ impl Display for SynProxyControl {
 #[cfg(test)]
 mod test {
     use super::{
-        GRACE_PERIOD, MIN_ACTIVE, SLOT, SynProxyControl, SynProxyMode, Trigger, next_active,
+        FlowTableThresholds, GRACE_PERIOD, SLOT, SynProxyControl, SynProxyMode, Trigger,
+        next_active,
     };
     use concurrency::sync::Arc;
     use flow_entry::flow_table::FlowTable;
@@ -392,6 +422,9 @@ mod test {
     use net::packet::Packet;
     use net::packet::test_utils::build_test_tcp_ipv4_packet;
     use std::time::Duration;
+
+    const DEFAULT: FlowTableThresholds = FlowTableThresholds::DEFAULT;
+    const MIN_ACTIVE: Duration = DEFAULT.min_active();
 
     // A packet of a connection that gets flows
     fn packet() -> Packet<TestBuffer> {
@@ -448,17 +481,68 @@ mod test {
     fn flow_table_thresholds() {
         let start = clock::now();
         let sec = Duration::from_secs(1);
-        let after = |d: Duration| next_active(true, start, 69, 100, start + d);
-        assert_eq!(next_active(false, start, 79, 100, start), None);
-        assert_eq!(next_active(false, start, 80, 100, start), Some(true));
-        assert_eq!(after(MIN_ACTIVE), Some(false));
-        assert_eq!(after(MIN_ACTIVE.saturating_sub(sec)), None);
-        assert_eq!(next_active(true, start, 70, 100, start + MIN_ACTIVE), None);
-        // No overflow with a huge table
+        let after = |d: Duration| next_active(DEFAULT, true, start, 69, 100, start + d);
+        assert_eq!(next_active(DEFAULT, false, start, 79, 100, start), None);
         assert_eq!(
-            next_active(false, start, usize::MAX, usize::MAX, start),
+            next_active(DEFAULT, false, start, 80, 100, start),
             Some(true)
         );
+        assert_eq!(after(MIN_ACTIVE), Some(false));
+        assert_eq!(after(MIN_ACTIVE.saturating_sub(sec)), None);
+        let at_70 = next_active(DEFAULT, true, start, 70, 100, start + MIN_ACTIVE);
+        assert_eq!(at_70, None);
+        // No overflow with a huge table
+        assert_eq!(
+            next_active(DEFAULT, false, start, usize::MAX, usize::MAX, start),
+            Some(true)
+        );
+    }
+
+    // Other thresholds move the levels and the delay
+    #[test]
+    fn custom_flow_table_thresholds() {
+        let start = clock::now();
+        let sec = Duration::from_secs(1);
+        let thresholds = FlowTableThresholds::new(10, 5, sec).unwrap();
+        assert_eq!(next_active(thresholds, false, start, 9, 100, start), None);
+        assert_eq!(
+            next_active(thresholds, false, start, 10, 100, start),
+            Some(true)
+        );
+        assert_eq!(
+            next_active(thresholds, true, start, 5, 100, start + sec),
+            None
+        );
+        assert_eq!(next_active(thresholds, true, start, 4, 100, start), None);
+        assert_eq!(
+            next_active(thresholds, true, start, 4, 100, start + sec),
+            Some(false)
+        );
+        // At 100%, only a full table turns the proxy on
+        let full = FlowTableThresholds::new(100, 99, sec).unwrap();
+        assert_eq!(next_active(full, false, start, 99, 100, start), None);
+        assert_eq!(next_active(full, false, start, 100, 100, start), Some(true));
+    }
+
+    // The workers read back the thresholds that the configuration sets, to the millisecond
+    #[test]
+    fn thresholds_round_trip() {
+        bolero::check!()
+            .with_type()
+            .for_each(|(on, off, millis): &(u8, u8, u64)| {
+                let min_active = Duration::from_millis(*millis);
+                if let Ok(thresholds) = FlowTableThresholds::new(*on, *off, min_active) {
+                    let proxy = SynProxyControl::new();
+                    proxy.set_flow_table_thresholds(thresholds);
+                    assert_eq!(proxy.flow_table_thresholds(), thresholds);
+                }
+            });
+        let proxy = SynProxyControl::new();
+        assert_eq!(proxy.flow_table_thresholds(), DEFAULT);
+        let longest =
+            FlowTableThresholds::new(100, 99, FlowTableThresholds::MAX_MIN_ACTIVE).unwrap();
+        proxy.set_flow_table_thresholds(longest);
+        assert_eq!(proxy.flow_table_thresholds(), longest);
     }
 
     // Between the two thresholds, the proxy stays as it is
@@ -470,7 +554,8 @@ mod test {
                 let (live, capacity) = (usize::from(*live), usize::from(*capacity));
                 let now = start + Duration::from_secs(u64::from(*secs));
                 if (70..80).contains(&super::percent(live, capacity)) {
-                    assert_eq!(next_active(*active, start, live, capacity, now), None);
+                    let next = next_active(DEFAULT, *active, start, live, capacity, now);
+                    assert_eq!(next, None);
                 }
             },
         );

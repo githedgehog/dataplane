@@ -4,7 +4,7 @@
 //! Connections through the SYN proxy stages, with the ICMP error handler, flow lookup and flow
 //! tracking stages around them, as in the gateway's pipeline.
 
-use crate::control::MIN_ACTIVE;
+use crate::FlowTableThresholds;
 use crate::{SynCookieChecker, SynProxy, SynProxyControl, SynProxyMode};
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::{AtomicBool, Ordering};
@@ -763,7 +763,7 @@ async fn auto_mode_follows_the_flow_table() {
     // The table empties, but the proxy stays on for a while
     gw.table.set_capacity(100);
     assert!(answered(&mut gw, client_syn_on_port(40003)).is_some());
-    tokio::time::advance(MIN_ACTIVE).await;
+    tokio::time::advance(FlowTableThresholds::DEFAULT.min_active()).await;
     assert_eq!(answered(&mut gw, client_syn_on_port(40004)), None);
     assert!(!gw.proxy.is_active());
 

@@ -20,11 +20,11 @@
 //!
 //! The proxy adds a round trip to the setup of a connection, and negotiates no TCP option but the
 //! MSS, so it is best used under pressure only. It has three modes, see [`SynProxyMode`]: off (the
-//! default), on, and auto. In auto mode, it answers all SYNs while the flow table is nearly full,
-//! and the SYNs that a rate limiter rule on SYNs lets through over a committed rate. Meters on all
-//! traffic do not count. When the NIC enforces a meter, it drops what it colors red and passes
-//! the rest to software, whose rate limiter meters it again and flags the SYNs over its own
-//! committed rate.
+//! default), on, and auto. In auto mode, it answers all SYNs while the flow table is nearly full
+//! (see [`FlowTableThresholds`]), and the SYNs that a rate limiter rule on SYNs lets through over a
+//! committed rate. Meters on all traffic do not count. When the NIC enforces a meter, it drops what
+//! it colors red and passes the rest to software, whose rate limiter meters it again and flags the
+//! SYNs over its own committed rate.
 //!
 //! The proxy protects the flow table, not the CPU: every SYN and every ACK without a flow still
 //! goes through the pipeline, and costs a hash. A flood large enough fills the receive queues
@@ -41,5 +41,6 @@ mod stage;
 #[cfg(test)]
 mod tests;
 
+pub use config::external::synproxy::FlowTableThresholds;
 pub use control::{Counters, SynProxyControl, SynProxyMode};
 pub use stage::{SynCookieChecker, SynProxy};
