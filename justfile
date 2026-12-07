@@ -1525,7 +1525,11 @@ bump-cargo-deps:
         echo "bump(cargo)!: bump $package (cargo upgrade)" | tee "${commit_msg}"
         tee -a "${commit_msg}" <<<""
         cargo upgrade --incompatible=allow --package "$package" | tee -a "${commit_msg}"
-        git add Cargo.lock Cargo.toml cli/Cargo.toml
+        if [[ "$package" == "gungraun" ]]; then
+            # The Nix package for the runner follows the gungraun version
+            ./scripts/gungraun-runner-hash.sh
+        fi
+        git add Cargo.lock Cargo.toml cli/Cargo.toml nix/pkgs/gungraun-runner/default.nix
         git commit -sF "${commit_msg}"
     done < "${list_packages}"
 
