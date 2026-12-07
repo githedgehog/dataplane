@@ -2,6 +2,7 @@
 // Copyright Open Network Fabric Authors
 
 use super::*;
+use bollard::query_parameters::InspectImageOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
@@ -228,13 +229,18 @@ async fn concurrent_containers_keep_their_images_until_cleanup() {
         };
         let guard = ContainerGuard::create_and_start(&client, config).await?;
         let image_id = guard.resources.as_ref().unwrap().image_id.clone();
-        let image = client.inspect_image(&image_id).await.unwrap();
+        let image = client
+            .inspect_image(&image_id, None::<InspectImageOptions>)
+            .await
+            .unwrap();
         assert!(image.repo_tags.unwrap_or_default().is_empty());
         guard.stream_logs().await?;
         let outcome = guard.into_result().await?;
         assert_eq!(outcome.exit_code, Some(0));
         assert!(matches!(
-            client.inspect_image(&image_id).await,
+            client
+                .inspect_image(&image_id, None::<InspectImageOptions>)
+                .await,
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404,
                 ..
