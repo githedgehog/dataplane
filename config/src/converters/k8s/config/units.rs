@@ -131,7 +131,7 @@ pub(super) fn duration(input: &str) -> Result<Duration, String> {
     let mut text = input.strip_prefix('+').unwrap_or(input);
     let mut total = 0u64;
     if text.is_empty() {
-        return Err("burst duration is empty".into());
+        return Err("duration is empty".into());
     }
     while !text.is_empty() {
         let end = text
@@ -153,15 +153,15 @@ pub(super) fn duration(input: &str) -> Result<Duration, String> {
         };
         let nanos = (number * BigUint::from(unit) / ten_pow(fraction)?)
             .to_u64()
-            .ok_or("burst duration is too large")?;
+            .ok_or("duration is too large")?;
         total = total
             .checked_add(nanos)
             .filter(|n| i64::try_from(*n).is_ok())
-            .ok_or("burst duration exceeds metav1.Duration range")?;
+            .ok_or("duration exceeds metav1.Duration range")?;
         text = &text[end..];
     }
     if total == 0 {
-        return Err("burst duration must be positive".into());
+        return Err("duration must be positive".into());
     }
     Ok(Duration::from_nanos(total))
 }
