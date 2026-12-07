@@ -1381,7 +1381,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "linkme",
- "metrics",
+ "metrics 0.25.1",
  "metrics-exporter-prometheus",
  "netdev",
  "nix 0.32.0",
@@ -2138,7 +2138,7 @@ dependencies = [
  "dataplane-policer",
  "dataplane-rate-limit",
  "dataplane-rekon",
- "metrics",
+ "metrics 0.25.1",
  "nix 0.32.0",
  "thiserror 2.0.21",
  "tracing",
@@ -2201,7 +2201,7 @@ dependencies = [
  "dataplane-net",
  "dataplane-pipeline",
  "dataplane-policer",
- "metrics",
+ "metrics 0.25.1",
  "metrics-exporter-prometheus",
  "tracing",
 ]
@@ -2284,7 +2284,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "kanal",
  "linkme",
- "metrics",
+ "metrics 0.25.1",
  "multi_index_map",
  "rand 0.10.4",
  "serde",
@@ -4509,6 +4509,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metrics"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "metrics-exporter-prometheus"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4517,7 +4527,7 @@ dependencies = [
  "base64 0.22.1",
  "evmap",
  "indexmap",
- "metrics",
+ "metrics 0.24.6",
  "metrics-util",
  "quanta",
  "thiserror 2.0.21",
@@ -4532,7 +4542,7 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "hashbrown 0.16.1",
- "metrics",
+ "metrics 0.24.6",
  "quanta",
  "rand 0.9.5",
  "rand_xoshiro 0.7.0",
