@@ -25,17 +25,16 @@ use net::ip::dscp::Dscp;
 use policer::{Profile, Rate};
 use serde::Deserialize;
 
+use super::units::{self, RateQuantity};
 use super::{SubnetMap, VpcSubnetMap};
 use crate::converters::k8s::FromK8sConversionError;
 use crate::external::overlay::acl::AclPattern;
 use crate::external::overlay::ratelimit::{
     ColorAction, ColorActions, Meter, MeterProfile, RateLimitRule, RateLimitTables,
 };
-use units::RateQuantity;
 
 #[cfg(test)]
 mod tests;
-mod units;
 
 /// The namespace reserved for alpha gateway annotations.
 pub const ALPHA_PREFIX: &str = "gateway.alpha.githedgehog.com/";
@@ -346,7 +345,7 @@ impl Component {
         let burst = self
             .burst
             .as_deref()
-            .map(units::duration)
+            .map(|burst| units::duration(burst).map_err(|e| format!("burst: {e}")))
             .transpose()?
             .unwrap_or(Duration::from_millis(100));
         let capacity = |rate: Rate| -> Result<u64, String> {
