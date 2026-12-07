@@ -50,7 +50,7 @@ impl Loopback {
         // SAFETY: this test exclusively owns the port, ring, and pool.
         unsafe {
             assert_eq!(
-                dpdk_sys::rte_eth_dev_get_name_by_port(dev.0, name.as_mut_ptr()),
+                dpdk_sys::rte_eth_dev_get_name_by_port(dev.0, name.as_mut_ptr(), name.len()),
                 0
             );
             assert_eq!(

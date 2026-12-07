@@ -193,11 +193,11 @@
         "owner": "githedgehog",
         "repo": "dpdk"
       },
-      "branch": "v26.07-hh",
+      "branch": "v26.11-hh",
       "submodules": false,
-      "revision": "65fedc72bea19e8118b65c8e4f47fd7acbe87ae4",
-      "url": "https://github.com/githedgehog/dpdk/archive/65fedc72bea19e8118b65c8e4f47fd7acbe87ae4.tar.gz",
-      "hash": "sha256-tkKm/1Ffelb12vQ9xXYWPRq9qTX3MZ5cXQPheTf73ms="
+      "revision": "ee74b26f3aea9462e835c50fce6bfc5d3a4e39c3",
+      "url": "https://github.com/githedgehog/dpdk/archive/ee74b26f3aea9462e835c50fce6bfc5d3a4e39c3.tar.gz",
+      "hash": "sha256-LIEf8OBj+gbIhxlZASxVBb7hTn/zXFOCCUaT40KPcBk="
     },
     "dplane-plugin": {
       "type": "Git",

@@ -257,7 +257,7 @@ impl SocketId {
             return None;
         }
         if unsafe { dpdk_sys::rte_eal_lcore_role(id.as_u32()) }
-            == dpdk_sys::rte_lcore_role_t::ROLE_OFF
+            == dpdk_sys::rte_lcore_role_t::RTE_LCORE_ROLE_OFF
         {
             return None;
         }
@@ -334,7 +334,7 @@ mod tests {
                 assert!(id.as_u32() < LCoreId::MAX);
                 assert_eq!(
                     unsafe { dpdk_sys::rte_eal_lcore_role(id.as_u32()) },
-                    dpdk_sys::rte_lcore_role_t::ROLE_NON_EAL
+                    dpdk_sys::rte_lcore_role_t::RTE_LCORE_ROLE_NON_EAL
                 );
                 let socket = SocketId::current();
                 assert_eq!(SocketId::get_by_lcore_id(id), Some(socket));
@@ -403,7 +403,8 @@ mod tests {
     fn an_in_range_but_inactive_lcore_is_rejected() {
         // Registrations take low IDs; choose an inactive ID from the other end.
         let Some(inactive) = (0..LCoreId::MAX).rev().find(|id| {
-            (unsafe { dpdk_sys::rte_eal_lcore_role(*id) }) == dpdk_sys::rte_lcore_role_t::ROLE_OFF
+            (unsafe { dpdk_sys::rte_eal_lcore_role(*id) })
+                == dpdk_sys::rte_lcore_role_t::RTE_LCORE_ROLE_OFF
         }) else {
             return; // every lcore active; nothing to assert
         };

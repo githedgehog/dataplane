@@ -153,7 +153,9 @@ impl RingPort {
         let mut name = [0; dpdk_sys::RTE_ETH_NAME_MAX_LEN as usize];
         // SAFETY: `name` is large enough for any port name.
         assert_eq!(
-            unsafe { dpdk_sys::rte_eth_dev_get_name_by_port(index.0, name.as_mut_ptr()) },
+            unsafe {
+                dpdk_sys::rte_eth_dev_get_name_by_port(index.0, name.as_mut_ptr(), name.len())
+            },
             0
         );
         RingPort {

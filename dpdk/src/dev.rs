@@ -980,7 +980,7 @@ impl DevInfo<'_> {
     pub fn name(&self) -> Result<String, ErrorCode> {
         let mut buf = [0 as core::ffi::c_char; dpdk_sys::RTE_ETH_NAME_MAX_LEN as usize];
         let ret = unsafe {
-            dpdk_sys::rte_eth_dev_get_name_by_port(self.index.as_u16(), buf.as_mut_ptr())
+            dpdk_sys::rte_eth_dev_get_name_by_port(self.index.as_u16(), buf.as_mut_ptr(), buf.len())
         };
         if ret != 0 {
             return Err(ErrorCode::parse_i32(ret));
