@@ -7,6 +7,7 @@ pub mod communities;
 pub mod gwgroup;
 pub mod names;
 pub mod overlay;
+pub mod synproxy;
 pub mod underlay;
 
 use crate::ValidatedGwConfig;

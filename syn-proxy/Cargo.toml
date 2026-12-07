@@ -8,6 +8,7 @@ version.workspace = true
 [dependencies]
 clock = { workspace = true }
 concurrency = { workspace = true }
+config = { workspace = true }
 flow-entry = { workspace = true }
 linkme = { workspace = true }
 net = { workspace = true }
