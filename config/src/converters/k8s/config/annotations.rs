@@ -12,13 +12,14 @@ use k8s_intf::gateway_agent_crd::GatewayAgentSpec;
 use super::ingress::INGRESS_POLICY;
 use super::offload::ATTEMPT_OFFLOADS;
 use super::ratelimit::RATE_LIMITS;
+use super::synproxy::SYN_PROXY;
 use crate::converters::k8s::FromK8sConversionError;
 
 /// The namespace reserved for alpha gateway annotations.
 pub const ALPHA_PREFIX: &str = "gateway.alpha.githedgehog.com/";
 
 /// The alpha annotations that go on the gateway.
-const ON_THE_GATEWAY: &[&str] = &[ATTEMPT_OFFLOADS, INGRESS_POLICY];
+const ON_THE_GATEWAY: &[&str] = &[ATTEMPT_OFFLOADS, INGRESS_POLICY, SYN_PROXY];
 /// The alpha annotations that go on peerings.
 const ON_PEERINGS: &[&str] = &[RATE_LIMITS];
 

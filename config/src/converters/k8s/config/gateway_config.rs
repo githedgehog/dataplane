@@ -140,6 +140,7 @@ impl TryFrom<&GatewayAgent> for ExternalConfig {
             .gwgroups(gwgroup_table)
             .communities(comtable)
             .flow_table_capacity(flow_table_capacity)
+            .syn_proxy(super::synproxy::syn_proxy(&ga.spec)?)
             .build()
             .map_err(|e| {
                 FromK8sConversionError::InternalError(format!(

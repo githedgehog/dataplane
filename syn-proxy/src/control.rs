@@ -16,7 +16,7 @@ use crate::cookie::{CookieKey, SLOT};
 use clock::Instant;
 use concurrency::sync::Arc;
 use concurrency::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use config::external::synproxy::FlowTableThresholds;
+use config::external::synproxy::{FlowTableThresholds, SynProxyMode};
 use flow_entry::flow_table::FlowTable;
 use net::buffer::PacketBufferMut;
 use net::flows::AtomicInstant;
@@ -52,30 +52,6 @@ fn unpack(word: u64) -> FlowTableThresholds {
     let min_active = Duration::from_millis(word & MILLIS_MASK);
     // Packed from valid thresholds: the default never shows
     FlowTableThresholds::new(on_percent, off_percent, min_active).unwrap_or_default()
-}
-
-/// Whether the proxy answers SYNs.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SynProxyMode {
-    /// The proxy lets SYNs through. It keeps handling the connections it set up. The default.
-    #[default]
-    Off = 0,
-    /// The proxy answers SYNs with cookies.
-    On = 1,
-    /// The proxy answers SYNs with cookies under pressure: while the flow table is nearly full,
-    /// or for SYNs over a committed rate.
-    Auto = 2,
-}
-
-impl Display for SynProxyMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SynProxyMode::Off => write!(f, "off"),
-            SynProxyMode::On => write!(f, "on"),
-            SynProxyMode::Auto => write!(f, "auto"),
-        }
-    }
 }
 
 /// What the proxy did, since the dataplane started.
