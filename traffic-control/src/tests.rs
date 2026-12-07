@@ -12,12 +12,13 @@ use net::lldp::NEAREST_BRIDGE;
 use crate::key::{ICMP6, TCP, UDP};
 use crate::{Class, ClassTable, ControlPlane, Frame, Ip, Key, L4, Ports, Rule};
 
-const V4: [Ipv4Addr; 5] = [
+const V4: [Ipv4Addr; 6] = [
     Ipv4Addr::new(10, 0, 0, 1),
     Ipv4Addr::new(10, 0, 0, 2),
     Ipv4Addr::new(10, 0, 0, 3),
     Ipv4Addr::new(10, 0, 0, 4),
     Ipv4Addr::new(192, 0, 2, 1),
+    Ipv4Addr::new(172, 16, 99, 99),
 ];
 
 const V6: [Ipv6Addr; 7] = [
@@ -31,7 +32,7 @@ const V6: [Ipv6Addr; 7] = [
     Ipv6Addr::new(0xff02, 0, 0, 0, 0, 1, 0xff00, 1),
 ];
 
-const PORTS: [u16; 6] = [179, 3784, 4784, 3785, 4789, 22];
+const PORTS: [u16; 7] = [179, 3784, 4784, 3785, 4789, 22, 7777];
 const PROTOS: [u8; 5] = [1, TCP, UDP, ICMP6, 0];
 const ETHER_TYPES: [EthType; 5] = [
     EthType::ARP,
@@ -63,10 +64,13 @@ fn subset<T: Copy>(pool: &[T], mask: u8) -> impl Iterator<Item = T> + '_ {
 
 #[derive(Debug, bolero::TypeGenerator)]
 struct RawControl {
+    vtep: u8,
     local_v4: u8,
     local_v6: u8,
     neighbours_v4: u8,
     neighbours_v6: u8,
+    raft_peers_v4: u8,
+    raft_peers_v6: u8,
 }
 
 impl RawControl {
@@ -77,7 +81,16 @@ impl RawControl {
         let neighbours = subset(&V4, self.neighbours_v4)
             .map(IpAddr::from)
             .chain(subset(&V6, self.neighbours_v6).map(IpAddr::from));
-        ControlPlane::new(local, neighbours)
+        let raft_peers = subset(&V4, self.raft_peers_v4)
+            .map(IpAddr::from)
+            .chain(subset(&V6, self.raft_peers_v6).map(IpAddr::from));
+        // Any address of the pools, or none.
+        let vtep = V4
+            .iter()
+            .map(|a| IpAddr::from(*a))
+            .chain(V6.iter().map(|a| IpAddr::from(*a)))
+            .nth(usize::from(self.vtep) % (V4.len() + V6.len() + 1));
+        ControlPlane::new(vtep, local, neighbours, raft_peers)
     }
 }
 
@@ -190,12 +203,57 @@ fn udp(src: u16, dst: u16) -> L4 {
     L4::Udp(Ports { src, dst })
 }
 
-/// Local `10.0.0.1`, `10.0.0.2` and `2001:db8::1`, neighbour `10.0.0.3`.
+/// Local `10.0.0.1`, `10.0.0.2`, `2001:db8::1` and `172.16.99.99` (the VTEP), neighbour
+/// `10.0.0.3`, raft peer `192.0.2.1`.
 fn table() -> ClassTable {
     ClassTable::new(ControlPlane::new(
-        [V4[0].into(), V4[1].into(), V6[0].into()],
+        Some(V4[5].into()),
+        [V4[0].into(), V4[1].into(), V6[0].into(), V4[5].into()],
         [V4[2].into()],
+        [V4[4].into()],
     ))
+}
+
+#[test]
+fn raft_counts_only_from_peers_to_the_vtep() {
+    let table = table();
+    let (local, vtep, neighbour, peer) = (V4[0], V4[5], V4[2], V4[4]);
+    assert_eq!(
+        table.classify(&ipv4(peer, vtep, tcp(40000, 7777))),
+        Some(Class::Raft)
+    );
+    assert_eq!(
+        table.classify(&ipv4(peer, vtep, tcp(7777, 40000))),
+        Some(Class::Raft)
+    );
+    // Not on another local address, not from another host, not over UDP.
+    assert_eq!(table.classify(&ipv4(peer, local, tcp(40000, 7777))), None);
+    assert_eq!(
+        table.classify(&ipv4(neighbour, vtep, tcp(40000, 7777))),
+        None
+    );
+    assert_eq!(table.classify(&ipv4(peer, vtep, udp(40000, 7777))), None);
+}
+
+#[test]
+fn a_raft_peer_that_is_a_neighbour_is_left_out() {
+    let (local, neighbour) = (V4[0], V4[2]);
+    let control = ControlPlane::new(
+        Some(local.into()),
+        [local.into()],
+        [neighbour.into()],
+        [neighbour.into()],
+    );
+    assert!(control.raft_peers().is_empty());
+    let table = ClassTable::new(control);
+    assert_eq!(
+        table.classify(&ipv4(neighbour, local, tcp(179, 7777))),
+        Some(Class::Bgp)
+    );
+    assert_eq!(
+        table.classify(&ipv4(neighbour, local, tcp(40000, 7777))),
+        None
+    );
 }
 
 #[test]
@@ -234,7 +292,7 @@ fn bgp_and_bfd_count_only_from_neighbours() {
 #[test]
 fn nothing_else_to_us_is_control_traffic() {
     let table = table();
-    let (local, vtep, neighbour) = (V4[0], V4[1], V4[2]);
+    let (local, vtep, neighbour) = (V4[0], V4[5], V4[2]);
     for l4 in [
         udp(50000, 4789),
         tcp(50000, 22),

@@ -12,6 +12,7 @@ pub mod underlay;
 use crate::ValidatedGwConfig;
 use crate::external::overlay::vpc::ValidatedPeering;
 use crate::internal::device::DeviceConfig;
+use crate::internal::routing::evpn::VtepConfig;
 use crate::{ConfigError, ConfigResult};
 use communities::PriorityCommunityTable;
 use derive_builder::Builder;
@@ -56,7 +57,7 @@ impl ExternalConfig {
         }
     }
 
-    fn validate_gw_groups(&mut self) -> ConfigResult {
+    fn validate_gw_groups(&mut self, vtep: Option<&VtepConfig>) -> ConfigResult {
         // sort the groups
         self.gwgroups.sort();
 
@@ -70,6 +71,17 @@ impl ExternalConfig {
                 self.communities
                     .get_community(rank)
                     .ok_or(ConfigError::NoCommunityAvailable(rank))?;
+
+                // check that the ip that appears in the gateway group matches our vtep ip
+                if member.name.as_str() == self.gwname
+                    && let Some(vtep) = vtep
+                    && vtep.address != member.ipaddress
+                {
+                    return Err(ConfigError::InconsistentMemberAddress(
+                        member.ipaddress,
+                        vtep.address,
+                    ));
+                }
             }
         }
         Ok(())
@@ -127,8 +139,8 @@ impl ExternalConfig {
         debug!("Validating external config with genid {} ..", self.genid);
         let gwname = GatewayName::new(&self.gwname)?;
         self.device.validate()?;
-        self.validate_gw_groups()?;
         let underlay = self.underlay.validate()?;
+        self.validate_gw_groups(underlay.vtep.as_ref())?;
         let overlay = self.overlay.validate()?;
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
@@ -225,5 +237,66 @@ impl ValidatedExternalConfig {
     #[must_use]
     pub fn flow_table_capacity(&self) -> Option<&NonZero<usize>> {
         self.flow_table_capacity.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExternalConfig;
+    use super::gwgroup::{GwGroup, GwGroupMember};
+    use super::names::{GatewayName, GroupName};
+    use crate::ConfigError;
+    use crate::internal::interfaces::interface::{IfVtepConfig, InterfaceConfig, InterfaceType};
+    use net::eth::mac::Mac;
+    use net::ip::UnicastIpAddr;
+    use std::net::Ipv4Addr;
+    use std::str::FromStr;
+
+    /// The config of gw1, with VTEP address 10.0.0.1, in a group with gw2, where gw1 has `address`
+    fn config(address: &str) -> ExternalConfig {
+        let mut config = ExternalConfig::new("gw1");
+        let vtep = InterfaceType::Vtep(IfVtepConfig {
+            mac: Some(Mac([0x02, 0, 0, 0, 0, 1])),
+            vni: None,
+            ttl: None,
+            local: Ipv4Addr::new(10, 0, 0, 1),
+        });
+        config
+            .underlay
+            .vrf
+            .add_interface_config(InterfaceConfig::new(
+                "vtep".try_into().unwrap(),
+                vtep,
+                false,
+            ));
+
+        let mut group = GwGroup::new(GroupName::new("g1").unwrap());
+        for (i, (name, address)) in [("gw1", address), ("gw2", "10.0.0.2")]
+            .into_iter()
+            .enumerate()
+        {
+            let member = GatewayName::new(name).unwrap();
+            let address = UnicastIpAddr::from_str(address).unwrap();
+            let priority = u32::try_from(i).unwrap();
+            group
+                .add_member(GwGroupMember::new(member, priority, address))
+                .unwrap();
+        }
+        config.gwgroups.add_group(group).unwrap();
+        config.communities.insert(0, "65000:800").unwrap();
+        config.communities.insert(1, "65000:801").unwrap();
+        config
+    }
+
+    #[test]
+    fn our_group_address_must_be_our_vtep_address() {
+        config("10.0.0.1").validate().unwrap();
+
+        let err = config("10.0.0.3").validate().unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InconsistentMemberAddress(a, v)
+                if a.to_string() == "10.0.0.3" && v.to_string() == "10.0.0.1"),
+            "{err}"
+        );
     }
 }

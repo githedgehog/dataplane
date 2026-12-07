@@ -19,6 +19,8 @@ pub(crate) const BGP: u16 = 179;
 pub(crate) const BFD_SINGLE_HOP: u16 = 3784;
 /// The UDP destination port of multihop BFD control packets (RFC 5883).
 pub(crate) const BFD_MULTIHOP: u16 = 4784;
+/// The TCP port that gateways use to exchange Raft messages
+pub const RAFT_TCP_PORT: u16 = 7777;
 
 /// A kind of control-plane traffic, policed and counted on its own.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,16 +35,19 @@ pub enum Class {
     Arp,
     /// LLDP to the nearest bridge group address.
     Lldp,
+    /// Raft (the gateways' leader election) from another gateway to our VTEP address.
+    Raft,
 }
 
 impl Class {
     /// Every class.
-    pub const ALL: [Class; 5] = [
+    pub const ALL: [Class; 6] = [
         Class::Bfd,
         Class::Bgp,
         Class::Icmpv6,
         Class::Arp,
         Class::Lldp,
+        Class::Raft,
     ];
 
     /// The class's name, for counters and the CLI.
@@ -54,6 +59,7 @@ impl Class {
             Class::Icmpv6 => "icmpv6",
             Class::Arp => "arp",
             Class::Lldp => "lldp",
+            Class::Raft => "raft",
         }
     }
 }
@@ -64,27 +70,42 @@ impl Display for Class {
     }
 }
 
-/// What the class table needs to know about the gateway: the addresses it answers on and the
-/// peers it runs BGP and BFD with.
+/// What the class table needs to know about the gateway: the addresses it answers on, the peers
+/// it runs BGP and BFD with, and the gateways it runs raft with on its VTEP address.
 ///
 /// These come from configuration, not the FIB.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControlPlane {
+    vtep_ip: Option<IpAddr>,
     local: BTreeSet<IpAddr>,
     neighbours: BTreeSet<IpAddr>,
+    raft_peers: BTreeSet<IpAddr>,
 }
 
 impl ControlPlane {
-    /// The gateway's `local` addresses (interface addresses, the VTEP's, BGP update sources) and
-    /// its BGP and BFD `neighbours`.
+    /// The gateway's `vtep_ip`, if any, its `local` addresses (interface addresses, the VTEP's,
+    /// BGP update sources), its BGP and BFD `neighbours`, and the other gateways it runs raft with
+    /// (`raft_peers`).
+    ///
+    /// A raft peer that is also a BGP or BFD neighbour is left out, and its raft traffic left to
+    /// the data plane: NIC rules can't tell BGP from raft on a connection between ports 179 and
+    /// [`RAFT_TCP_PORT`].
     #[must_use]
     pub fn new(
+        vtep_ip: Option<IpAddr>,
         local: impl IntoIterator<Item = IpAddr>,
         neighbours: impl IntoIterator<Item = IpAddr>,
+        raft_peers: impl IntoIterator<Item = IpAddr>,
     ) -> ControlPlane {
+        let neighbours: BTreeSet<_> = neighbours.into_iter().collect();
         ControlPlane {
-            local: local.into_iter().collect(),
-            neighbours: neighbours.into_iter().collect(),
+            vtep_ip,
+            local: local.into_iter().chain(vtep_ip).collect(), // the VTEP address is local
+            raft_peers: raft_peers
+                .into_iter()
+                .filter(|peer| !neighbours.contains(peer))
+                .collect(),
+            neighbours,
         }
     }
 
@@ -94,10 +115,22 @@ impl ControlPlane {
         &self.local
     }
 
+    /// The gateway's VTEP address, which raft runs on.
+    #[must_use]
+    pub fn vtep_ip(&self) -> Option<IpAddr> {
+        self.vtep_ip
+    }
+
     /// The BGP and BFD peers.
     #[must_use]
     pub fn neighbours(&self) -> &BTreeSet<IpAddr> {
         &self.neighbours
+    }
+
+    /// The other gateways raft runs with, BGP and BFD neighbours aside.
+    #[must_use]
+    pub fn raft_peers(&self) -> &BTreeSet<IpAddr> {
+        &self.raft_peers
     }
 }
 
@@ -145,14 +178,36 @@ impl ClassTable {
     }
 
     /// The class of an IP packet from `src` to `dst` carrying `l4`, `ICMPv6` aside: BGP or BFD
-    /// from a neighbour to a local address.
+    /// from a neighbour to a local address, OR raft over TCP from a raft peer to our VTEP address.
     fn classify_ip(&self, src: IpAddr, dst: IpAddr, l4: L4) -> Option<Class> {
-        if !self.control.local.contains(&dst) || !self.control.neighbours.contains(&src) {
+        if !self.control.local.contains(&dst) {
+            // dst is not one of our addresses (including vtep)
             return None;
         }
+
         match l4 {
-            L4::Tcp(Ports { src, dst }) if src == BGP || dst == BGP => Some(Class::Bgp),
-            L4::Udp(Ports { dst, .. }) if dst == BFD_SINGLE_HOP || dst == BFD_MULTIHOP => {
+            // BGP from our neighbors
+            L4::Tcp(Ports {
+                src: sport,
+                dst: dport,
+            }) if (sport == BGP || dport == BGP) && self.control.neighbours.contains(&src) => {
+                Some(Class::Bgp)
+            }
+            // Raft from raft peers (any group) to our vtep ip
+            L4::Tcp(Ports {
+                src: sport,
+                dst: dport,
+            }) if (sport == RAFT_TCP_PORT || dport == RAFT_TCP_PORT)
+                && self.control.vtep_ip == Some(dst)
+                && self.control.raft_peers.contains(&src) =>
+            {
+                Some(Class::Raft)
+            }
+            // BFD from our neighbors
+            L4::Udp(Ports { dst: dport, .. })
+                if (dport == BFD_SINGLE_HOP || dport == BFD_MULTIHOP)
+                    && self.control.neighbours.contains(&src) =>
+            {
                 Some(Class::Bfd)
             }
             _ => None,
