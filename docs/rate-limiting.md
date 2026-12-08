@@ -64,10 +64,9 @@ and you want `vpc-1` to send no more than 500 Mb/s to `vpc-2`.
 Add this annotation to the peering:
 
 ```yaml
-apiVersion: gateway.githedgehog.com/v1alpha1
-kind: GatewayPeering
+# rate-limits-patch.yaml
+---
 metadata:
-  name: vpc-1--vpc-2
   annotations:
     gateway.alpha.githedgehog.com/rate-limits: |
       {
@@ -80,6 +79,12 @@ metadata:
         ]
       }
 ```
+To apply the changes to the `vpc-1--vpc-2` via a `kubectl patch` command:
+
+```bash
+kubectl patch gatewaypeering vpc-1--vpc-2 -n default --type=merge --patch-file rate-limits-patch.yaml
+```
+
 
 This annotation has two parts:
 
@@ -268,10 +273,9 @@ So the ACL decides what may pass, and the rate limits decide how much of it.
 You want to block SSH from `vpc-1` to `vpc-2`, and cap everything else `vpc-1` sends at 500 Mb/s.
 
 ```yaml
-apiVersion: gateway.githedgehog.com/v1alpha1
-kind: GatewayPeering
+# no-ssh-patch.yaml
+---
 metadata:
-  name: vpc-1--vpc-2
   annotations:
     gateway.alpha.githedgehog.com/rate-limits: |
       {
@@ -280,8 +284,6 @@ metadata:
         "rules": [ { "from": "vpc-1", "meter": "uplink" } ]
       }
 spec:
-  peering:
-    # ... what vpc-1 and vpc-2 expose to each other ...
   acl:
     default: deny-unless-exposed
     rules:
@@ -289,6 +291,12 @@ spec:
         from: vpc-1
         action: deny
         match: { proto: tcp, dst: [{ ports: ["22"] }] }
+```
+
+Then to apply it to the `vpc-1--vpc-2` peering:
+
+```bash
+kubectl patch gatewaypeering vpc-1--vpc-2 -n default --type=merge --patch-file no-ssh-patch.yaml
 ```
 
 What happens to traffic from `vpc-1`:
