@@ -42,6 +42,7 @@ impl Display for DoneReason {
             Self::RateLimited => f.pad("Dropped by rate limit"),
             Self::IngressDropped => f.pad("Dropped by ingress policy"),
             Self::FlowCapacityExceeded => f.pad("Flow capacity exceeded"),
+            Self::LocalFiltered => f.pad("Filtered: not for the kernel"),
 
             Self::NatOutOfResources => f.pad("NAT: out of resources"),
             Self::NatFailure => f.pad("NAT: failure"),

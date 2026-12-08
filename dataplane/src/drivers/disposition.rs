@@ -54,6 +54,7 @@ impl From<DoneReason> for Disposition {
             | DoneReason::VxlanEncapFailure
             | DoneReason::VxlanNotForUs
             | DoneReason::Filtered
+            | DoneReason::LocalFiltered
             | DoneReason::AclDropped
             | DoneReason::RateLimited
             | DoneReason::IngressDropped
@@ -137,6 +138,7 @@ mod test {
             (DoneReason::VxlanEncapFailure, Disposition::Drop),
             (DoneReason::VxlanNotForUs, Disposition::Drop),
             (DoneReason::Filtered, Disposition::Drop),
+            (DoneReason::LocalFiltered, Disposition::Drop),
             (DoneReason::AclDropped, Disposition::Drop),
             (DoneReason::RateLimited, Disposition::Drop),
             (DoneReason::IngressDropped, Disposition::Drop),
