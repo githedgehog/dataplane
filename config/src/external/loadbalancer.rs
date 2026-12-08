@@ -13,7 +13,7 @@ use lpm::prefix::Prefix;
 use crate::external::names::GroupName;
 use crate::external::overlay::acl::Acl;
 use crate::external::overlay::vpc::ValidatedVpcTable;
-use crate::external::overlay::vpcpeering::{VpcExposeNatConfig, VpcManifest};
+use crate::external::overlay::vpcpeering::{ValidatedExpose, VpcExposeNatConfig, VpcManifest};
 use crate::{ConfigError, ConfigResult};
 
 /// What a health probe checks
@@ -285,7 +285,7 @@ impl LoadBalancerTable {
             let mut client_prefixes: Vec<Prefix> = manifest
                 .valexp()
                 .iter()
-                .flat_map(|expose| expose.adv_prefixes())
+                .flat_map(ValidatedExpose::adv_prefixes)
                 .collect();
             client_prefixes.sort_unstable();
             client_prefixes.dedup();
