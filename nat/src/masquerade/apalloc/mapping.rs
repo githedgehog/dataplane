@@ -582,10 +582,12 @@ impl<I: NatIpWithBitmap> Drop for PoolReapers<I> {
 // it is now empty, so a Paired-pooled address is not pinned forever once nothing uses it any more.
 //
 // While flows hold the mapping, it does not expire, and the reaper looks again every
-// 1/HELD_RECHECKS of an idle timeout. Once the last flow lets go, the reaper waits for the deadline
-// that flow published (or the hold, if shorter) instead: the wheel reads the deadline again at least
-// once per revolution, so the mapping outlives it by at most that.
+// 1/HELD_RECHECKS of an idle timeout, but no more often than MIN_HELD_RECHECK, however short the
+// timeout. Once the last flow lets go, the reaper waits for the deadline that flow published (or
+// the hold, if shorter) instead: the wheel reads the deadline again at least once per revolution,
+// so the mapping outlives it by at most that.
 const HELD_RECHECKS: u32 = 8;
+pub(super) const MIN_HELD_RECHECK: Duration = Duration::from_secs(1);
 
 struct MappingReaper<I: NatIpWithBitmap> {
     /// When to look again at a mapping that was held the last time.
@@ -639,7 +641,8 @@ impl<I: NatIpWithBitmap> SideTimer for MappingReaper<I> {
                 &self.subscribers,
             );
         if !done {
-            let period = self.mapping.deadline.idle_timeout() / HELD_RECHECKS;
+            let period =
+                (self.mapping.deadline.idle_timeout() / HELD_RECHECKS).max(MIN_HELD_RECHECK);
             self.recheck = clock::saturating_add(now, period);
         }
         !done
@@ -1170,6 +1173,43 @@ mod tests {
             0,
             "the mapping was kept until the reaper's next look, past its hold"
         );
+    }
+
+    // However short the idle timeout, the reaper does not look at a held mapping on every tick of
+    // the wheel, but every MIN_HELD_RECHECK.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_mapping_is_not_looked_at_on_every_tick() {
+        use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
+        const TICK: Duration = Duration::from_millis(10); // the worker's wheel
+
+        let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
+        let pool = pool_with_zero_timeout();
+        let flow = a_mapping(&pool, &worker);
+        let looks = |worker: &WorkerFlowTable| worker.expire(clock::now(), usize::MAX).wheel.due;
+
+        assert_eq!(
+            looks(&worker),
+            1,
+            "sanity: the reaper finds the mapping held"
+        );
+        let (mut waited, mut early) = (Duration::ZERO, 0);
+        while waited + TICK < MIN_HELD_RECHECK {
+            tokio::time::advance(TICK).await;
+            waited += TICK;
+            early += looks(&worker);
+        }
+        assert_eq!(
+            early, 0,
+            "the reaper looked at the held mapping before MIN_HELD_RECHECK"
+        );
+
+        tokio::time::advance(MIN_HELD_RECHECK.saturating_sub(waited)).await;
+        assert_eq!(
+            looks(&worker),
+            1,
+            "the reaper stopped looking at the held mapping"
+        );
+        drop(flow);
     }
 
     // A configured idle timeout has no upper bound (see GH 1854), and deadlines are computed as
