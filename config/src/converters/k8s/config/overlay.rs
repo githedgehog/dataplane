@@ -65,7 +65,6 @@ impl TryFrom<&GatewayAgentSpec> for Overlay {
     type Error = FromK8sConversionError;
 
     fn try_from(spec: &GatewayAgentSpec) -> Result<Self, Self::Error> {
-        let rate_limits = super::ratelimit::rate_limits(spec)?;
         let overlay = match (spec.vpcs.as_ref(), spec.peerings.as_ref()) {
             (None, None) => Ok(Overlay::new(VpcTable::new(), VpcPeeringTable::new())),
             (None, Some(peerings)) => Err(FromK8sConversionError::NotAllowed(format!(
@@ -86,7 +85,7 @@ impl TryFrom<&GatewayAgentSpec> for Overlay {
             }
         }?;
         Ok(overlay
-            .with_rate_limits(rate_limits)
+            .with_rate_limits(super::ratelimit::rate_limits(spec)?)
             .with_ingress(super::ingress::ingress_policy(spec)?)
             .with_offloads_disabled(super::offload::offloads_disabled(spec)?))
     }

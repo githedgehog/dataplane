@@ -6,6 +6,7 @@
 #![deny(clippy::all, clippy::pedantic)]
 
 pub mod acl;
+pub mod annotations;
 pub mod bgp;
 pub mod communities;
 pub mod device;

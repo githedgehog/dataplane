@@ -5,7 +5,6 @@
 
 use k8s_intf::gateway_agent_crd::GatewayAgentSpec;
 
-use super::ratelimit::ALPHA_PREFIX;
 use crate::converters::k8s::FromK8sConversionError;
 
 /// The gateway annotation that, set to `"false"`, keeps the gateway's policy out of its NICs:
@@ -17,34 +16,19 @@ pub const ATTEMPT_OFFLOADS: &str = "gateway.alpha.githedgehog.com/attempt-offloa
 ///
 /// # Errors
 ///
-/// Rejects a value of [`ATTEMPT_OFFLOADS`] other than `"true"` or `"false"`, and unknown alpha
-/// gateway annotations.
+/// Rejects a value of [`ATTEMPT_OFFLOADS`] other than `"true"` or `"false"`.
 pub fn offloads_disabled(spec: &GatewayAgentSpec) -> Result<bool, FromK8sConversionError> {
     let annotations = spec.gateway.as_ref().and_then(|g| g.annotations.as_ref());
-    let mut disabled = false;
-    for (key, value) in annotations.into_iter().flatten() {
-        if !key.starts_with(ALPHA_PREFIX) {
-            continue;
-        }
-        if key == super::ingress::INGRESS_POLICY {
-            continue;
-        }
-        if key != ATTEMPT_OFFLOADS {
-            return Err(FromK8sConversionError::NotAllowed(format!(
-                "unknown alpha gateway annotation {key} on the gateway"
-            )));
-        }
-        disabled = match value.trim() {
-            "true" => false,
-            "false" => true,
-            other => {
-                return Err(FromK8sConversionError::InvalidData(format!(
-                    "{ATTEMPT_OFFLOADS}: expected \"true\" or \"false\", got {other:?}"
-                )));
-            }
-        };
+    let Some(value) = annotations.and_then(|a| a.get(ATTEMPT_OFFLOADS)) else {
+        return Ok(false);
+    };
+    match value.trim() {
+        "true" => Ok(false),
+        "false" => Ok(true),
+        other => Err(FromK8sConversionError::InvalidData(format!(
+            "{ATTEMPT_OFFLOADS}: expected \"true\" or \"false\", got {other:?}"
+        ))),
     }
-    Ok(disabled)
 }
 
 #[cfg(test)]
@@ -71,10 +55,6 @@ mod tests {
         assert!(disabled("no").is_err());
         assert!(
             !offloads_disabled(&spec(&json!({ "fabric.githedgehog.com/other": "x" }))).unwrap()
-        );
-        assert!(
-            offloads_disabled(&spec(&json!({ "gateway.alpha.githedgehog.com/typo": "x" })))
-                .is_err()
         );
     }
 
