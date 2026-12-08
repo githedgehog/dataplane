@@ -137,10 +137,12 @@ impl ExternalConfig {
         self.device.validate()?;
         self.validate_gw_groups()?;
         let underlay = self.underlay.validate()?;
-        let overlay = self.overlay.validate()?;
+        let mut overlay = self.overlay.validate()?;
         self.load_balancers.validate(overlay.vpc_table())?;
-        self.load_balancers
+        let lb_peerings = self
+            .load_balancers
             .validate_peerings(&self.lb_peerings, overlay.vpc_table())?;
+        overlay.vpc_table_mut().set_lb_peerings(lb_peerings);
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
             &overlay,

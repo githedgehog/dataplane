@@ -1713,3 +1713,259 @@ mod filters {
         }
     }
 }
+
+mod lb_routing {
+    use std::collections::BTreeMap;
+    use std::net::Ipv4Addr;
+    use std::num::NonZero;
+    use std::time::Duration;
+
+    use config::external::ExternalConfigBuilder;
+    use config::external::loadbalancer::{
+        LbBackend, LbListener, LbPeering, LbPeeringTable, LbProbe, LbProbeKind, LoadBalancer,
+        LoadBalancerTable,
+    };
+    use config::external::names::GroupName;
+    use config::external::overlay::Overlay;
+    use config::external::overlay::vpc::{Vpc, VpcTable};
+    use config::external::overlay::vpcpeering::{
+        VpcExpose, VpcManifest, VpcPeering, VpcPeeringTable,
+    };
+    use config::internal::routing::prefixlist::PrefixListPrefix;
+    use config::internal::routing::routemap::{Community, RouteMapMatch, RouteMapSetAction};
+    use config::{ExternalConfig, InternalConfig};
+    use lpm::prefix::Prefix;
+
+    use super::test::{
+        sample_community_table, sample_device_config, sample_gw_groups, sample_underlay_config,
+    };
+    use crate::processor::confbuild::internal::build_internal_config;
+
+    // "gw-group-1" holds gw1, gw2 and gw3: gw2 has rank 1, so its own community is 65000:801,
+    // and 65000:800 is the one of a stateless (multipath) peering
+    const GROUP: &str = "gw-group-1";
+    const OWN_COMMUNITY: &str = "65000:801";
+    const VNI_A: u32 = 3002;
+    const VNI_B: u32 = 3000;
+    const VNI_C: u32 = 3001;
+
+    fn group() -> GroupName {
+        GroupName::new(GROUP).unwrap()
+    }
+
+    fn port(port: u16) -> NonZero<u16> {
+        NonZero::new(port).unwrap()
+    }
+
+    fn manifest(vpc: &str, prefix: &str) -> VpcManifest {
+        let mut manifest = VpcManifest::new(vpc);
+        manifest.add_expose(VpcExpose::empty().ip(Prefix::from(prefix).into()));
+        manifest
+    }
+
+    /// A load balancer at 144.100.0.5 with a backend in vpc-b
+    fn load_balancer() -> LoadBalancer {
+        LoadBalancer {
+            name: "web".to_string(),
+            gwgroup: group(),
+            vip: Ipv4Addr::new(144, 100, 0, 5),
+            listeners: vec![LbListener {
+                name: "http".to_string(),
+                port: port(80),
+                idle_timeout: Duration::from_secs(120),
+                backends: vec![LbBackend {
+                    vpc: "vpc-b".to_string(),
+                    ip: Ipv4Addr::new(10, 0, 2, 5),
+                    port: port(8080),
+                    probe: None,
+                }],
+            }],
+            probe: LbProbe {
+                kind: LbProbeKind::Tcp { port: None },
+                initial_delay: Duration::ZERO,
+                period: Duration::from_secs(5),
+                timeout: Duration::from_secs(2),
+                success_threshold: NonZero::new(1).unwrap(),
+                failure_threshold: NonZero::new(3).unwrap(),
+            },
+            probe_sources: BTreeMap::new(),
+        }
+    }
+
+    /// vpc-a, exposing 10.0.1.0/24, as a client of the load balancer
+    fn lb_peering(presented: Option<Ipv4Addr>) -> LbPeering {
+        LbPeering {
+            name: "vpc-a--web".to_string(),
+            gwgroup: group(),
+            load_balancer: "web".to_string(),
+            client: manifest("vpc-a", "10.0.1.0/24"),
+            listeners: Vec::new(),
+            presented,
+            acl: None,
+        }
+    }
+
+    /// The configuration of `gwname`, with vpc-a a client of the load balancer and, if
+    /// `vpc_peering`, also peered with vpc-b without NAT
+    fn config(gwname: &str, lb_peering: LbPeering, vpc_peering: bool) -> ExternalConfig {
+        let mut vpcs = VpcTable::new();
+        vpcs.add(Vpc::new("vpc-a", "CCCCC", VNI_A).unwrap())
+            .unwrap();
+        vpcs.add(Vpc::new("vpc-b", "AAAAA", VNI_B).unwrap())
+            .unwrap();
+        vpcs.add(Vpc::new("vpc-c", "BBBBB", VNI_C).unwrap())
+            .unwrap();
+
+        let mut peerings = VpcPeeringTable::new();
+        if vpc_peering {
+            peerings
+                .add(VpcPeering::new(
+                    "vpc-a--vpc-b",
+                    manifest("vpc-a", "10.0.1.0/24"),
+                    manifest("vpc-b", "10.0.2.0/24"),
+                    group(),
+                ))
+                .unwrap();
+        }
+
+        let mut lbs = LoadBalancerTable::new();
+        lbs.add(load_balancer()).unwrap();
+        let mut lb_peerings = LbPeeringTable::new();
+        lb_peerings.add(lb_peering).unwrap();
+
+        ExternalConfigBuilder::default()
+            .gwname(gwname.to_string())
+            .genid(1)
+            .device(sample_device_config())
+            .underlay(sample_underlay_config())
+            .overlay(Overlay::new(vpcs, peerings))
+            .gwgroups(sample_gw_groups())
+            .communities(sample_community_table())
+            .load_balancers(lbs)
+            .lb_peerings(lb_peerings)
+            .build()
+            .unwrap()
+    }
+
+    fn build(config: ExternalConfig) -> InternalConfig {
+        let validated = config.validate().unwrap();
+        build_internal_config(&validated, None).unwrap()
+    }
+
+    /// The networks advertised in the VRF of the VPC with `vni`
+    fn advertised(internal: &InternalConfig, vni: u32) -> Vec<Prefix> {
+        internal
+            .vrfs
+            .vpc_vrfs()
+            .find(|vrf| vrf.vni.is_some_and(|v| v.as_u32() == vni))
+            .and_then(|vrf| vrf.bgp.as_ref())
+            .and_then(|bgp| bgp.af_ipv4unicast.as_ref())
+            .map(|af| af.networks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The community the first matching entry of the route-map advertising to `vpc` sets on
+    /// `prefix`, as FRR would
+    fn community(internal: &InternalConfig, vpc: &str, prefix: &str) -> Option<Community> {
+        let prefix = Prefix::from(prefix);
+        let rmap_name = format!("ADV-TO-{}", vpc.to_uppercase());
+        let rmap = internal
+            .rmap_table
+            .values()
+            .find(|rmap| rmap.name == rmap_name)?;
+        rmap.entries.values().find_map(|entry| {
+            let matches = entry.matches.iter().any(|m| match m {
+                RouteMapMatch::Ipv4AddressPrefixList(name) => {
+                    internal.plist_table.values().any(|plist| {
+                        plist.name == *name
+                            && plist
+                                .entries
+                                .values()
+                                .any(|e| e.prefix == PrefixListPrefix::Prefix(prefix))
+                    })
+                }
+                _ => false,
+            });
+            if !matches {
+                return None;
+            }
+            entry.actions.iter().find_map(|action| match action {
+                RouteMapSetAction::Community(communities, _) => communities.first().cloned(),
+                _ => None,
+            })
+        })
+    }
+
+    fn own_community() -> Option<Community> {
+        Some(Community::String(OWN_COMMUNITY.to_string()))
+    }
+
+    #[test]
+    fn a_load_balancer_is_advertised_to_its_client_and_the_client_to_the_backends() {
+        let internal = build(config("gw2", lb_peering(None), false));
+
+        assert_eq!(
+            advertised(&internal, VNI_A),
+            vec![Prefix::from("144.100.0.5/32")]
+        );
+        assert_eq!(
+            community(&internal, "vpc-a", "144.100.0.5/32"),
+            own_community()
+        );
+
+        assert_eq!(
+            advertised(&internal, VNI_B),
+            vec![Prefix::from("10.0.1.0/24")]
+        );
+        assert_eq!(
+            community(&internal, "vpc-b", "10.0.1.0/24"),
+            own_community()
+        );
+
+        assert!(advertised(&internal, VNI_C).is_empty());
+    }
+
+    #[test]
+    fn a_client_sees_the_presented_address_instead_of_the_vip() {
+        let presented = Ipv4Addr::new(100, 64, 0, 1);
+        let internal = build(config("gw2", lb_peering(Some(presented)), false));
+        assert_eq!(
+            advertised(&internal, VNI_A),
+            vec![Prefix::from("100.64.0.1/32")]
+        );
+    }
+
+    #[test]
+    fn a_gateway_outside_the_group_advertises_nothing() {
+        let internal = build(config("test-gw", lb_peering(None), false));
+        for vni in [VNI_A, VNI_B, VNI_C] {
+            assert!(advertised(&internal, vni).is_empty());
+        }
+    }
+
+    /// A client prefix a stateless peering advertises too keeps the community of the load
+    /// balancer, or replies would go to gateways without the flow
+    #[test]
+    fn the_return_route_of_a_load_balancer_takes_precedence() {
+        let internal = build(config("gw2", lb_peering(None), true));
+
+        assert_eq!(
+            community(&internal, "vpc-b", "10.0.1.0/24"),
+            own_community()
+        );
+        let advertised_b = advertised(&internal, VNI_B);
+        assert_eq!(
+            advertised_b
+                .iter()
+                .filter(|p| **p == Prefix::from("10.0.1.0/24"))
+                .count(),
+            1
+        );
+
+        // what is advertised only for the peering stays multipath
+        assert_eq!(
+            community(&internal, "vpc-a", "10.0.2.0/24"),
+            Some(Community::String("65000:800".to_string()))
+        );
+    }
+}

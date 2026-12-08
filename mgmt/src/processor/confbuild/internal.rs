@@ -18,6 +18,7 @@ const IMPORT_VRFS: bool = false;
 
 use config::external::communities::PriorityCommunityTable;
 use config::external::gwgroup::GwGroupTable;
+use config::external::loadbalancer::ValidatedLbPeering;
 use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::overlay::vpc::{ValidatedPeering, ValidatedVpc};
@@ -195,13 +196,92 @@ impl VpcRoutingConfigIpv4 {
             debug_assert!(use_rank == 0);
         }
 
-        /* Get the community for the rank (should never fail due to validation) */
-        let community = commtable
-            .get_community(use_rank)
-            .ok_or(ConfigError::NoCommunityAvailable(use_rank))?;
+        let community = Self::rank_community(use_rank, commtable)?;
+        debug!("Will map prefixes of peering {name} to community {community:?} (rank {use_rank})");
+        Ok(community)
+    }
 
-        debug!("Will map prefixes of peering {name} to community {community} (rank {use_rank})");
+    /// The community of a gateway rank (should never fail due to validation)
+    fn rank_community(
+        rank: usize,
+        commtable: &PriorityCommunityTable,
+    ) -> Result<Community, ConfigError> {
+        let community = commtable
+            .get_community(rank)
+            .ok_or(ConfigError::NoCommunityAvailable(rank))?;
         Ok(Community::String(community.clone()))
+    }
+
+    /// Advertise `nets` to a VPC on behalf of `remote_name`, with `community`: a prefix list, a
+    /// route-map entry matching it and setting the community, and the networks themselves
+    fn advertise(
+        &mut self,
+        vpc: &ValidatedVpc,
+        remote_name: &str,
+        nets: Vec<Prefix>,
+        ipver: IpVer,
+        community: Community,
+    ) -> ConfigResult {
+        reject_ipv6(nets.iter().copied())?;
+
+        /* build adv prefix list */
+        let mut adv_plist = PrefixList::new(
+            &vpc.adv_plist(remote_name),
+            ipver,
+            Some(vpc.adv_plist_desc(remote_name)),
+        );
+        let pl_entries = nets.iter().map(|p| {
+            PrefixListEntry::new(PrefixListAction::Permit, PrefixListPrefix::Prefix(*p), None)
+        });
+        adv_plist.add_entries(pl_entries)?;
+
+        /* create adv route-map entry matching on prefix list and setting communities */
+        let mut adv_rmape = RouteMapEntry::new(MatchingPolicy::Permit);
+        adv_rmape = adv_rmape
+            .add_match(RouteMapMatch::Ipv4AddressPrefixList(adv_plist.name.clone()))
+            .add_action(RouteMapSetAction::Community(vec![community], true));
+
+        /* set list of prefixes to advertise to VPC, once each: a prefix may be advertised for
+        a load balancer and for a peering */
+        for net in nets {
+            if !self.adv_nets.contains(&net) {
+                self.adv_nets.push(net);
+            }
+        }
+
+        /* register prefix list */
+        self.adv_plist.push(adv_plist);
+
+        /* add route-map entry */
+        self.adv_rmap.add_entry(None, adv_rmape)
+    }
+
+    /// Build the routing config for a VPC, for a single load-balancer peering: the address of the
+    /// load balancer if the VPC is the client, the client's prefixes if it holds backends. Always
+    /// with this gateway's own rank, as load balancing is stateful.
+    fn build_routing_config_vpc_lb_peering(
+        &mut self,
+        vpc: &ValidatedVpc,
+        peer: &ValidatedLbPeering,
+        gwname: &GatewayName,
+        grouptable: &GwGroupTable,
+        commtable: &PriorityCommunityTable,
+    ) -> ConfigResult {
+        let Some(rank) = grouptable.get_group_member_rank(peer.gwgroup(), gwname) else {
+            debug!("This GW {gwname} does not handle peering {}", peer.name());
+            return Ok(());
+        };
+        let community = Self::rank_community(rank, commtable)?;
+
+        /* "lb." keeps the names apart from those of VPC peerings: fabric rejects such VPC names */
+        let remote_name = format!("lb.{}", peer.name());
+        self.advertise(
+            vpc,
+            &remote_name,
+            peer.adv_prefixes().to_vec(),
+            IpVer::V4,
+            community,
+        )
     }
 
     /// Build the routing config for a VPC, for a single peering
@@ -259,33 +339,7 @@ impl VpcRoutingConfigIpv4 {
         /* is this Ipv4 or IPv6 peering? */
         let ipver = Self::vpc_peering_manifest_ip_ver(peer);
 
-        reject_ipv6(nets.iter().copied())?;
-
-        /* build adv prefix list */
-        let mut adv_plist = PrefixList::new(
-            &vpc.adv_plist(rmanifest.name()),
-            ipver,
-            Some(vpc.adv_plist_desc(rmanifest.name())),
-        );
-        let pl_entries = nets.iter().map(|p| {
-            PrefixListEntry::new(PrefixListAction::Permit, PrefixListPrefix::Prefix(*p), None)
-        });
-        adv_plist.add_entries(pl_entries)?;
-
-        /* create adv route-map entry matching on prefix list and setting communities */
-        let mut adv_rmape = RouteMapEntry::new(MatchingPolicy::Permit);
-        adv_rmape = adv_rmape
-            .add_match(RouteMapMatch::Ipv4AddressPrefixList(adv_plist.name.clone()))
-            .add_action(RouteMapSetAction::Community(vec![community], true));
-
-        /* set list of prefixes to advertise to VPC */
-        self.adv_nets.extend(nets);
-
-        /* register prefix list */
-        self.adv_plist.push(adv_plist);
-
-        /* add route-map entry */
-        self.adv_rmap.add_entry(None, adv_rmape)?;
+        self.advertise(vpc, rmanifest.name(), nets, ipver, community)?;
 
         debug!(
             "Built config for VPC {}, peering {}",
@@ -303,6 +357,11 @@ impl VpcRoutingConfigIpv4 {
         grouptable: &GwGroupTable,
         commtable: &PriorityCommunityTable,
     ) -> ConfigResult {
+        /* load-balancer peerings first: the route-map is first-match, so a client prefix that a
+        stateless peering advertises too keeps this gateway's rank, and replies come back here */
+        for peer in vpc.lb_peerings() {
+            self.build_routing_config_vpc_lb_peering(vpc, peer, gwname, grouptable, commtable)?;
+        }
         for peer in vpc.peerings().iter() {
             self.build_routing_config_vpc_peering(vpc, peer, gwname, grouptable, commtable)?;
         }
@@ -374,7 +433,7 @@ fn build_vpc_internal_config(
     /* build bgp config */
     let mut bgp = vpc_vrf_bgp_config(vpc, asn, router_id);
 
-    if vpc.num_peerings() > 0 {
+    if vpc.num_peerings() > 0 || !vpc.lb_peerings().is_empty() {
         let mut vpc_rconfig = VpcRoutingConfigIpv4::new(vpc); // fixme build from scratch / no mut
         vpc_rconfig.build_routing_config_vpc(
             &internal.gwname,

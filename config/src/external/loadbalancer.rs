@@ -4,9 +4,11 @@
 //! Load balancers: a VIP whose connections are spread over backends in VPCs
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZero;
 use std::time::Duration;
+
+use lpm::prefix::Prefix;
 
 use crate::external::names::GroupName;
 use crate::external::overlay::acl::Acl;
@@ -86,6 +88,16 @@ impl LoadBalancer {
     pub fn backend_vpcs(&self) -> BTreeSet<&str> {
         self.listeners
             .iter()
+            .flat_map(|listener| &listener.backends)
+            .map(|backend| backend.vpc.as_str())
+            .collect()
+    }
+
+    /// The VPCs of the backends of `listeners`, of all listeners if `listeners` is empty
+    fn reachable_backend_vpcs(&self, listeners: &[String]) -> BTreeSet<&str> {
+        self.listeners
+            .iter()
+            .filter(|listener| listeners.is_empty() || listeners.contains(&listener.name))
             .flat_map(|listener| &listener.backends)
             .map(|backend| backend.vpc.as_str())
             .collect()
@@ -190,17 +202,8 @@ impl LoadBalancerTable {
         self.0.is_empty()
     }
 
-    /// The VPCs of the backends of the listeners a peering may reach, all listeners if `listeners` is empty
-    fn reachable_backend_vpcs<'a>(lb: &'a LoadBalancer, listeners: &[String]) -> BTreeSet<&'a str> {
-        lb.listeners
-            .iter()
-            .filter(|listener| listeners.is_empty() || listeners.contains(&listener.name))
-            .flat_map(|listener| &listener.backends)
-            .map(|backend| backend.vpc.as_str())
-            .collect()
-    }
-
-    /// Validate the peerings of clients with the load balancers
+    /// Validate the peerings of clients with the load balancers, and resolve them into what
+    /// each VPC involved sees of them, by VPC name
     ///
     /// # Errors
     ///
@@ -209,8 +212,9 @@ impl LoadBalancerTable {
         &self,
         peerings: &LbPeeringTable,
         vpcs: &ValidatedVpcTable,
-    ) -> ConfigResult {
+    ) -> Result<BTreeMap<String, Vec<ValidatedLbPeering>>, ConfigError> {
         let mut presented = BTreeMap::new();
+        let mut resolved: BTreeMap<String, Vec<ValidatedLbPeering>> = BTreeMap::new();
         for peering in peerings.values() {
             let invalid = |what: String| {
                 ConfigError::InvalidLoadBalancer(format!("peering {}: {what}", peering.name))
@@ -241,7 +245,10 @@ impl LoadBalancerTable {
             if vpcs.get_vpc(client).is_none() {
                 return Err(invalid(format!("client {client} does not exist")));
             }
-            if Self::reachable_backend_vpcs(lb, &peering.listeners).contains(client.as_str()) {
+            if lb
+                .reachable_backend_vpcs(&peering.listeners)
+                .contains(client.as_str())
+            {
                 return Err(invalid(format!(
                     "client {client} is a backend VPC of load balancer {}",
                     lb.name
@@ -264,8 +271,32 @@ impl LoadBalancerTable {
                     "{address} is already presented to {client} by peering {other}"
                 )));
             }
+
+            // the client sees the presented address, the backend VPCs see the client
+            let side = |adv_prefixes| ValidatedLbPeering {
+                name: peering.name.clone(),
+                gwgroup: peering.gwgroup.clone(),
+                adv_prefixes,
+            };
+            resolved
+                .entry(client.clone())
+                .or_default()
+                .push(side(vec![Prefix::from(IpAddr::V4(address))]));
+            let mut client_prefixes: Vec<Prefix> = manifest
+                .valexp()
+                .iter()
+                .flat_map(|expose| expose.adv_prefixes())
+                .collect();
+            client_prefixes.sort_unstable();
+            client_prefixes.dedup();
+            for backend_vpc in lb.reachable_backend_vpcs(&peering.listeners) {
+                resolved
+                    .entry(backend_vpc.to_string())
+                    .or_default()
+                    .push(side(client_prefixes.clone()));
+            }
         }
-        Ok(())
+        Ok(resolved)
     }
 
     /// Validate every load balancer against the VPCs, and that no two share a VIP
@@ -285,6 +316,33 @@ impl LoadBalancerTable {
             }
         }
         Ok(())
+    }
+}
+
+/// What a VPC sees of a load-balancer peering: the address of the load balancer for the client,
+/// the client's prefixes for a backend VPC
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidatedLbPeering {
+    name: String,
+    gwgroup: GroupName,
+    adv_prefixes: Vec<Prefix>,
+}
+
+impl ValidatedLbPeering {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn gwgroup(&self) -> &GroupName {
+        &self.gwgroup
+    }
+
+    /// The prefixes to advertise to the VPC
+    #[must_use]
+    pub fn adv_prefixes(&self) -> &[Prefix] {
+        &self.adv_prefixes
     }
 }
 
@@ -434,7 +492,7 @@ mod tests {
         for peering in peerings {
             table.add(peering)?;
         }
-        lbs.validate_peerings(&table, &vpcs())
+        lbs.validate_peerings(&table, &vpcs()).map(|_| ())
     }
 
     #[track_caller]
@@ -585,5 +643,24 @@ mod tests {
         // another client may see the same address
         same.client.name = "vpc-c".to_string();
         validate_peerings(vec![peering("vpc-a--web", "vpc-a", "web"), same]).unwrap();
+    }
+
+    #[test]
+    fn a_peering_is_resolved_for_its_client_and_backend_vpcs() {
+        let mut lbs = LoadBalancerTable::new();
+        lbs.add(lb("web", "144.100.0.5")).unwrap();
+        let mut table = LbPeeringTable::new();
+        table.add(peering("vpc-a--web", "vpc-a", "web")).unwrap();
+
+        let resolved = lbs.validate_peerings(&table, &vpcs()).unwrap();
+        let prefixes = |vpc: &str| -> Vec<Prefix> {
+            resolved[vpc]
+                .iter()
+                .flat_map(|p| p.adv_prefixes().iter().copied())
+                .collect()
+        };
+        assert_eq!(prefixes("vpc-a"), vec![Prefix::from("144.100.0.5/32")]);
+        assert_eq!(prefixes("vpc-b"), vec![Prefix::from("10.0.1.0/24")]);
+        assert!(!resolved.contains_key("vpc-c"));
     }
 }

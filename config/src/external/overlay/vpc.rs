@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 #[allow(unused)]
 use tracing::{debug, error, warn};
 
+use crate::external::loadbalancer::ValidatedLbPeering;
 use crate::external::names::GroupName;
 use crate::external::overlay::VpcManifest;
 use crate::external::overlay::VpcPeeringTable;
@@ -337,6 +338,7 @@ impl Vpc {
             vni: self.vni,
             interfaces: self.interfaces.clone(),
             peerings: validated_peerings,
+            lb_peerings: Vec::new(),
             route_table,
         };
         Ok(validated_vpc)
@@ -345,11 +347,12 @@ impl Vpc {
 
 #[derive(Debug)]
 pub struct ValidatedVpc {
-    name: String,                     /* name of vpc, used as key */
-    id: VpcId,                        /* internal Id, unique*/
-    vni: Vni,                         /* mandatory */
-    interfaces: InterfaceConfigTable, /* user-defined interfaces in this VPC */
-    peerings: Vec<ValidatedPeering>,  /* peerings of this VPC - NOT set via gRPC */
+    name: String,                         /* name of vpc, used as key */
+    id: VpcId,                            /* internal Id, unique*/
+    vni: Vni,                             /* mandatory */
+    interfaces: InterfaceConfigTable,     /* user-defined interfaces in this VPC */
+    peerings: Vec<ValidatedPeering>,      /* peerings of this VPC - NOT set via gRPC */
+    lb_peerings: Vec<ValidatedLbPeering>, /* load-balancer peerings involving this VPC */
     route_table: VpcRouteTable,
 }
 
@@ -377,6 +380,11 @@ impl ValidatedVpc {
     #[must_use]
     pub fn peerings(&self) -> &[ValidatedPeering] {
         &self.peerings
+    }
+
+    #[must_use]
+    pub fn lb_peerings(&self) -> &[ValidatedLbPeering] {
+        &self.lb_peerings
     }
 
     #[must_use]
@@ -533,6 +541,16 @@ impl ValidatedVpcTable {
         match self.ids.get(vpcid) {
             Some(name) => self.vpcs.get(name),
             None => None,
+        }
+    }
+
+    /// Set the load-balancer peerings of the [`ValidatedVpc`]s, by VPC name
+    pub(crate) fn set_lb_peerings(
+        &mut self,
+        mut lb_peerings: BTreeMap<String, Vec<ValidatedLbPeering>>,
+    ) {
+        for (name, vpc) in &mut self.vpcs {
+            vpc.lb_peerings = lb_peerings.remove(name).unwrap_or_default();
         }
     }
 

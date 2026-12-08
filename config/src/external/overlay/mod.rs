@@ -137,6 +137,10 @@ impl ValidatedOverlay {
         &self.vpc_table
     }
 
+    pub(crate) fn vpc_table_mut(&mut self) -> &mut ValidatedVpcTable {
+        &mut self.vpc_table
+    }
+
     #[must_use]
     pub fn rate_limits(&self) -> &ValidatedRateLimitTables {
         &self.rate_limits
