@@ -121,6 +121,7 @@ pub enum DoneReason {
     IcmpErrorIncomplete,  /* the packet is an ICMP error but it does not contain data it should */
     InternalDrop,         /* the packet was dropped internally due to a queue being full */
     Local,                /* the packet has to be locally consumed by kernel */
+    LocalFiltered,        /* addressed to us, but not to a protocol the kernel may receive */
     Delivered,            /* the packet buffer was delivered by the pipeline for xmit */
     DeparseError, /* the packet was delivered to driver, but not sent due to serialization issue */
     NoBuffRoomXmit, /* the packet was delivered to driver, but not serialized due to lack of buffer headroom */
