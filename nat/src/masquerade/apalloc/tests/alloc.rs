@@ -1702,8 +1702,10 @@ mod std_tests {
         timers.advance(idle).await;
         drop(alloc);
 
-        // Now let it go idle for real
-        timers.advance(idle * 4).await;
+        // Now let it go idle for real, past the reaper's next look at the mapping it found held
+        timers
+            .advance(idle * 4 + crate::masquerade::apalloc::mapping::MIN_HELD_RECHECK)
+            .await;
 
         let (bitmap, _) = get_ip_allocator_v4(
             &mut allocator.pools_src44,
