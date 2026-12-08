@@ -362,12 +362,6 @@ fn unknown_versions_rules_and_fields_are_refused() {
     ] {
         assert!(rate_limits(&with_policy(&value)).is_err());
     }
-    assert!(
-        rate_limits(&spec(
-            &json!({"gateway.alpha.githedgehog.com/rate-limit": "{}"})
-        ))
-        .is_err()
-    );
 }
 
 #[test]
@@ -494,14 +488,4 @@ fn internal_configuration_validates_meter_and_peering_references() {
                 .is_err()
         );
     }
-}
-
-/// The offload switch is the gateway's: on a peering it is refused.
-#[test]
-fn attempt_offloads_on_a_peering_is_refused() {
-    let key = crate::converters::k8s::config::offload::ATTEMPT_OFFLOADS;
-    assert!(matches!(
-        rate_limits(&spec(&json!({ key: "false" }))),
-        Err(FromK8sConversionError::NotAllowed(_))
-    ));
 }

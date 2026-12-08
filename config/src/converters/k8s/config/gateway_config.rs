@@ -87,6 +87,7 @@ impl TryFrom<&GatewayAgent> for ExternalConfig {
 
     fn try_from(ga: &GatewayAgent) -> Result<Self, Self::Error> {
         let input = validate_metadata(ga)?;
+        super::annotations::check_alpha_annotations(&ga.spec)?;
 
         let ga_spec_gw = input
             .spec
@@ -156,6 +157,8 @@ mod test {
     use k8s_intf::gateway_agent_crd::GatewayAgent;
 
     use crate::ExternalConfig;
+    use crate::converters::k8s::FromK8sConversionError;
+    use crate::converters::k8s::config::ratelimit::RATE_LIMITS;
 
     #[test]
     fn test_gateway_config_conversion() {
@@ -167,6 +170,24 @@ mod test {
 
                 assert_eq!(external_config.genid, ga.metadata.generation.unwrap());
                 // Other assertions are implicit via the unwrap of the conversion
+            });
+    }
+
+    /// The conversion checks where the alpha annotations go.
+    #[test]
+    fn misplaced_alpha_annotations_are_refused() {
+        bolero::check!()
+            .with_type::<LegalValue<GatewayAgent>>()
+            .for_each(|ga| {
+                let mut ga = ga.as_ref().clone();
+                if let Some(gateway) = ga.spec.gateway.as_mut() {
+                    let annotations = gateway.annotations.get_or_insert_default();
+                    annotations.insert(RATE_LIMITS.to_string(), "{}".to_string());
+                    assert!(matches!(
+                        ExternalConfig::try_from(&ga),
+                        Err(FromK8sConversionError::NotAllowed(_))
+                    ));
+                }
             });
     }
 }

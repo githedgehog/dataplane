@@ -36,8 +36,6 @@ use crate::external::overlay::ratelimit::{
 #[cfg(test)]
 mod tests;
 
-/// The namespace reserved for alpha gateway annotations.
-pub const ALPHA_PREFIX: &str = "gateway.alpha.githedgehog.com/";
 /// The annotation carrying a peering's rate-limit policy.
 pub const RATE_LIMITS: &str = "gateway.alpha.githedgehog.com/rate-limits";
 
@@ -45,7 +43,7 @@ pub const RATE_LIMITS: &str = "gateway.alpha.githedgehog.com/rate-limits";
 ///
 /// # Errors
 ///
-/// Rejects unknown alpha gateway annotations, versions, fields, and invalid policies.
+/// Rejects unknown versions and fields, and invalid policies.
 pub fn rate_limits(spec: &GatewayAgentSpec) -> Result<RateLimitTables, FromK8sConversionError> {
     let mut tables = RateLimitTables::default();
     let subnets = spec
@@ -55,20 +53,8 @@ pub fn rate_limits(spec: &GatewayAgentSpec) -> Result<RateLimitTables, FromK8sCo
         .transpose()?
         .unwrap_or_default();
     for (peering, config) in spec.peerings.iter().flatten() {
-        for (key, value) in config.annotations.iter().flatten() {
-            if !key.starts_with(ALPHA_PREFIX) {
-                continue;
-            }
-            if key == super::offload::ATTEMPT_OFFLOADS || key == super::ingress::INGRESS_POLICY {
-                return Err(FromK8sConversionError::NotAllowed(format!(
-                    "{key} goes on the gateway, not on peering {peering}"
-                )));
-            }
-            if key != RATE_LIMITS {
-                return Err(FromK8sConversionError::NotAllowed(format!(
-                    "unknown alpha gateway annotation {key} on peering {peering}"
-                )));
-            }
+        let annotations = config.annotations.as_ref();
+        if let Some(value) = annotations.and_then(|a| a.get(RATE_LIMITS)) {
             let invalid = |detail: String| {
                 FromK8sConversionError::InvalidData(format!(
                     "{RATE_LIMITS} on peering {peering}: {detail}"
