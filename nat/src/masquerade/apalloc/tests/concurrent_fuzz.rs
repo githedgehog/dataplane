@@ -32,10 +32,10 @@ use concurrency::thread;
 // `spawn_scoped` is inherent on std's `Builder`, but supplied by `BuilderExt` under shuttle
 #[cfg_attr(not(feature = "shuttle"), allow(unused_imports))]
 use concurrency::thread::BuilderExt;
+use net::flows::nat_state::FlowTimeout;
 use net::ip::NextHeader;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
-use std::time::Duration;
 
 // 10.1.0.0, over a window narrow enough that generated ranges overlap most of the time and the
 // pools stay cheap to build once per published generation.
@@ -50,7 +50,7 @@ const MAX_PACKET_OPS: usize = 6;
 const MAX_CONFIG_OPS: usize = 3;
 const PACKET_WORKERS: usize = 2;
 
-const IDLE_TIMEOUT: Duration = Duration::from_mins(2);
+const IDLE_TIMEOUT: FlowTimeout = FlowTimeout::from_secs(2 * 60);
 
 /// What a packet thread does. Allocating and freeing model flows starting and ending; reserving
 /// models a flow being carried over, and is the op that races reservation against allocation on
@@ -511,7 +511,7 @@ fn reaping_a_subscriber_races_a_fresh_mapping_on_it_without_corruption() {
             // Set a zero idle timeout, so every mapping this pool hands out is already expired by
             // the time the reaper looks at it. Otherwise, reap_expired_mapping() refuses to reap a
             // mapping that is still live and the race would never occur.
-            Duration::ZERO,
+            FlowTimeout::ZERO,
         )];
         let pool = Arc::new(
             pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)

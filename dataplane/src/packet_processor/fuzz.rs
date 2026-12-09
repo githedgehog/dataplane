@@ -3975,8 +3975,8 @@ mod generated {
 
         fn generate<D: bolero::Driver>(&self, driver: &mut D) -> Option<Self::Output> {
             let (ops, vary, schedule) = Generated.generate(driver)?;
-            let cap =
-                (Masquerade::MASQUERADE_ONEWAY_TIMEOUT / 2).as_millis() / (POLLS as u128).max(1);
+            let cap = (Duration::from(Masquerade::MASQUERADE_ONEWAY_TIMEOUT) / 2).as_millis()
+                / (POLLS as u128).max(1);
             let cap = u64::try_from(cap).unwrap_or(u64::MAX).max(1);
             let waits = (0..POLLS)
                 .map(|_| {

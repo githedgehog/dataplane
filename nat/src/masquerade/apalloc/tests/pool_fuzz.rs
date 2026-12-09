@@ -18,11 +18,11 @@ use crate::masquerade::apalloc::region::AddrInterval;
 use crate::masquerade::apalloc::setup::{PoolSpec, narrow_budget_specs, pool_sets_for_specs};
 use bolero::{Driver, TypeGenerator};
 use lpm::prefix::{PortRange, PrefixPortsSet, PrefixWithOptionalPorts};
+use net::flows::nat_state::FlowTimeout;
 use net::ip::NextHeader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZero;
-use std::time::Duration;
 
 // 10.1.0.0, with a window small enough that regions stay cheap to build.
 const BASE: u128 = 0x0A01_0000;
@@ -33,7 +33,7 @@ const MAX_RANGE_LEN: u8 = 8;
 // Enough allocations for several exposes to be served repeatedly out of any shared region.
 const ALLOCATIONS: usize = 24;
 
-const IDLE_TIMEOUT: Duration = Duration::from_mins(2);
+const IDLE_TIMEOUT: FlowTimeout = FlowTimeout::from_secs(2 * 60);
 
 /// One generated configuration: for each expose, the public ranges it masquerades onto.
 #[derive(Debug, Clone)]

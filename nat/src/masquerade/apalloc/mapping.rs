@@ -20,7 +20,7 @@ use concurrency::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use concurrency::sync::{Arc, Mutex, RwLock};
 use config::external::overlay::vpcpeering::MappingPolicy;
 use flow_entry::flow_table::{Schedule, SideTimer, TimerRef};
-use net::flows::nat_state::MappingDeadline;
+use net::flows::nat_state::{FlowTimeout, MappingDeadline};
 #[cfg(not(miri))]
 use shuttle_dashmap::DashMap;
 use smallvec::SmallVec;
@@ -129,14 +129,14 @@ pub struct Mapping<I: NatIpWithBitmap> {
 }
 
 impl<I: NatIpWithBitmap> Mapping<I> {
-    fn new(allocation: AllocatedPort<I>, idle_timeout: Duration, hold: Option<Duration>) -> Self {
-        // A deadline cannot go more than usize::MAX nanoseconds (some 584 years) past the instant
-        // it starts from, where it panics: the pool caps the idle timeout well short of that (see
-        // MAX_IDLE_TIMEOUT).
-        debug_assert!(idle_timeout <= super::alloc::MAX_IDLE_TIMEOUT);
+    fn new(
+        allocation: AllocatedPort<I>,
+        idle_timeout: FlowTimeout,
+        hold: Option<Duration>,
+    ) -> Self {
         Self {
             allocation,
-            deadline: MappingDeadline::new(idle_timeout),
+            deadline: MappingDeadline::new(idle_timeout.into()),
             hold,
             timer: Mutex::new(None),
             flows: AtomicUsize::new(0),
@@ -917,7 +917,7 @@ mod tests {
         let timers = TestTimers::default();
         let pool = narrow_budget_pool().with_closed_hold(Some(HOLD));
         assert!(
-            pool.idle_timeout() > HOLD * 10,
+            Duration::from(pool.idle_timeout()) > HOLD * 10,
             "sanity: the idle timeout must be well past the hold to tell them apart"
         );
         let first = a_mapping(&pool, &timers);
@@ -945,7 +945,7 @@ mod tests {
     #[test]
     fn the_last_flow_going_never_extends_the_mapping() {
         let timers = TestTimers::default();
-        let idle_timeout = narrow_budget_pool().idle_timeout();
+        let idle_timeout = Duration::from(narrow_budget_pool().idle_timeout());
         for hold in [Some(idle_timeout * 2), None] {
             let pool = narrow_budget_pool().with_closed_hold(hold);
             let flow = a_mapping(&pool, &timers);
@@ -1068,7 +1068,7 @@ mod tests {
         let flow = a_mapping(&pool, &worker);
         let mapping = flow.shared();
 
-        tokio::time::advance(pool.idle_timeout() * 2).await;
+        tokio::time::advance(Duration::from(pool.idle_timeout()) * 2).await;
         worker.expire_all(clock::now());
         assert!(!mapping.is_expired(), "a held mapping expired");
         assert_eq!(worker.timers(), 1, "the reaper of a held mapping is gone");
@@ -1090,7 +1090,7 @@ mod tests {
 
         let worker = WorkerFlowTable::new(Arc::new(FlowTable::default()));
         let pool = narrow_budget_pool().with_closed_hold(None);
-        let idle = pool.idle_timeout();
+        let idle = Duration::from(pool.idle_timeout());
         let flow = a_mapping(&pool, &worker);
         let mapping = flow.shared();
         let hold = MappingHold::new(flow.deadline(), Owned::new(flow));
@@ -1140,7 +1140,7 @@ mod tests {
     async fn a_released_mapping_goes_at_its_hold_not_at_the_next_recheck() {
         use flow_entry::flow_table::{FlowTable, WorkerFlowTable};
 
-        const IDLE: Duration = Duration::from_hours(2);
+        const IDLE: FlowTimeout = FlowTimeout::from_secs(2 * 60 * 60);
         const HOLD: Duration = Duration::from_mins(4);
         let specs = vec![PoolSpec::new(vec![AddrInterval::new(BASE, BASE)], IDLE)];
         let pool = pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)
@@ -1152,7 +1152,7 @@ mod tests {
         let flow = a_mapping(&pool, &worker);
 
         // The reaper finds the mapping held past its deadline, and looks again much later
-        tokio::time::advance(IDLE).await;
+        tokio::time::advance(IDLE.into()).await;
         worker.expire_all(clock::now());
         assert_eq!(
             worker.timers(),
@@ -1160,7 +1160,7 @@ mod tests {
             "sanity: the reaper keeps a held mapping"
         );
         assert!(
-            IDLE / HELD_RECHECKS > HOLD * 2,
+            Duration::from(IDLE) / HELD_RECHECKS > HOLD * 2,
             "sanity: the next look must be well past the hold to tell them apart"
         );
 
@@ -1212,14 +1212,14 @@ mod tests {
         drop(flow);
     }
 
-    // A configured idle timeout has no upper bound (see GH 1854), and deadlines are computed as
-    // "now + timeout". We use a saturating helper to avoid overflow; make sure it doesn't regress.
+    // Deadlines are computed as "now + timeout": make sure the longest idle timeout a
+    // configuration can give does not overflow one.
     #[test]
     fn an_absurd_idle_timeout_never_overflows_a_deadline() {
         let timers = TestTimers::default();
         let specs = vec![PoolSpec::new(
             vec![AddrInterval::new(BASE, BASE)],
-            Duration::MAX, // that's long!
+            FlowTimeout::from_secs(u16::MAX), // that's long!
         )];
         let pool = pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)
             .into_iter()
@@ -1248,7 +1248,7 @@ mod tests {
     fn pool_with_zero_timeout() -> PoolSet<Ipv4Addr> {
         let specs = vec![PoolSpec::new(
             vec![AddrInterval::new(BASE, BASE)],
-            Duration::ZERO,
+            FlowTimeout::ZERO,
         )];
         pool_sets_for_specs::<Ipv4Addr>(&specs, NextHeader::TCP, false)
             .into_iter()

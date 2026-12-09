@@ -256,23 +256,22 @@ pub mod test {
 
     #[test]
     fn test_expose_idle_timeout_must_fit_a_flow_timeout() {
-        let expose = |timeout| {
-            VpcExpose::empty()
-                .make_masquerade(Some(timeout))
-                .unwrap()
-                .ip("10.0.0.0/16".into())
-                .as_range("2.0.0.0/16".into())
-                .unwrap()
-        };
+        let expose = |timeout| VpcExpose::empty().make_masquerade(Some(timeout));
         let max = Duration::from_secs(u64::from(u16::MAX));
-        assert!(expose(max).validate().is_ok());
+        let valid = expose(max)
+            .unwrap()
+            .ip("10.0.0.0/16".into())
+            .as_range("2.0.0.0/16".into())
+            .unwrap();
+        assert!(valid.validate().is_ok());
         for timeout in [
+            Duration::ZERO,
             max + Duration::from_secs(1),
             Duration::from_millis(500),
             Duration::from_millis(1500),
         ] {
             assert!(
-                matches!(expose(timeout).validate(), Err(ConfigError::Invalid(_))),
+                matches!(expose(timeout), Err(ConfigError::Invalid(_))),
                 "{timeout:?} was accepted"
             );
         }

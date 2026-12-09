@@ -145,7 +145,7 @@ impl PortForwarder {
         // and choose different backends for the same public tuple. The losing worker must use
         // the winner's translation so replies match the installed reverse key. Timeout is set
         // according to the rule matched.
-        let timeout = entry.init_timeout();
+        let timeout = entry.init_timeout().into();
         let meta = packet.meta();
         let admit = || Some(genid);
         let outcome = match install_pair(&self.flow_table, meta, timeout, forward, reverse, admit) {

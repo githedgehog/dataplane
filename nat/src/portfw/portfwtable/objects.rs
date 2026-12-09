@@ -8,6 +8,7 @@ use concurrency::sync::Arc;
 #[cfg(test)]
 use concurrency::sync::Weak;
 use lpm::prefix::{IpPrefix, Ipv4Prefix, Ipv6Prefix, Prefix};
+use net::flows::nat_state::FlowTimeout;
 use net::ip::NextHeader;
 use net::ip::UnicastIpAddr;
 use net::packet::VpcDiscriminant;
@@ -16,7 +17,6 @@ use std::fmt::Debug;
 use std::net::IpAddr;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZero;
-use std::time::Duration;
 
 use tracing::error;
 
@@ -33,20 +33,20 @@ pub struct PortFwEntry {
     pub(crate) int_prefix: Prefix,        // internal prefix we translate into
     pub(crate) ext_ports: PortRange,      // external ports to translate
     pub(crate) int_ports: PortRange,      // internal ports we translate into
-    init_timeout: Duration,               // initial timeout
-    estab_timeout: Duration,              // timeout once established
+    init_timeout: FlowTimeout,            // initial timeout
+    estab_timeout: FlowTimeout,           // timeout once established
 }
 
 impl PortFwEntry {
-    pub const DEFAULT_INITIAL_TOUT: Duration = Duration::from_secs(10 * crate::TIMEOUT_SCALE);
-    pub const DEFAULT_ESTABLISHED_TOUT_TCP: Duration =
-        Duration::from_secs(30 * 60 * crate::TIMEOUT_SCALE);
-    pub const DEFAULT_ESTABLISHED_TOUT_UDP: Duration =
-        Duration::from_secs(30 * crate::TIMEOUT_SCALE);
+    pub const DEFAULT_INITIAL_TOUT: FlowTimeout = FlowTimeout::from_secs(10 * crate::TIMEOUT_SCALE);
+    pub const DEFAULT_ESTABLISHED_TOUT_TCP: FlowTimeout =
+        FlowTimeout::from_secs(30 * 60 * crate::TIMEOUT_SCALE);
+    pub const DEFAULT_ESTABLISHED_TOUT_UDP: FlowTimeout =
+        FlowTimeout::from_secs(30 * crate::TIMEOUT_SCALE);
 
     /// Provide the default established timeout for flows in port-forwarding,
     /// according to protocol
-    fn default_established_timeout(proto: NextHeader) -> Duration {
+    fn default_established_timeout(proto: NextHeader) -> FlowTimeout {
         match proto {
             NextHeader::TCP => PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP,
             NextHeader::UDP => PortFwEntry::DEFAULT_ESTABLISHED_TOUT_UDP,
@@ -67,8 +67,8 @@ impl PortFwEntry {
         dst_ip: Prefix,
         ext_ports: (u16, u16),
         dst_ports: (u16, u16),
-        init_timeout: Option<Duration>,
-        estab_timeout: Option<Duration>,
+        init_timeout: Option<FlowTimeout>,
+        estab_timeout: Option<FlowTimeout>,
     ) -> Result<Self, PortFwTableError> {
         // create rule
         let entry = Self {
@@ -93,12 +93,12 @@ impl PortFwEntry {
     }
 
     #[must_use]
-    pub fn init_timeout(&self) -> Duration {
+    pub fn init_timeout(&self) -> FlowTimeout {
         self.init_timeout
     }
 
     #[must_use]
-    pub fn estab_timeout(&self) -> Duration {
+    pub fn estab_timeout(&self) -> FlowTimeout {
         self.estab_timeout
     }
 
@@ -356,10 +356,10 @@ mod test {
     use super::{PortFwEntry, PortFwKey, PortFwTable, PortFwTableError};
     use concurrency::sync::Arc;
     use lpm::prefix::Prefix;
+    use net::flows::nat_state::FlowTimeout;
     use net::ip::NextHeader;
     use net::packet::VpcDiscriminant;
     use std::str::FromStr;
-    use std::time::Duration;
     use tracing_test::traced_test;
 
     // build a sample port forwarding table
@@ -632,8 +632,8 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (3022, 3022),
             (22, 22),
-            Some(Duration::from_secs(13)),
-            Some(Duration::from_secs(99)),
+            Some(FlowTimeout::from_secs(13)),
+            Some(FlowTimeout::from_secs(99)),
         )
         .unwrap()
         .arced();

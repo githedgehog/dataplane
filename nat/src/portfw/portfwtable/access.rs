@@ -138,10 +138,10 @@ mod test {
     use crate::portfw::portfwtable::access::{PortFwTableWriter, validate_ruleset};
     use crate::portfw::{PortFwEntry, PortFwKey};
     use lpm::prefix::Prefix;
+    use net::flows::nat_state::FlowTimeout;
     use net::ip::NextHeader;
     use net::packet::VpcDiscriminant;
     use std::str::FromStr;
-    use std::time::Duration;
     use tracing_test::traced_test;
 
     fn build_sample_port_forwarding_rule(dst_port: u16) -> PortFwEntry {
@@ -150,8 +150,8 @@ mod test {
 
     fn build_sample_rule_with_timeouts(
         dst_port: u16,
-        init_timeout: Option<Duration>,
-        estab_timeout: Option<Duration>,
+        init_timeout: Option<FlowTimeout>,
+        estab_timeout: Option<FlowTimeout>,
     ) -> PortFwEntry {
         let key = PortFwKey::new(
             VpcDiscriminant::VNI(2000.try_into().unwrap()),
@@ -208,13 +208,15 @@ mod test {
         bolero::check!()
             .with_type::<(u16, u16)>()
             .for_each(|&(initial, established)| {
-                let init = Duration::from_secs(u64::from(initial) + 1);
-                let estab = Duration::from_secs(u64::from(established) + 3);
-                let one = Duration::from_secs(1);
-                let rules = [
-                    build_sample_rule_with_timeouts(22, Some(init), Some(estab)),
-                    build_sample_rule_with_timeouts(22, Some(init + one), Some(estab + one)),
-                ];
+                // the rules' timeouts (up to 1 second over these) must fit a FlowTimeout
+                let init = initial.min(u16::MAX - 2) + 1;
+                let estab = established.min(u16::MAX - 4) + 3;
+                let rule = |init, estab| {
+                    let (init, estab) =
+                        (FlowTimeout::from_secs(init), FlowTimeout::from_secs(estab));
+                    build_sample_rule_with_timeouts(22, Some(init), Some(estab))
+                };
+                let rules = [rule(init, estab), rule(init + 1, estab + 1)];
                 let before = rules
                     .each_ref()
                     .map(|rule| (rule.init_timeout(), rule.estab_timeout()));
@@ -236,8 +238,12 @@ mod test {
         let original = build_sample_port_forwarding_rule(22);
         let replacement = build_sample_rule_with_timeouts(
             22,
-            Some(original.init_timeout() + Duration::from_secs(1)),
-            Some(original.estab_timeout() + Duration::from_secs(1)),
+            Some(FlowTimeout::from_secs(
+                original.init_timeout().as_secs() + 1,
+            )),
+            Some(FlowTimeout::from_secs(
+                original.estab_timeout().as_secs() + 1,
+            )),
         );
         let mut conflicting = build_sample_port_forwarding_rule(22);
         conflicting.int_prefix = "192.168.1.2/32".parse().unwrap();
@@ -327,8 +333,8 @@ mod test {
 
         let changed = build_sample_rule_with_timeouts(
             22,
-            Some(installed.0 + Duration::from_secs(1)),
-            Some(installed.1 + Duration::from_secs(1)),
+            Some(FlowTimeout::from_secs(installed.0.as_secs() + 1)),
+            Some(FlowTimeout::from_secs(installed.1.as_secs() + 1)),
         );
         writer.update_table(std::slice::from_ref(&changed)).unwrap();
 
@@ -385,8 +391,8 @@ mod test {
         // add the same rule again but with distinct timeouts
         let rule = build_sample_rule_with_timeouts(
             22,
-            Some(Duration::from_secs(10)),
-            Some(Duration::from_secs(123)),
+            Some(FlowTimeout::from_secs(10)),
+            Some(FlowTimeout::from_secs(123)),
         );
 
         // check that rule has been changed
@@ -439,8 +445,8 @@ mod test {
         // modify rule r2
         let r2mod = build_sample_rule_with_timeouts(
             2,
-            Some(Duration::from_mins(10)),
-            Some(Duration::from_hours(2)),
+            Some(FlowTimeout::from_secs(10 * 60)),
+            Some(FlowTimeout::from_secs(2 * 60 * 60)),
         );
 
         // update the table with [r2mod, r3, r4]

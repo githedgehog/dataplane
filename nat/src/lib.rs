@@ -42,8 +42,10 @@ use std::net::IpAddr;
 ///
 /// Emulation increases the wall-clock time between packet refreshes. Masquerade, port forwarding
 /// and flow tracking share this multiplier so all scale their lifetimes under emulation.
-pub(crate) const TIMEOUT_SCALE: u64 = cfg_select! {
-    emulated => 100,
+/// The scaled timeouts are `FlowTimeout`s: a scale that takes one past `u16::MAX` seconds fails
+/// to compile.
+pub(crate) const TIMEOUT_SCALE: u16 = cfg_select! {
+    emulated => 30,
     _ => 1,
 };
 

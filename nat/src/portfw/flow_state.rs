@@ -154,8 +154,8 @@ pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     // connection was reset or closed, invalidate the flows in both directions. In either case,
     // the packet is let through.
     let new_status = advance_flow(packet, flow, |status| match status {
-        ConnState::Established => Some(nat.estab_timeout),
-        _ => Some(nat.init_timeout),
+        ConnState::Established => Some(nat.estab_timeout.into()),
+        _ => Some(nat.init_timeout.into()),
     });
 
     if new_status.is_some_and(|status| !status.is_terminal()) {
@@ -174,6 +174,7 @@ mod test {
     use net::buffer::TestBuffer;
     use net::flows::ConnState;
     use net::flows::conn_tracking::{FlowSide, next_status};
+    use net::flows::nat_state::FlowTimeout;
     use net::flows::nat_state::NatFlowState;
     use net::headers::TryTcp;
     use net::ip::NextHeader;
@@ -182,7 +183,6 @@ mod test {
     use net::vxlan::Vni;
     use std::net::IpAddr;
     use std::num::NonZero;
-    use std::time::Duration;
 
     fn vni(raw: u32) -> Vni {
         Vni::new_checked(raw).unwrap_or_else(|_| unreachable!())
@@ -208,8 +208,8 @@ mod test {
             )
             .unwrap()
         };
-        let older = rule(Duration::from_secs(300));
-        let newer = rule(Duration::from_secs(600));
+        let older = rule(FlowTimeout::from_secs(300));
+        let newer = rule(FlowTimeout::from_secs(600));
         let unicast = |raw| UnicastIpAddr::try_from(addr(raw)).unwrap();
         let (state, _) = new_port_fw_states(
             &newer,

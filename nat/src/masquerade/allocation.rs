@@ -3,11 +3,10 @@
 
 //! Interface for the NAT allocator managing IP addresses and ports for masquerading.
 
-use net::flows::nat_state::NatPortError;
+use net::flows::nat_state::{FlowTimeout, NatPortError};
 use net::ip::NextHeader;
 use net::packet::DoneReason;
 use std::fmt::{Debug, Display};
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum AllocatorError {
@@ -82,7 +81,7 @@ impl From<&AllocatorError> for DoneReason {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AllocationResult<T: Debug> {
     pub allocation: T,
-    pub idle_timeout: Duration,
+    pub idle_timeout: FlowTimeout,
 }
 
 impl<T: Debug + Display> Display for AllocationResult<T> {

@@ -20,7 +20,7 @@ use flow_entry::flow_table::WorkerFlowTable;
 use net::buffer::PacketBufferMut;
 use net::flow_key::IcmpProtoKey;
 use net::flows::conn_tracking::{ConnState, advance_flow, transport_proto};
-use net::flows::nat_state::NatFlowState;
+use net::flows::nat_state::{FlowTimeout, NatFlowState};
 use net::flows::{FlowInfo, FlowInfoLocked};
 use net::headers::TryTcp;
 use net::ip::NextHeader;
@@ -28,15 +28,14 @@ use net::packet::{DoneReason, Packet};
 use net::tcp::Tcp;
 use net::{FlowKey, IpProtoKey};
 use pipeline::{NetworkFunction, PipelineData};
-use std::time::Duration;
 
 #[allow(unused)]
 use tracing::{debug, warn};
 
 // Same defaults as for port forwarding: there is no pool of ports to preserve.
-const INITIAL_TIMEOUT: Duration = Duration::from_secs(10 * TIMEOUT_SCALE);
-const ESTABLISHED_TIMEOUT_TCP: Duration = Duration::from_secs(30 * 60 * TIMEOUT_SCALE);
-const ESTABLISHED_TIMEOUT_OTHER: Duration = Duration::from_secs(30 * TIMEOUT_SCALE);
+const INITIAL_TIMEOUT: FlowTimeout = FlowTimeout::from_secs(10 * TIMEOUT_SCALE);
+const ESTABLISHED_TIMEOUT_TCP: FlowTimeout = FlowTimeout::from_secs(30 * 60 * TIMEOUT_SCALE);
+const ESTABLISHED_TIMEOUT_OTHER: FlowTimeout = FlowTimeout::from_secs(30 * TIMEOUT_SCALE);
 
 /// Tell if the flow of a packet needs tracking, and if neither masquerade nor port forwarding
 /// tracks it.
@@ -122,7 +121,14 @@ pub(crate) fn track_new_flow<Buf: PacketBufferMut>(
 
     // Stamp with the generation being installed, which may not yet be published.
     let admit = || Some(genid);
-    let error = match install_pair(flow_table, meta, INITIAL_TIMEOUT, forward, reverse, admit) {
+    let error = match install_pair(
+        flow_table,
+        meta,
+        INITIAL_TIMEOUT.into(),
+        forward,
+        reverse,
+        admit,
+    ) {
         Ok(NewFlow::Installed(flow)) => {
             debug!("{nfi}: Tracking new flow {}", flow.flowkey());
             return;
@@ -151,10 +157,10 @@ pub(crate) fn track_new_flow<Buf: PacketBufferMut>(
 pub(crate) fn refresh_tracked_flow<Buf: PacketBufferMut>(packet: &Packet<Buf>, flow: &FlowInfo) {
     advance_flow(packet, flow, |status| match status {
         ConnState::Established => match transport_proto(packet) {
-            Some(NextHeader::TCP) => Some(ESTABLISHED_TIMEOUT_TCP),
-            _ => Some(ESTABLISHED_TIMEOUT_OTHER),
+            Some(NextHeader::TCP) => Some(ESTABLISHED_TIMEOUT_TCP.into()),
+            _ => Some(ESTABLISHED_TIMEOUT_OTHER.into()),
         },
-        _ => Some(INITIAL_TIMEOUT),
+        _ => Some(INITIAL_TIMEOUT.into()),
     });
 }
 

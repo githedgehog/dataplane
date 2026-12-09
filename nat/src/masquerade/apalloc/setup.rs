@@ -14,15 +14,15 @@ use super::{NatAllocator, NatIpWithBitmap, PoolTable, PoolTableKey};
 use crate::masquerade::allocator_writer::MasqueradeConfig;
 use config::external::overlay::vpcpeering::{MappingPolicy, ValidatedExpose, ValidatedManifest};
 use lpm::prefix::{L4Protocol, PrefixPortsSet, PrefixWithOptionalPorts};
+use net::flows::nat_state::FlowTimeout;
 use net::ip::IpAddress;
 use net::ip::NextHeader;
 use net::packet::VpcDiscriminant;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::time::Duration;
 use tracing::{debug, error};
 
-pub(crate) const DEFAULT_MASQUERADE_IDLE_TIMEOUT: Duration = Duration::from_mins(2);
+pub(crate) const DEFAULT_MASQUERADE_IDLE_TIMEOUT: FlowTimeout = FlowTimeout::from_secs(2 * 60);
 
 impl NatAllocator {
     pub(crate) fn build_pool44(config: &MasqueradeConfig) -> PoolTable<Ipv4Addr, Ipv4Addr> {
@@ -54,7 +54,7 @@ struct GatheredExpose<'a> {
     private_prefixes: &'a PrefixPortsSet,
     // The public range this expose allocates from, as raw address intervals.
     public_ranges: Vec<AddrInterval>,
-    idle_timeout: Duration,
+    idle_timeout: FlowTimeout,
     mapping_policy: MappingPolicy,
     // The port-forwarding exposes of the same peering, whose public tuples this expose's pools must
     // leave alone.
@@ -207,24 +207,25 @@ where
 }
 
 /// The config-independent inputs for one expose's pools.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PoolSpec {
     pub(crate) public_ranges: Vec<AddrInterval>,
     /// The public tuples port forwarding may claim over this expose's ranges, for the protocol the
     /// pools are being built for.
     pub(crate) claimed: PrefixPortsSet,
-    pub(crate) idle_timeout: Duration,
+    pub(crate) idle_timeout: FlowTimeout,
     pub(crate) mapping_policy: MappingPolicy,
 }
 
 impl PoolSpec {
     /// A spec with nothing claimed by port forwarding.
     #[cfg(test)]
-    pub(crate) fn new(public_ranges: Vec<AddrInterval>, idle_timeout: Duration) -> Self {
+    pub(crate) fn new(public_ranges: Vec<AddrInterval>, idle_timeout: FlowTimeout) -> Self {
         Self {
             public_ranges,
+            claimed: PrefixPortsSet::default(),
             idle_timeout,
-            ..Self::default()
+            mapping_policy: MappingPolicy::default(),
         }
     }
 

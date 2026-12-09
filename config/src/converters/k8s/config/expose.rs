@@ -334,6 +334,7 @@ impl TryFrom<(&SubnetMap, &GatewayAgentPeeringsPeeringExpose)> for VpcExposes {
 mod test {
     use super::*;
     use crate::external::overlay::vpcpeering::VpcExposeNatConfig;
+    use std::time::Duration;
 
     fn map_ports(
         prefix: Prefix,
@@ -610,7 +611,7 @@ mod test {
                             panic!("Masquerade configured but not by K8s: {expose:#?}\nk8s: {k8s_nat:#?}");
                         };
                         if let Some(k8s_idle_timeout) = k8s_masquerade.idle_timeout {
-                            assert_eq!(config.idle_timeout, Some(k8s_idle_timeout.into()));
+                            assert_eq!(config.idle_timeout.map(Duration::from), Some(k8s_idle_timeout.into()));
                         }
                     },
                     (Some(VpcExposeNatConfig::PortForwarding(config)), Some(k8s_nat)) => {
@@ -618,7 +619,7 @@ mod test {
                             panic!("Port forwarding configured but not by K8s: {expose:#?}\nk8s: {k8s_nat:#?}");
                         };
                         if let Some(k8s_idle_timeout) = k8s_port_forward.idle_timeout {
-                            assert_eq!(config.idle_timeout, Some(k8s_idle_timeout.into()));
+                            assert_eq!(config.idle_timeout.map(Duration::from), Some(k8s_idle_timeout.into()));
                         }
                         // Verify port ranges from port forwarding config are applied
                         if let Some(ports) = k8s_port_forward.ports.as_ref() {

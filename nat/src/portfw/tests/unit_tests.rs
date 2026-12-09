@@ -5,6 +5,7 @@
 
 use crate::portfw::{PortForwarder, PortFwEntry, PortFwKey, PortFwTableWriter};
 use flow_entry::flow_table::WorkerFlowTable;
+use net::flows::nat_state::FlowTimeout;
 use net::flows::{AtomicConnState, ConnState};
 
 use concurrency::sync::Arc;
@@ -81,7 +82,7 @@ fn build_test_port_forwarding_ruleset() -> Vec<PortFwEntry> {
     build_test_port_forwarding_ruleset_with(None)
 }
 
-fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<Duration>) -> Vec<PortFwEntry> {
+fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<FlowTimeout>) -> Vec<PortFwEntry> {
     let mut ruleset = vec![];
     let key = PortFwKey::new(vpcd1(), NextHeader::TCP);
     let entry = PortFwEntry::new(
@@ -243,7 +244,7 @@ async fn test_nf_port_forwarding_base() {
 
     let flow_info = output.meta().flow_info.as_ref().unwrap();
     assert_eq!(flow_info.status(), FlowStatus::Active);
-    assert!(flow_info.expires_at() >= before_reply + PortFwEntry::DEFAULT_INITIAL_TOUT);
+    assert!(flow_info.expires_at() >= before_reply + PortFwEntry::DEFAULT_INITIAL_TOUT.into());
 
     // process original packet again. It should be fast-natted
     let repeated = udp_packet_to_port_forward();
@@ -257,7 +258,10 @@ async fn test_nf_port_forwarding_base() {
     // flow entry should be there
     let flow_info = output.meta().flow_info.as_ref().unwrap();
     assert_eq!(flow_info.status(), FlowStatus::Active);
-    assert!(flow_info.expires_at() >= before_repeated + PortFwEntry::DEFAULT_ESTABLISHED_TOUT_UDP);
+    assert!(
+        flow_info.expires_at()
+            >= before_repeated + PortFwEntry::DEFAULT_ESTABLISHED_TOUT_UDP.into()
+    );
 }
 
 #[tokio::test]
@@ -869,7 +873,8 @@ async fn a_timeout_change_reaches_live_flows() {
     establish_tcp_connection(&mut pipeline);
 
     // Same rules, with a longer established timeout
-    let estab_timeout = PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP * 2;
+    let estab_timeout =
+        FlowTimeout::from_secs(PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP.as_secs() + 60);
     let ruleset = build_test_port_forwarding_ruleset_with(Some(estab_timeout));
     writer
         .update_table_and_flows(&ruleset, flow_table.shared(), 1)
@@ -879,7 +884,7 @@ async fn a_timeout_change_reaches_live_flows() {
     let output = process_packet(&mut pipeline, tcp_packet_to_port_forward());
     assert_eq!(get_pfw_flow_status(&output), Some(ConnState::Established));
     let flow_info = output.meta().flow_info.as_ref().unwrap();
-    assert!(flow_info.expires_at() >= before + estab_timeout);
+    assert!(flow_info.expires_at() >= before + estab_timeout.into());
 }
 
 #[cfg_attr(not(emulated), traced_test)]
