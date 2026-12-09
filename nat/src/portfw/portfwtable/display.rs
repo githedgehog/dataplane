@@ -15,10 +15,10 @@ macro_rules! PORTFW_KEY {
     };
 }
 macro_rules! PORTFW_ENTRY {
-    ($extip:expr, $extports:expr, $dstip:expr, $ports:expr, $vpc:expr, $initial:expr, $estab:expr) => {
+    ($extip:expr, $extports:expr, $dstip:expr, $ports:expr, $vpc:expr, $estab:expr) => {
         format_args!(
-            "{}:{:<6} -> {:}:{:<6} at {} timers:[init:{}s estab:{}s]",
-            $extip, $extports, $dstip, $ports, $vpc, $initial, $estab
+            "{}:{:<6} -> {:}:{:<6} at {} idle timeout:{}s",
+            $extip, $extports, $dstip, $ports, $vpc, $estab
         )
     };
 }
@@ -39,8 +39,7 @@ impl Display for PortFwEntry {
                 self.int_prefix,
                 self.int_ports,
                 self.dst_vpcd,
-                self.init_timeout().as_secs(),
-                self.estab_timeout().as_secs()
+                self.idle_timeout().as_secs()
             )
         )
     }

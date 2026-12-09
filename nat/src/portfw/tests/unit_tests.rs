@@ -82,7 +82,7 @@ fn build_test_port_forwarding_ruleset() -> Vec<PortFwEntry> {
     build_test_port_forwarding_ruleset_with(None)
 }
 
-fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<FlowTimeout>) -> Vec<PortFwEntry> {
+fn build_test_port_forwarding_ruleset_with(idle_timeout: Option<FlowTimeout>) -> Vec<PortFwEntry> {
     let mut ruleset = vec![];
     let key = PortFwKey::new(vpcd1(), NextHeader::TCP);
     let entry = PortFwEntry::new(
@@ -92,8 +92,7 @@ fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<FlowTimeout>) -
         Prefix::from_str("192.168.1.1/32").unwrap(),
         (3022, 3022),
         (22, 22),
-        None,
-        estab_timeout,
+        idle_timeout,
     )
     .unwrap();
     ruleset.push(entry);
@@ -106,8 +105,7 @@ fn build_test_port_forwarding_ruleset_with(estab_timeout: Option<FlowTimeout>) -
         Prefix::from_str("192.168.1.2/32").unwrap(),
         (3053, 3053),
         (53, 53),
-        None,
-        estab_timeout,
+        idle_timeout,
     )
     .unwrap();
     ruleset.push(entry);
@@ -258,10 +256,7 @@ async fn test_nf_port_forwarding_base() {
     // flow entry should be there
     let flow_info = output.meta().flow_info.as_ref().unwrap();
     assert_eq!(flow_info.status(), FlowStatus::Active);
-    assert!(
-        flow_info.expires_at()
-            >= before_repeated + PortFwEntry::DEFAULT_ESTABLISHED_TOUT_UDP.into()
-    );
+    assert!(flow_info.expires_at() >= before_repeated + PortFwEntry::DEFAULT_IDLE_TOUT_UDP.into());
 }
 
 #[tokio::test]
@@ -658,7 +653,6 @@ fn build_test_port_forwarding_table_with_ranges() -> Vec<PortFwEntry> {
         (3000, 3100),
         (2000, 2100),
         None,
-        None,
     )
     .unwrap();
     ruleset.push(entry);
@@ -675,7 +669,6 @@ fn build_test_port_forwarding_table_with_prefixes_and_port_ranges() -> Vec<PortF
         Prefix::from_str("192.168.6.0/24").unwrap(),
         (3000, 3100),
         (2000, 2100),
-        None,
         None,
     )
     .unwrap();
@@ -790,7 +783,6 @@ async fn test_nf_port_forwarding_compatible_rule_updates_preserves_flows() {
         (3010, 3050),
         (10, 50),
         None,
-        None,
     )
     .unwrap();
 
@@ -809,7 +801,6 @@ async fn test_nf_port_forwarding_compatible_rule_updates_preserves_flows() {
         Prefix::from_str("192.168.1.73/32").unwrap(),
         (3022, 3023),
         (22, 23),
-        None,
         None,
     )
     .unwrap();
@@ -873,9 +864,8 @@ async fn a_timeout_change_reaches_live_flows() {
     establish_tcp_connection(&mut pipeline);
 
     // Same rules, with a longer established timeout
-    let estab_timeout =
-        FlowTimeout::from_secs(PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP.as_secs() + 60);
-    let ruleset = build_test_port_forwarding_ruleset_with(Some(estab_timeout));
+    let idle_timeout = FlowTimeout::from_secs(PortFwEntry::DEFAULT_IDLE_TOUT_TCP.as_secs() + 60);
+    let ruleset = build_test_port_forwarding_ruleset_with(Some(idle_timeout));
     writer
         .update_table_and_flows(&ruleset, flow_table.shared(), 1)
         .unwrap();
@@ -884,7 +874,7 @@ async fn a_timeout_change_reaches_live_flows() {
     let output = process_packet(&mut pipeline, tcp_packet_to_port_forward());
     assert_eq!(get_pfw_flow_status(&output), Some(ConnState::Established));
     let flow_info = output.meta().flow_info.as_ref().unwrap();
-    assert!(flow_info.expires_at() >= before + estab_timeout.into());
+    assert!(flow_info.expires_at() >= before + idle_timeout.into());
 }
 
 #[cfg_attr(not(emulated), traced_test)]
@@ -900,7 +890,6 @@ async fn test_nf_port_forwarding_incompatible_rule_updates_remove_flows() {
         Prefix::from_str("192.168.1.0/24").unwrap(),
         (3010, 3050),
         (10, 50),
-        None,
         None,
     )
     .unwrap();
@@ -920,7 +909,6 @@ async fn test_nf_port_forwarding_incompatible_rule_updates_remove_flows() {
         Prefix::from_str("192.168.2.0/24").unwrap(),
         (3010, 3050),
         (10, 50),
-        None,
         None,
     )
     .unwrap();

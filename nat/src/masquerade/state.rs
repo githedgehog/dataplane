@@ -6,7 +6,7 @@
 //! Trait [`MasqueradeStateExt`] allows building and reading it.
 
 use super::apalloc::Allocation;
-use super::nf::{Masquerade, MasqueradeError};
+use super::nf::MasqueradeError;
 use crate::{NatEndpoint, NatPort, NatTranslationData};
 use net::flows::nat_state::{FlowTimeout, Nat, NatAction};
 use net::flows::nat_state::{MappingHold, MasqueradeState, Owned};
@@ -40,21 +40,11 @@ impl MasqueradeStateExt for MasqueradeState {
     ) -> Result<(Self, Self), MasqueradeError> {
         let use_ip = UnicastIpAddr::try_from(alloc.ip())
             .map_err(|_| MasqueradeError::PoolAddressNotUnicast(alloc.ip()))?;
-        // Masquerade does not use the initial timeout yet: see Masquerade::refresh_masquerade_state.
-        let nat = |action, use_ip, use_port| {
-            Nat::new(
-                action,
-                use_ip,
-                use_port,
-                Masquerade::MASQUERADE_ONEWAY_TIMEOUT,
-                idle_timeout,
-            )
-        };
-        let snat = Self::new(
-            nat(NatAction::SrcNat, use_ip, alloc.port()),
-            Some(holding(alloc)),
-        );
-        let dnat = Self::new(nat(NatAction::DstNat, src_ip, src_port), None);
+
+        let snat_nat = Nat::new(NatAction::SrcNat, use_ip, alloc.port(), idle_timeout);
+        let dnat_nat = Nat::new(NatAction::DstNat, src_ip, src_port, idle_timeout);
+        let snat = MasqueradeState::new(snat_nat, Some(holding(alloc)));
+        let dnat = MasqueradeState::new(dnat_nat, None);
         Ok((snat, dnat))
     }
 

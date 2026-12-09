@@ -110,7 +110,6 @@ fn placeholder_nat(action: NatAction, use_port: NatPort) -> Nat {
         UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
         use_port,
         FlowTimeout::from_secs(60),
-        FlowTimeout::from_secs(60),
     )
 }
 

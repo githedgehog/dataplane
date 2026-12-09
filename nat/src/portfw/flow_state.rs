@@ -72,8 +72,7 @@ fn port_fw_state(
         action,
         use_ip,
         NatPort::Port(use_port),
-        entry.init_timeout(),
-        entry.estab_timeout(),
+        entry.idle_timeout(),
     );
     PortFwState::new(nat, version)
 }
@@ -102,8 +101,7 @@ pub(crate) fn update_port_fw_state(flow_info: &FlowInfo, entry: &PortFwEntry, ve
     if let NatFlowState::PortForward(state) = &mut locked.nat
         && state.version <= version
     {
-        state.nat.init_timeout = entry.init_timeout();
-        state.nat.estab_timeout = entry.estab_timeout();
+        state.nat.idle_timeout = entry.idle_timeout();
         state.version = version;
     }
 }
@@ -154,8 +152,8 @@ pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     // connection was reset or closed, invalidate the flows in both directions. In either case,
     // the packet is let through.
     let new_status = advance_flow(packet, flow, |status| match status {
-        ConnState::Established => Some(nat.estab_timeout.into()),
-        _ => Some(nat.init_timeout.into()),
+        ConnState::Established => Some(nat.idle_timeout.into()),
+        _ => Some(PortFwEntry::DEFAULT_INITIAL_TOUT.into()),
     });
 
     if new_status.is_some_and(|status| !status.is_terminal()) {
@@ -195,7 +193,7 @@ mod test {
     // A worker still on the previous table must not take a flow back to it
     #[test]
     fn revalidation_against_an_older_table_keeps_the_newer_state() {
-        let rule = |estab_timeout| {
+        let rule = |idle_timeout| {
             PortFwEntry::new(
                 PortFwKey::new(VpcDiscriminant::from_vni(vni(1000)), NextHeader::TCP),
                 VpcDiscriminant::from_vni(vni(3000)),
@@ -203,8 +201,7 @@ mod test {
                 "192.168.1.1/32".parse().unwrap(),
                 (8001, 8001),
                 (80, 80),
-                None,
-                Some(estab_timeout),
+                Some(idle_timeout),
             )
             .unwrap()
         };
@@ -229,7 +226,7 @@ mod test {
 
         let kept = *flow.locked.read().nat.port_forward().unwrap();
         assert_eq!(kept.version, 2);
-        assert_eq!(kept.nat.estab_timeout, newer.estab_timeout());
+        assert_eq!(kept.nat.idle_timeout, newer.idle_timeout());
     }
 
     fn hash_of(key: &FlowKey) -> u64 {

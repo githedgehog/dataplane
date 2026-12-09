@@ -218,7 +218,7 @@ impl Masquerade {
     fn closing_timeout(state: &MasqueradeState) -> Duration {
         state
             .nat
-            .estab_timeout
+            .idle_timeout
             .min(Self::MASQUERADE_CLOSING_TIMEOUT)
             .into()
     }
@@ -232,7 +232,7 @@ impl Masquerade {
     ) {
         let new_status = advance_flow(packet, flow_info, |status| match status {
             ConnState::TwoWay => Some(Self::MASQUERADE_TWOWAY_TIMEOUT.into()),
-            ConnState::Established => Some(state.nat.estab_timeout.into()),
+            ConnState::Established => Some(state.nat.idle_timeout.into()),
             // advance_flow() invalidates the pair
             ConnState::Closed | ConnState::Reset => None,
             ConnState::CClosing
@@ -344,7 +344,7 @@ impl Masquerade {
         let flow_info = self.flow_table.lookup(&flow_key)?;
         let value = flow_info.locked.read();
         let state = value.nat.masquerade()?;
-        Some((state.nat, state.nat.estab_timeout.into()))
+        Some((state.nat, state.nat.idle_timeout.into()))
     }
 
     fn get_reverse_mapping(

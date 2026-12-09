@@ -26,10 +26,6 @@ pub enum PortFwTableError {
     InvalidPortRangeMapping(String, String),
     #[error("Invalid port mapping: {0} overlaps with other ranges")]
     OverlappingRange(String),
-    #[error("Invalid initial timeout: the minimum allowed is 1 second")]
-    InvalidInitialTimeout,
-    #[error("Invalid established timeout: the minimum allowed is 3 seconds")]
-    InvalidEstablishedTimeout,
     #[error("Invalid port mapping {0} -> {1}: can't translate between ip versions")]
     AddressMapVersionMismatch(String, String),
     #[error("Invalid port mapping {0} -> {1}: prefixes are not of the same size")]
