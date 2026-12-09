@@ -8,6 +8,7 @@ use acl_filter::AclFilterContextWriter;
 use concurrency::sync::Arc;
 use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
+use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
@@ -33,11 +34,13 @@ use nat::static_nat::NatTablesWriter;
 use nat::static_nat::invalidate_stale_static_nat_flows;
 use nat::static_nat::setup::build_nat_configuration;
 use pipeline::PipelineData;
+use syn_proxy::SynProxyControl;
 
 use crate::processor::gwconfigdb::GwConfigDatabase;
 use crate::processor::mgmt_client::{
     ConfigChannelRequest, ConfigClient, ConfigRequest, ConfigResponse,
 };
+use crate::processor::synproxy::apply_syn_proxy_config;
 
 use crate::vpc_manager::{RequiredInformationBase, VpcManager};
 use rekon::{Observe, Reconcile};
@@ -75,6 +78,7 @@ pub(crate) struct ConfigProcessor {
     rx: mpsc::Receiver<ConfigChannelRequest>,
     vpc_mgr: VpcManager<RequiredInformationBase>,
     proc_params: ConfigProcessorParams,
+    applied_syn_proxy: SynProxyConfig,
 }
 
 pub struct ConfigProcessorParams {
@@ -86,6 +90,9 @@ pub struct ConfigProcessorParams {
 
     // flow table
     pub flow_table: Arc<FlowTable>,
+
+    // the SYN proxy, to set its mode and flow table thresholds
+    pub syn_proxy: SynProxyControl,
 
     // writer for vpc mapping table
     pub vpcmapw: VpcMapWriter<VpcMapName>,
@@ -162,6 +169,7 @@ impl ConfigProcessor {
             rx,
             vpc_mgr,
             proc_params,
+            applied_syn_proxy: SynProxyConfig::default(),
         };
         (processor, ConfigClient::new(tx))
     }
@@ -203,11 +211,25 @@ impl ConfigProcessor {
         self.update_history(&config, &result, false).await;
         if result.is_ok() {
             self.publish_control_plane(&config);
+            self.update_syn_proxy(&config);
             self.config_db.store(config);
         } else {
             self.rollback().await;
         }
         result
+    }
+
+    /// Apply the SYN proxy settings of an accepted config, if they changed. Applying them only
+    /// once the config is accepted keeps a rejected config, and the rollback after it, from
+    /// changing a mode set from the CLI.
+    fn update_syn_proxy(&mut self, config: &ValidatedGwConfig) {
+        let syn_proxy = config.external().syn_proxy();
+        apply_syn_proxy_config(
+            &self.proc_params.syn_proxy,
+            &self.applied_syn_proxy,
+            syn_proxy,
+        );
+        self.applied_syn_proxy = *syn_proxy;
     }
 
     /// Tell whoever is watching the addresses and peers an applied config gives the gateway, if

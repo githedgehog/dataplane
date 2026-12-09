@@ -37,6 +37,7 @@ pipeline = { workspace = true }
 rekon = { workspace = true }
 routing = { workspace = true }
 stats = { workspace = true }
+syn-proxy = { workspace = true }
 tracectl = { workspace = true }
 traffic-control = { workspace = true }
 vpcmap = { workspace = true }

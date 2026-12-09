@@ -335,10 +335,11 @@ fn syn_proxy(
     proxy: Option<&SynProxyControl>,
 ) -> Result<CliResponse, CliError> {
     let proxy = proxy.ok_or_else(|| CliError::NotSupported("no SYN proxy".to_string()))?;
+    let cli = "from the CLI";
     match request.action {
-        CliAction::SynProxyOn => proxy.set_mode(SynProxyMode::On),
-        CliAction::SynProxyOff => proxy.set_mode(SynProxyMode::Off),
-        CliAction::SynProxyAuto => proxy.set_mode(SynProxyMode::Auto),
+        CliAction::SynProxyOn => proxy.set_mode(SynProxyMode::On, cli),
+        CliAction::SynProxyOff => proxy.set_mode(SynProxyMode::Off, cli),
+        CliAction::SynProxyAuto => proxy.set_mode(SynProxyMode::Auto, cli),
         _ => {}
     }
     Ok(CliResponse::from_request_ok(request, format!("\n{proxy}")))

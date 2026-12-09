@@ -1091,6 +1091,7 @@ pub fn main() {
                     router_ctl: setup.router.get_ctl_tx(),
                     pipeline_data,
                     flow_table: setup.flow_table,
+                    syn_proxy: setup.syn_proxy,
                     vpcmapw: setup.vpcmapw,
                     nattablesw: setup.nattablesw,
                     natallocatorw: setup.natallocatorw,
