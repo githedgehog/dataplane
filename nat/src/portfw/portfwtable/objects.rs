@@ -33,23 +33,22 @@ pub struct PortFwEntry {
     pub(crate) int_prefix: Prefix,        // internal prefix we translate into
     pub(crate) ext_ports: PortRange,      // external ports to translate
     pub(crate) int_ports: PortRange,      // internal ports we translate into
-    init_timeout: FlowTimeout,            // initial timeout
-    estab_timeout: FlowTimeout,           // timeout once established
+    idle_timeout: FlowTimeout,            // timeout of established flows
 }
 
 impl PortFwEntry {
     pub const DEFAULT_INITIAL_TOUT: FlowTimeout = FlowTimeout::from_secs(10 * crate::TIMEOUT_SCALE);
-    pub const DEFAULT_ESTABLISHED_TOUT_TCP: FlowTimeout =
+    pub const DEFAULT_IDLE_TOUT_TCP: FlowTimeout =
         FlowTimeout::from_secs(30 * 60 * crate::TIMEOUT_SCALE);
-    pub const DEFAULT_ESTABLISHED_TOUT_UDP: FlowTimeout =
+    pub const DEFAULT_IDLE_TOUT_UDP: FlowTimeout =
         FlowTimeout::from_secs(30 * crate::TIMEOUT_SCALE);
 
-    /// Provide the default established timeout for flows in port-forwarding,
+    /// Provide the default idle timeout for flows in port-forwarding,
     /// according to protocol
-    fn default_established_timeout(proto: NextHeader) -> FlowTimeout {
+    fn default_idle_timeout(proto: NextHeader) -> FlowTimeout {
         match proto {
-            NextHeader::TCP => PortFwEntry::DEFAULT_ESTABLISHED_TOUT_TCP,
-            NextHeader::UDP => PortFwEntry::DEFAULT_ESTABLISHED_TOUT_UDP,
+            NextHeader::TCP => PortFwEntry::DEFAULT_IDLE_TOUT_TCP,
+            NextHeader::UDP => PortFwEntry::DEFAULT_IDLE_TOUT_UDP,
             _ => unreachable!(),
         }
     }
@@ -67,8 +66,7 @@ impl PortFwEntry {
         dst_ip: Prefix,
         ext_ports: (u16, u16),
         dst_ports: (u16, u16),
-        init_timeout: Option<FlowTimeout>,
-        estab_timeout: Option<FlowTimeout>,
+        idle_timeout: Option<FlowTimeout>,
     ) -> Result<Self, PortFwTableError> {
         // create rule
         let entry = Self {
@@ -78,8 +76,7 @@ impl PortFwEntry {
             int_prefix: dst_ip,
             ext_ports: PortRange::new(ext_ports.0, ext_ports.1)?,
             int_ports: PortRange::new(dst_ports.0, dst_ports.1)?,
-            init_timeout: init_timeout.unwrap_or(PortFwEntry::DEFAULT_INITIAL_TOUT),
-            estab_timeout: estab_timeout.unwrap_or(Self::default_established_timeout(key.proto)),
+            idle_timeout: idle_timeout.unwrap_or(Self::default_idle_timeout(key.proto)),
         };
 
         // do further checks
@@ -93,13 +90,8 @@ impl PortFwEntry {
     }
 
     #[must_use]
-    pub fn init_timeout(&self) -> FlowTimeout {
-        self.init_timeout
-    }
-
-    #[must_use]
-    pub fn estab_timeout(&self) -> FlowTimeout {
-        self.estab_timeout
+    pub fn idle_timeout(&self) -> FlowTimeout {
+        self.idle_timeout
     }
 
     fn is_valid(&self) -> Result<(), PortFwTableError> {
@@ -377,7 +369,6 @@ mod test {
             (3022, 3022),
             (22, 22),
             None,
-            None,
         )
         .unwrap()
         .arced();
@@ -396,7 +387,6 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (4022, 4022),
             (22, 22),
-            None,
             None,
         )
         .unwrap()
@@ -417,7 +407,6 @@ mod test {
             (3080, 3080),
             (80, 80),
             None,
-            None,
         )
         .unwrap()
         .arced();
@@ -436,7 +425,6 @@ mod test {
             Prefix::from_str("192.168.1.2/32").unwrap(),
             (3053, 3053),
             (53, 53),
-            None,
             None,
         )
         .unwrap();
@@ -460,7 +448,6 @@ mod test {
             (3022, 3022),
             (22, 22),
             None,
-            None,
         )
         .unwrap()
         .arced();
@@ -480,7 +467,6 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (3023, 3023),
             (23, 23),
-            None,
             None,
         )
         .unwrap()
@@ -506,7 +492,6 @@ mod test {
                 Prefix::from_str("192.168.1.1/32").unwrap(),
                 ext_ports,
                 int_ports,
-                None,
                 None,
             )
             .unwrap()
@@ -537,7 +522,6 @@ mod test {
             (3022, 3022),
             (22, 22),
             None,
-            None,
         );
         assert!(r.is_err_and(|e| matches!(e, PortFwTableError::Unsupported(_))));
     }
@@ -555,7 +539,6 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (3022, 3022),
             (22, 22),
-            None,
             None,
         );
         assert!(r.is_err_and(|e| matches!(e, PortFwTableError::Unsupported(_))));
@@ -576,7 +559,6 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (3022, 3022),
             (22, 22),
-            None,
             None,
         )
         .unwrap();
@@ -615,7 +597,6 @@ mod test {
             (3022, 3022),
             (22, 22),
             None,
-            None,
         )
         .unwrap()
         .arced();
@@ -632,7 +613,6 @@ mod test {
             Prefix::from_str("192.168.1.1/32").unwrap(),
             (3022, 3022),
             (22, 22),
-            Some(FlowTimeout::from_secs(13)),
             Some(FlowTimeout::from_secs(99)),
         )
         .unwrap()

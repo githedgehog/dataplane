@@ -143,9 +143,8 @@ impl PortForwarder {
 
         // Claim both keys before translation. Workers can hold different table snapshots
         // and choose different backends for the same public tuple. The losing worker must use
-        // the winner's translation so replies match the installed reverse key. Timeout is set
-        // according to the rule matched.
-        let timeout = entry.init_timeout().into();
+        // the winner's translation so replies match the installed reverse key.
+        let timeout = PortFwEntry::DEFAULT_INITIAL_TOUT.into();
         let meta = packet.meta();
         let admit = || Some(genid);
         let outcome = match install_pair(&self.flow_table, meta, timeout, forward, reverse, admit) {
@@ -371,8 +370,7 @@ impl PortForwarder {
                     return;
                 };
                 /* we found a port-forwarding rule that grants access to this packet */
-                nat.init_timeout = entry.init_timeout();
-                nat.estab_timeout = entry.estab_timeout();
+                nat.idle_timeout = entry.idle_timeout();
             }
 
             // nat the packet

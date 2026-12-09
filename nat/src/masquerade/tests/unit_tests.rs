@@ -1744,7 +1744,7 @@ fn establish_tcp_connection(pipeline: &mut DynPipeline<'static, TestBuffer>) {
     assert_eq!(nat_flow_status(&output), Some(ConnState::Established));
 
     // configured timeout for the flow
-    let timeout = with_masquerade_state(&output, |state| state.nat.estab_timeout).unwrap();
+    let timeout = with_masquerade_state(&output, |state| state.nat.idle_timeout).unwrap();
 
     // check that flow timeouts "match" the ones configured, allowing for 5 second error (for the test)
     let flow_info_ack = output.meta().flow_info.as_ref().unwrap();

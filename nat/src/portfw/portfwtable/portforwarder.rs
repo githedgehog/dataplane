@@ -108,7 +108,6 @@ mod test {
             p1,
             p2,
             None,
-            None,
         )
         .unwrap()
         .arced()

@@ -36,7 +36,6 @@ fn expose_to_portfw_rule(
         internal.prefix(),
         (external.ports().start(), external.ports().end()),
         (internal.ports().start(), internal.ports().end()),
-        None,
         expose.idle_timeout(),
     )
 }

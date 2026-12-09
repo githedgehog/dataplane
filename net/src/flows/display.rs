@@ -145,12 +145,11 @@ impl Display for Nat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} ip:{} {} timeouts: {}/{}",
+            "{} ip:{} {} idle timeout: {}",
             self.action,
             self.use_ip.inner(),
             self.use_port,
-            self.init_timeout.as_secs(),
-            self.estab_timeout.as_secs(),
+            self.idle_timeout.as_secs(),
         )
     }
 }

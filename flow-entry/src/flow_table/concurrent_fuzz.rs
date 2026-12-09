@@ -190,7 +190,6 @@ fn insert_flows(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<Ato
                     UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
                     NatPort::Identifier(1),
                     FlowTimeout::from_secs(60),
-                    FlowTimeout::from_secs(60),
                 ),
                 Some(MappingHold::new(
                     MappingDeadline::new(Duration::from_secs(60)),
