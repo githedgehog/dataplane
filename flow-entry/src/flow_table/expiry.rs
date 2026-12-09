@@ -178,7 +178,14 @@ impl FlowTimers {
             }
         };
         let removed = table.remove_fired(&mut self.fired);
-        self.fire_side_timers(side, now);
+        if self.fired.is_empty() {
+            self.fire_side_timers(side, now);
+        } else {
+            // The table was busy: fire the side timers once the flows are gone.
+            for timer in side {
+                self.insert(WorkerTimer::Side(timer));
+            }
+        }
         ExpirySweep {
             wheel,
             removed,
