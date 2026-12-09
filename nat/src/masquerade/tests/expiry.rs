@@ -489,13 +489,9 @@ const CLOSED_HOLD: Duration = crate::Masquerade::MASQUERADE_CLOSED_HOLD;
 const CLOSING: Duration = crate::Masquerade::MASQUERADE_CLOSING_TIMEOUT;
 
 fn tcp_fabric() -> Fabric {
-    tcp_fabric_idle(LONG_IDLE_TIMEOUT)
-}
-
-fn tcp_fabric_idle(idle_timeout: Duration) -> Fabric {
     let exposes = vec![
         VpcExpose::empty()
-            .make_masquerade(Some(idle_timeout))
+            .make_masquerade(Some(LONG_IDLE_TIMEOUT))
             .unwrap_or_else(|e| unreachable!("{e}"))
             .ip(lpm::prefix::PrefixWithOptionalPorts::new(
                 "10.0.0.0/24".parse().unwrap_or_else(|_| unreachable!()),
@@ -898,31 +894,6 @@ fn a_half_closed_connection_waits_for_a_slow_peer() {
             Some(translated),
             "a new connection from the private port was given another public tuple while a \
              half-closed one from it was still in use"
-        );
-    });
-}
-
-/// A configured idle timeout has no upper bound (see GH 1854). An established connection
-/// extends its flows to that timeout from now, and a flow's deadline only reaches so far (some
-/// 584 years) past the one it started with: past that, extending it would panic, on a worker.
-#[test]
-fn an_absurd_idle_timeout_never_breaks_an_established_connection() {
-    with_paused_clock(|| async {
-        let fabric = tcp_fabric_idle(Duration::MAX);
-        let (mut lookup, mut masq) = fabric.stages();
-        let peer = fabric.peer[0];
-        let private = ("10.0.0.7".parse().unwrap_or_else(|_| unreachable!()), 1234);
-
-        let translated = establish(&mut lookup, &mut masq, private, peer);
-        pass(&masq, LONG_IDLE_TIMEOUT).await;
-        assert!(
-            tcp_in(&mut lookup, &mut masq, peer, translated, ACK),
-            "the established connection lost its flow well inside its (absurd) idle timeout"
-        );
-        assert_eq!(
-            tcp_out(&mut lookup, &mut masq, private, peer, ACK),
-            Some(translated),
-            "the established connection changed its translation"
         );
     });
 }

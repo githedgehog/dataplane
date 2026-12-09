@@ -1683,7 +1683,7 @@ mod std_tests {
     async fn a_refreshed_mapping_is_still_reaped_once_it_goes_idle() {
         let timers = TestTimers::default();
         tokio::time::pause();
-        let idle = std::time::Duration::from_millis(50);
+        let idle = std::time::Duration::from_secs(1);
         let mut allocator = build_allocator_short_timeout(idle);
 
         let alloc = allocator
@@ -1730,7 +1730,8 @@ mod std_tests {
     async fn a_reaped_mapping_frees_its_pinned_address_for_reuse() {
         let timers = TestTimers::default();
         tokio::time::pause();
-        let mut allocator = build_allocator_short_timeout(std::time::Duration::from_millis(50));
+        let idle = std::time::Duration::from_secs(1);
+        let mut allocator = build_allocator_short_timeout(idle);
 
         let alloc = allocator
             .allocate_typed(
@@ -1758,7 +1759,7 @@ mod std_tests {
 
         // Let the reaper expire the mapping and reap the now-empty subscriber (this runs on the
         // paused clock).
-        timers.advance(std::time::Duration::from_millis(500)).await;
+        timers.advance(idle * 10).await;
 
         let (bitmap, in_use) = get_ip_allocator_v4(
             &mut allocator.pools_src44,
@@ -1787,7 +1788,8 @@ mod std_tests {
     async fn a_flow_still_holding_a_mapping_blocks_its_port_from_reuse_after_reaping() {
         let timers = TestTimers::default();
         tokio::time::pause();
-        let mut allocator = build_allocator_short_timeout(std::time::Duration::from_millis(50));
+        let idle = std::time::Duration::from_secs(1);
+        let mut allocator = build_allocator_short_timeout(idle);
 
         let alloc = allocator
             .allocate_typed(
@@ -1805,7 +1807,7 @@ mod std_tests {
 
         // Let the reaper expire the mapping and remove the table's own entry for it (this runs on
         // the paused clock).
-        timers.advance(std::time::Duration::from_millis(500)).await;
+        timers.advance(idle * 10).await;
 
         // The table's own reference is gone, but held_by_flow is not: the tuple it names must still
         // be refused to anyone else trying to claim it directly
