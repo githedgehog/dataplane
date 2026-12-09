@@ -2532,3 +2532,75 @@ fn tcp_flags_rule_matches_required_flags_only() {
         }
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+
+use std::fs::File;
+use std::io::{self, BufRead};
+use std::path::Path;
+
+fn read_lines<P>(path: P) -> io::Result<io::Lines<io::BufReader<File>>>
+where
+    P: AsRef<Path>,
+{
+    let file = File::open(path)?;
+    Ok(io::BufReader::new(file).lines())
+}
+
+fn load_prefixes(filename: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tests")
+        .join(filename);
+    let lines: Vec<String> = read_lines(&path)
+        .unwrap_or_else(|e| panic!("cannot open {}: {e}", path.display()))
+        .map_while(Result::ok)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| if l.contains('/') { l } else { format!("{l}/32") })
+        .collect();
+    assert!(!lines.is_empty(), "no prefixes loaded from {}", path.display());
+    lines
+}
+
+fn blocklist_overlay(filename: &str) -> ValidatedOverlay {
+    let src = load_prefixes(filename);
+    let src: Vec<&str> = src.iter().map(String::as_str).collect();
+    println!("loaded {} prefixes", src.len());
+    let acl = Acl::new(
+        AclAction::Allow,
+        vec![rule(
+            "blocklist",
+            AclAction::Deny,
+            AclScope::Packet,
+            pattern(&src, &["1.1.1.1/32"], AclProtoMatch::Any),
+        )],
+    );
+    let t = std::time::Instant::now();
+    let overlay = overlay(
+        &[("vpc1", VNI1), ("vpc2", VNI2)],
+        vec![peering(
+            "vpc1-to-vpc2",
+            ("vpc1", vec![expose(V1_IPS)]),
+            ("vpc2", vec![expose(V2_IPS)]),
+            Some(acl),
+        )],
+    );
+    println!("overlay validation: {:?}", t.elapsed());
+    overlay
+}
+
+#[test]
+fn blocklist_reference() {
+    let overlay = blocklist_overlay("ipsum_cidr.txt");
+    let t = std::time::Instant::now();
+    let _ctx = AclFilterContext::for_test(&overlay);
+    println!("reference build: {:?}", t.elapsed());
+}
+
+#[test]
+#[dpdk::with_eal]
+fn blocklist_dpdk() {
+    let overlay = blocklist_overlay("ipsum_cidr.txt");
+    let t = std::time::Instant::now();
+    let _ctx = AclFilterContext::for_test_dpdk(&overlay).expect("rte_acl backend build");
+    println!("rte_acl build: {:?}", t.elapsed());
+}
