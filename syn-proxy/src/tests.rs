@@ -111,7 +111,7 @@ impl Gateway {
     ) -> Self {
         let table = Arc::new(FlowTable::default());
         let proxy = SynProxyControl::with_flow_table(table.clone());
-        proxy.set_mode(mode);
+        proxy.set_mode(mode, "for the test");
         let tracked = Arc::new(AtomicBool::new(true));
         let acl_drops = Arc::new(AtomicBool::new(false));
         let pipeline = DynPipeline::new()
@@ -475,12 +475,12 @@ async fn ack_without_cookie() {
 async fn proxy_off() {
     let mut gw = Gateway::new();
     let cookie = handshake_with_client(&mut gw);
-    gw.proxy.set_mode(SynProxyMode::Off);
+    gw.proxy.set_mode(SynProxyMode::Off, "for the test");
     handshake_with_server(&mut gw, cookie);
 
     // The flow tracker creates flows for the SYN, as without the proxy
     let mut gw = Gateway::new();
-    gw.proxy.set_mode(SynProxyMode::Off);
+    gw.proxy.set_mode(SynProxyMode::Off, "for the test");
     let syn = gw.process_one(client_syn());
     assert_segment(&syn, false, TcpFlags::SYN, CLIENT_ISN, 0, 64000);
     assert_eq!(gw.flows(), 2);

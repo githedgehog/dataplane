@@ -14,8 +14,8 @@
 
 use crate::cookie::{CookieKey, SLOT};
 use clock::Instant;
-use concurrency::sync::Arc;
 use concurrency::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use concurrency::sync::{Arc, Mutex};
 use config::external::synproxy::{FlowTableThresholds, SynProxyMode};
 use flow_entry::flow_table::FlowTable;
 use net::buffer::PacketBufferMut;
@@ -24,6 +24,7 @@ use net::headers::TryHeaders;
 use net::packet::Packet;
 use std::fmt::Display;
 use std::time::Duration;
+use tracing::info;
 
 /// How long the proxy keeps accepting cookies after it sends one: the longest lifetime of a
 /// cookie.
@@ -122,6 +123,8 @@ fn next_active(
 #[derive(Debug)]
 struct Shared {
     mode: AtomicU8,
+    // The CLI and the configuration both change the mode: keep their changes apart
+    set_mode_lock: Mutex<()>,
     // The packed FlowTableThresholds
     thresholds: AtomicU64,
     // When the proxy is not on, it accepts cookies until then
@@ -158,6 +161,7 @@ impl SynProxyControl {
         let now = clock::now();
         Self(Arc::new(Shared {
             mode: AtomicU8::new(SynProxyMode::default() as u8),
+            set_mode_lock: Mutex::new(()),
             thresholds: AtomicU64::new(pack(FlowTableThresholds::DEFAULT)),
             accept_cookies_until: AtomicInstant::new(now),
             active: AtomicBool::new(false),
@@ -179,16 +183,21 @@ impl SynProxyControl {
         }
     }
 
-    /// Change the mode. The proxy keeps accepting the cookies it sent before, whatever the mode.
+    /// Change the mode, and log the change. `origin` says who asked for it, as in "mode set to
+    /// auto {origin}": for example, "from the CLI". The proxy keeps accepting the cookies it sent
+    /// before, whatever the mode.
     ///
-    /// Only one thread, the one of the CLI, changes the mode. In auto mode, the workers change
-    /// whether the flow table is under pressure, not the mode.
-    pub fn set_mode(&self, mode: SynProxyMode) {
+    /// The CLI and the configuration change the mode, one at a time. In auto mode, the workers
+    /// change whether the flow table is under pressure, not the mode.
+    pub fn set_mode(&self, mode: SynProxyMode, origin: &str) {
+        let _guard = self.0.set_mode_lock.lock();
+        let previous = self.mode();
         // Start auto mode afresh: the workers check the flow table at their next burst
-        if mode == SynProxyMode::Auto && self.mode() != SynProxyMode::Auto {
+        if mode == SynProxyMode::Auto && previous != SynProxyMode::Auto {
             self.0.active.store(false, Ordering::Relaxed);
         }
         self.0.mode.store(mode as u8, Ordering::Release);
+        info!("SYN proxy: mode set to {mode} {origin}, was {previous}");
     }
 
     /// When the flow table turns the proxy on and off, in auto mode.
@@ -418,14 +427,14 @@ mod test {
     #[test]
     fn cookies_after_turning_off() {
         let proxy = SynProxyControl::new();
-        proxy.set_mode(SynProxyMode::On);
+        proxy.set_mode(SynProxyMode::On, "for the test");
         let packet = packet();
         let now = clock::now();
         assert!(answers(&proxy, &packet));
         assert!(!proxy.accepts_cookies(&packet, now));
 
         proxy.cookie_sent(now);
-        proxy.set_mode(SynProxyMode::Off);
+        proxy.set_mode(SynProxyMode::Off, "for the test");
         assert!(!answers(&proxy, &packet));
         assert!(proxy.accepts_cookies(&packet, now + GRACE_PERIOD));
         assert!(!proxy.accepts_cookies(&packet, now + GRACE_PERIOD + SLOT));
@@ -435,7 +444,7 @@ mod test {
     #[test]
     fn only_connections_with_flows() {
         let proxy = SynProxyControl::new();
-        proxy.set_mode(SynProxyMode::On);
+        proxy.set_mode(SynProxyMode::On, "for the test");
         let now = clock::now();
         proxy.cookie_sent(now);
         let mut packet = build_test_tcp_ipv4_packet("10.0.0.1", "10.0.0.2", 1234, 80);
@@ -545,7 +554,7 @@ mod test {
         let packet = packet();
         let now = clock::now();
         assert_eq!(proxy.mode(), SynProxyMode::Off);
-        proxy.set_mode(SynProxyMode::Auto);
+        proxy.set_mode(SynProxyMode::Auto, "for the test");
         assert_eq!(proxy.mode(), SynProxyMode::Auto);
         assert_eq!(proxy.update_pressure(now), None);
         assert!(!answers(&proxy, &packet));
@@ -576,7 +585,7 @@ mod test {
         // The table does not turn the proxy on in the other modes
         table.set_capacity(0);
         for mode in [SynProxyMode::Off, SynProxyMode::On] {
-            proxy.set_mode(mode);
+            proxy.set_mode(mode, "for the test");
             assert_eq!(proxy.update_pressure(now), None);
             assert!(!proxy.is_active());
         }
@@ -587,7 +596,7 @@ mod test {
     #[test]
     fn auto_mode_answers_syns_over_rate() {
         let proxy = SynProxyControl::new();
-        proxy.set_mode(SynProxyMode::Auto);
+        proxy.set_mode(SynProxyMode::Auto, "for the test");
         let mut packet = packet();
         assert!(!answers(&proxy, &packet));
         packet.meta_mut().set_syn_over_rate(true);
@@ -599,9 +608,9 @@ mod test {
         packet.meta_mut().set_forced_flow_tracking(true);
 
         // Not when the proxy is off; and on, it answers all SYNs anyway
-        proxy.set_mode(SynProxyMode::Off);
+        proxy.set_mode(SynProxyMode::Off, "for the test");
         assert!(!answers(&proxy, &packet));
-        proxy.set_mode(SynProxyMode::On);
+        proxy.set_mode(SynProxyMode::On, "for the test");
         assert_eq!(proxy.syn_trigger(&packet), Some(Trigger::Always));
     }
 
@@ -615,7 +624,7 @@ mod test {
         proxy.cookie_sent(now);
         let before_expiry = now + GRACE_PERIOD.saturating_sub(Duration::from_secs(1));
         for mode in [SynProxyMode::Off, SynProxyMode::On, SynProxyMode::Auto] {
-            proxy.set_mode(mode);
+            proxy.set_mode(mode, "for the test");
             assert!(proxy.accepts_cookies(&packet, before_expiry));
         }
 

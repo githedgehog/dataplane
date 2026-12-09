@@ -584,6 +584,7 @@ pub mod test {
             router_ctl,
             pipeline_data,
             flow_table,
+            syn_proxy: syn_proxy::SynProxyControl::new(),
             vpcmapw,
             nattablesw,
             natallocatorw,

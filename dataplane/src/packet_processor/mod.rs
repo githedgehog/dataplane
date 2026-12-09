@@ -49,6 +49,7 @@ pub(crate) struct InternalSetup {
     /// Shared pipeline inputs; the driver chooses the buffer type.
     pub pipeline: PipelineIngredients,
     pub flow_table: Arc<FlowTable>,
+    pub syn_proxy: SynProxyControl,
     pub vpcmapw: VpcMapWriter<VpcMapName>,
     pub nattablesw: NatTablesWriter,
     pub natallocatorw: NatAllocatorWriter,
@@ -394,7 +395,7 @@ pub(crate) fn start_router(
         flow_table: flow_table.clone(),
         timers,
         capture,
-        syn_proxy,
+        syn_proxy: syn_proxy.clone(),
         arpnd_factory,
     };
 
@@ -402,6 +403,7 @@ pub(crate) fn start_router(
         router,
         pipeline: ingredients,
         flow_table,
+        syn_proxy,
         vpcmapw,
         nattablesw,
         natallocatorw,
