@@ -14,6 +14,7 @@ use concurrency::sync::atomic::AtomicBool;
 use concurrency::sync::{Arc, RwLock, RwLockReadGuard, Weak};
 use config::external::overlay::vpcpeering::MappingPolicy;
 use flow_entry::flow_table::Schedule;
+use net::flows::nat_state::FlowTimeout;
 use net::ip::IpAddress;
 use port_alloc::PortAllocator;
 use roaring::RoaringBitmap;
@@ -212,7 +213,7 @@ impl<I: NatIpWithBitmap> PoolRegion<I> {
 #[derive(Debug, Clone)]
 pub(crate) struct PoolSet<I: NatIpWithBitmap> {
     regions: Vec<PoolRegion<I>>,
-    idle_timeout: Duration,
+    idle_timeout: FlowTimeout,
     // How long a mapping is kept once the last flow on it is gone: see FlowMapping.
     closed_hold: Option<Duration>,
     mapping_policy: MappingPolicy,
@@ -221,22 +222,16 @@ pub(crate) struct PoolSet<I: NatIpWithBitmap> {
     reapers: Arc<PoolReapers<I>>,
 }
 
-/// A hundred years: as good as never, and representable in a deadline. A flow's or a mapping's
-/// deadline is an `AtomicInstant`, which panics more than `usize::MAX` nanoseconds (some 584 years)
-/// past the instant it starts from; and a configured idle timeout has no upper bound (see GH 1854).
-pub(crate) const MAX_IDLE_TIMEOUT: Duration = Duration::from_hours(100 * 365 * 24);
-
 impl<I: NatIpWithBitmap> PoolSet<I> {
     pub(crate) fn new(
-        idle_timeout: Duration,
+        idle_timeout: FlowTimeout,
         closed_hold: Option<Duration>,
         mapping_policy: MappingPolicy,
     ) -> Self {
         let subscribers = SubscribersTable::new();
         Self {
             regions: Vec::new(),
-            // Every idle timeout a mapping or a flow is given comes from here: cap it once.
-            idle_timeout: idle_timeout.min(MAX_IDLE_TIMEOUT),
+            idle_timeout,
             closed_hold,
             mapping_policy,
             subscribers: subscribers.clone(),
@@ -252,7 +247,7 @@ impl<I: NatIpWithBitmap> PoolSet<I> {
         self.regions.iter()
     }
 
-    pub(crate) fn idle_timeout(&self) -> Duration {
+    pub(crate) fn idle_timeout(&self) -> FlowTimeout {
         self.idle_timeout
     }
 

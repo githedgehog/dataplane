@@ -54,7 +54,8 @@ use clock::Duration;
 use concurrency::thread::BuilderExt;
 use net::FlowKey;
 use net::flows::nat_state::{
-    MappingDeadline, MappingHold, MasqueradeState, Nat, NatAction, NatFlowState, NatPort, Owned,
+    FlowTimeout, MappingDeadline, MappingHold, MasqueradeState, Nat, NatAction, NatFlowState,
+    NatPort, Owned,
 };
 use net::flows::{FlowInfo, FlowInfoFlags};
 use net::ip::UnicastIpAddr;
@@ -188,8 +189,8 @@ fn insert_flows(table: &WorkerFlowTable, keys: &[FlowKey], stub_status: &Arc<Ato
                     NatAction::SrcNat,
                     UnicastIpAddr::try_from(Ipv4Addr::new(192, 0, 2, 1)).expect("unicast"),
                     NatPort::Identifier(1),
-                    Duration::from_secs(60),
-                    Duration::from_secs(60),
+                    FlowTimeout::from_secs(60),
+                    FlowTimeout::from_secs(60),
                 ),
                 Some(MappingHold::new(
                     MappingDeadline::new(Duration::from_secs(60)),

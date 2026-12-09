@@ -89,13 +89,21 @@ pub enum MappingPolicy {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VpcExposeMasquerade {
-    pub idle_timeout: Option<Duration>,
+    pub idle_timeout: Option<FlowTimeout>,
     pub mapping_policy: MappingPolicy,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VpcExposePortForwarding {
-    pub idle_timeout: Option<Duration>,
+    pub idle_timeout: Option<FlowTimeout>,
+}
+
+// Convert to FlowTimeout from Duration
+fn flow_timeout(idle_timeout: Option<Duration>) -> Result<Option<FlowTimeout>, ConfigError> {
+    idle_timeout
+        .map(FlowTimeout::try_from)
+        .transpose()
+        .map_err(|e| ConfigError::Invalid(e.to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,7 +193,8 @@ impl VpcExpose {
     ///
     /// # Errors
     ///
-    /// Returns an error if the [`VpcExpose`] already has a different NAT mode.
+    /// Returns an error if the [`VpcExpose`] already has a different NAT mode, or if the idle
+    /// timeout is not a valid [`FlowTimeout`].
     pub fn make_masquerade(self, idle_timeout: Option<Duration>) -> Result<Self, ConfigError> {
         let policy = match self.nat.as_ref().map(|nat| &nat.config) {
             Some(VpcExposeNatConfig::Masquerade(existing)) => existing.mapping_policy,
@@ -199,14 +208,15 @@ impl VpcExpose {
     ///
     /// # Errors
     ///
-    /// Returns an error if the [`VpcExpose`] already has a different NAT mode.
+    /// Returns an error if the [`VpcExpose`] already has a different NAT mode, or if the idle
+    /// timeout is not a valid [`FlowTimeout`].
     pub fn make_masquerade_with_policy(
         mut self,
         idle_timeout: Option<Duration>,
         mapping_policy: MappingPolicy,
     ) -> Result<Self, ConfigError> {
         let options = VpcExposeMasquerade {
-            idle_timeout,
+            idle_timeout: flow_timeout(idle_timeout)?,
             mapping_policy,
         };
         match self.nat.as_mut() {
@@ -235,13 +245,16 @@ impl VpcExpose {
     ///
     /// # Errors
     ///
-    /// Returns an error if the [`VpcExpose`] already has a different NAT mode.
+    /// Returns an error if the [`VpcExpose`] already has a different NAT mode, or if the idle
+    /// timeout is not a valid [`FlowTimeout`].
     pub fn make_port_forwarding(
         mut self,
         idle_timeout: Option<Duration>,
         proto: Option<L4Protocol>,
     ) -> Result<Self, ConfigError> {
-        let options = VpcExposePortForwarding { idle_timeout };
+        let options = VpcExposePortForwarding {
+            idle_timeout: flow_timeout(idle_timeout)?,
+        };
         match self.nat.as_mut() {
             Some(nat) if nat.is_port_forwarding() => {
                 nat.config = VpcExposeNatConfig::PortForwarding(options);
@@ -386,16 +399,6 @@ impl VpcExpose {
             return Err(ConfigError::Forbidden(
                 "Expose cannot have empty 'as_range' list with NAT enabled",
             ));
-        }
-
-        // Flows keep their timeouts as a FlowTimeout, in whole seconds
-        let idle_timeout = self.nat.as_ref().and_then(|nat| match &nat.config {
-            VpcExposeNatConfig::Masquerade(config) => config.idle_timeout,
-            VpcExposeNatConfig::PortForwarding(config) => config.idle_timeout,
-            VpcExposeNatConfig::Static(_) => None,
-        });
-        if let Some(timeout) = idle_timeout {
-            FlowTimeout::try_from(timeout).map_err(|e| ConfigError::Invalid(e.to_string()))?;
         }
 
         // Check that all prefixes in a list are of the same IP version, as we don't support NAT46
@@ -562,7 +565,7 @@ pub struct PortForwardExpose {
     internal: PrefixWithPortRange,
     external: PrefixWithPortRange,
     proto: L4Protocol,
-    idle_timeout: Option<Duration>,
+    idle_timeout: Option<FlowTimeout>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -600,7 +603,7 @@ impl PortForwardExpose {
     }
 
     #[must_use]
-    pub fn idle_timeout(&self) -> Option<Duration> {
+    pub fn idle_timeout(&self) -> Option<FlowTimeout> {
         self.idle_timeout
     }
 }
@@ -749,7 +752,7 @@ impl ValidatedExpose {
     #[must_use]
     pub fn as_port_forward(&self) -> Option<PortForwardExpose> {
         let nat = self.nat.as_ref()?;
-        let VpcExposeNatConfig::PortForwarding(options) = &nat.config else {
+        let VpcExposeNatConfig::PortForwarding(_) = &nat.config else {
             return None;
         };
         let side = |p: &PrefixWithOptionalPorts| {
@@ -762,13 +765,13 @@ impl ValidatedExpose {
             internal: side(self.ips.first()?)?,
             external: side(nat.as_range.first()?)?,
             proto: nat.proto,
-            idle_timeout: options.idle_timeout,
+            idle_timeout: self.idle_timeout(),
         })
     }
 
     #[must_use]
-    pub fn idle_timeout(&self) -> Option<Duration> {
-        match self.nat_config()? {
+    pub fn idle_timeout(&self) -> Option<FlowTimeout> {
+        match &self.nat.as_ref()?.config {
             VpcExposeNatConfig::Masquerade(config) => config.idle_timeout,
             VpcExposeNatConfig::PortForwarding(config) => config.idle_timeout,
             VpcExposeNatConfig::Static(_) => None,

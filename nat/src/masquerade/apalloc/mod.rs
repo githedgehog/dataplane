@@ -645,8 +645,8 @@ mod bolero_tests {
     use super::*;
     use bolero::{Driver, TypeGenerator};
     use config::external::overlay::vpcpeering::MappingPolicy;
+    use net::flows::nat_state::FlowTimeout;
     use net::vxlan::Vni;
-    use std::time::Duration;
 
     // Prefixes are drawn from a narrow window so that nesting and overlap are the common case
     // rather than astronomically unlikely, and so that every address in the window can be checked
@@ -663,7 +663,8 @@ mod bolero_tests {
     // the rule under test, so a walk preferring the farther of the two passed.
     const SPAN: u32 = WINDOW + MAX_LEN as u32 + 1;
     fn marker(start: u32, end: u32) -> u32 {
-        (start - BASE) * SPAN + (end - start)
+        // never zero, which is not a valid timeout
+        (start - BASE) * SPAN + (end - start) + 1
     }
 
     fn vpcd(id: u32) -> VpcDiscriminant {
@@ -724,7 +725,7 @@ mod bolero_tests {
                         Ipv4Addr::from(end),
                     ),
                     alloc::PoolSet::new(
-                        Duration::from_secs(u64::from(marker(start, end))),
+                        FlowTimeout::from_secs(u16::try_from(marker(start, end)).unwrap()),
                         None,
                         MappingPolicy::default(),
                     ),
@@ -757,7 +758,7 @@ mod bolero_tests {
                     let address = BASE + offset;
                     let found = table
                         .get_entry(NextHeader::TCP, vpcd(1), vpcd(3), Ipv4Addr::from(address))
-                        .map(|pool_set| u32::try_from(pool_set.idle_timeout().as_secs()).unwrap());
+                        .map(|pool_set| u32::from(pool_set.idle_timeout().as_secs()));
                     assert_eq!(
                         found,
                         scenario.expected(address),
@@ -776,6 +777,7 @@ mod unit_tests {
 
     use super::*;
     use config::external::overlay::vpcpeering::MappingPolicy;
+    use net::flows::nat_state::FlowTimeout;
     use net::vxlan::Vni;
 
     fn vpcd(vpc_id: u32) -> VpcDiscriminant {
@@ -793,9 +795,9 @@ mod unit_tests {
 
     // A pool set carrying nothing but a distinguishable idle timeout, so a lookup can be told
     // which entry it landed on.
-    fn marked_pool_set(marker: u64) -> alloc::PoolSet<Ipv4Addr> {
+    fn marked_pool_set(marker: u16) -> alloc::PoolSet<Ipv4Addr> {
         alloc::PoolSet::new(
-            std::time::Duration::from_secs(marker),
+            FlowTimeout::from_secs(marker),
             None,
             MappingPolicy::default(),
         )
@@ -806,7 +808,7 @@ mod unit_tests {
         (NextHeader::TCP, vpcd2(), vpcd3())
     }
 
-    fn table_with(entries: &[(&str, &str, u64)]) -> PoolTable<Ipv4Addr, Ipv4Addr> {
+    fn table_with(entries: &[(&str, &str, u16)]) -> PoolTable<Ipv4Addr, Ipv4Addr> {
         let (protocol, src, dst) = queried_group();
         let mut table = PoolTable::new();
         for &(start, end, marker) in entries {
@@ -824,7 +826,7 @@ mod unit_tests {
         table
     }
 
-    fn lookup(table: &PoolTable<Ipv4Addr, Ipv4Addr>, addr: &str) -> Option<u64> {
+    fn lookup(table: &PoolTable<Ipv4Addr, Ipv4Addr>, addr: &str) -> Option<u16> {
         let (protocol, src, dst) = queried_group();
         table
             .get_entry(protocol, src, dst, addr.parse().unwrap())

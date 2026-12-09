@@ -1749,7 +1749,7 @@ fn establish_tcp_connection(pipeline: &mut DynPipeline<'static, TestBuffer>) {
     // check that flow timeouts "match" the ones configured, allowing for 5 second error (for the test)
     let flow_info_ack = output.meta().flow_info.as_ref().unwrap();
     let related = flow_info_ack.related.as_ref().unwrap().upgrade().unwrap();
-    let valid_until = (clock::now() + timeout)
+    let valid_until = (clock::now() + Duration::from(timeout))
         .checked_sub(Duration::from_secs(5))
         .unwrap();
     assert!(flow_info_ack.expires_at() >= valid_until);

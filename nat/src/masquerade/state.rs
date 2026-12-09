@@ -8,10 +8,9 @@
 use super::apalloc::Allocation;
 use super::nf::{Masquerade, MasqueradeError};
 use crate::{NatEndpoint, NatPort, NatTranslationData};
+use net::flows::nat_state::{FlowTimeout, Nat, NatAction};
 use net::flows::nat_state::{MappingHold, MasqueradeState, Owned};
-use net::flows::nat_state::{Nat, NatAction};
 use net::ip::UnicastIpAddr;
-use std::time::Duration;
 
 /// What masquerade does with a [`MasqueradeState`].
 pub(crate) trait MasqueradeStateExt: Sized {
@@ -19,7 +18,7 @@ pub(crate) trait MasqueradeStateExt: Sized {
         alloc: Allocation,
         src_ip: UnicastIpAddr,
         src_port: NatPort,
-        idle_timeout: Duration,
+        idle_timeout: FlowTimeout,
     ) -> Result<(Self, Self), MasqueradeError>;
     fn allocation(&self) -> Option<&Allocation>;
     fn reverse_translation_data(&self) -> NatTranslationData;
@@ -37,7 +36,7 @@ impl MasqueradeStateExt for MasqueradeState {
         alloc: Allocation,
         src_ip: UnicastIpAddr,
         src_port: NatPort,
-        idle_timeout: Duration,
+        idle_timeout: FlowTimeout,
     ) -> Result<(Self, Self), MasqueradeError> {
         let use_ip = UnicastIpAddr::try_from(alloc.ip())
             .map_err(|_| MasqueradeError::PoolAddressNotUnicast(alloc.ip()))?;

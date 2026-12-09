@@ -20,7 +20,7 @@ use net::flow_key::{FlowAddrs, IcmpProtoKey};
 use net::flows::ConnState;
 use net::flows::conn_tracking::{FlowSide, advance_flow, cap_pair_expiry, transport_proto};
 use net::flows::nat_state::MasqueradeState;
-use net::flows::nat_state::{Nat, NatFlowState};
+use net::flows::nat_state::{FlowTimeout, Nat, NatFlowState};
 use net::flows::{FlowInfo, FlowInfoError};
 use net::headers::{TryHeaders, TryIp, TryTcp};
 use net::ip::{NextHeader, UnicastIpAddr};
@@ -86,7 +86,7 @@ pub struct Masquerade {
 
 impl Masquerade {
     // Use the shared emulation timeout multiplier for masquerade and port forwarding.
-    const TIMEOUT_SCALE: u64 = crate::TIMEOUT_SCALE;
+    const TIMEOUT_SCALE: u16 = crate::TIMEOUT_SCALE;
 
     // Internal flow timeouts for masquerading
     //= https://www.rfc-editor.org/rfc/rfc5382#section-5
@@ -106,8 +106,10 @@ impl Masquerade {
     //= type=todo
     //# c) A default value of five minutes or more for the NAT UDP mapping
     //# timer is RECOMMENDED.
-    pub const MASQUERADE_ONEWAY_TIMEOUT: Duration = Duration::from_secs(5 * Self::TIMEOUT_SCALE);
-    pub const MASQUERADE_TWOWAY_TIMEOUT: Duration = Duration::from_secs(3 * Self::TIMEOUT_SCALE);
+    pub const MASQUERADE_ONEWAY_TIMEOUT: FlowTimeout =
+        FlowTimeout::from_secs(5 * Self::TIMEOUT_SCALE);
+    pub const MASQUERADE_TWOWAY_TIMEOUT: FlowTimeout =
+        FlowTimeout::from_secs(3 * Self::TIMEOUT_SCALE);
     /// How long a TCP flow is kept without a packet once its connection is closing (a FIN was seen,
     /// and the close is not complete), or the idle timeout if that is shorter. A close that never
     /// completes (the peer is gone, say) ends the flow after this long, and not after the rest of
@@ -115,7 +117,8 @@ impl Masquerade {
     /// its peer may take a while to answer (a client that sends its request and shuts down its
     /// side, say, then waits for the reply); RFC 5382 REQ-5 asks for at least 4 minutes for such
     /// a "transitory" connection.
-    pub const MASQUERADE_CLOSING_TIMEOUT: Duration = Duration::from_mins(4 * Self::TIMEOUT_SCALE);
+    pub const MASQUERADE_CLOSING_TIMEOUT: FlowTimeout =
+        FlowTimeout::from_secs(4 * 60 * Self::TIMEOUT_SCALE);
 
     /// How long, at most, a TCP mapping is kept once the last flow on it is gone (its connection
     /// closed or reset, by either side, or idle past the flow's own timeout), instead of for the
@@ -217,6 +220,7 @@ impl Masquerade {
             .nat
             .estab_timeout
             .min(Self::MASQUERADE_CLOSING_TIMEOUT)
+            .into()
     }
 
     /// Update the `FlowStatus` of a masqueraded flow with a packet, depending on the direction of the
@@ -227,8 +231,8 @@ impl Masquerade {
         state: &MasqueradeState,
     ) {
         let new_status = advance_flow(packet, flow_info, |status| match status {
-            ConnState::TwoWay => Some(Self::MASQUERADE_TWOWAY_TIMEOUT),
-            ConnState::Established => Some(state.nat.estab_timeout),
+            ConnState::TwoWay => Some(Self::MASQUERADE_TWOWAY_TIMEOUT.into()),
+            ConnState::Established => Some(state.nat.estab_timeout.into()),
             // advance_flow() invalidates the pair
             ConnState::Closed | ConnState::Reset => None,
             ConnState::CClosing
@@ -240,9 +244,8 @@ impl Masquerade {
             //= type=implementation
             //# REQ-6:  The NAT mapping Refresh Direction MUST have a "NAT Outbound
             //# refresh behavior" of "True".
-            ConnState::OneWay => {
-                Self::refreshes_while_unanswered(packet).then_some(Self::MASQUERADE_ONEWAY_TIMEOUT)
-            }
+            ConnState::OneWay => Self::refreshes_while_unanswered(packet)
+                .then_some(Self::MASQUERADE_ONEWAY_TIMEOUT.into()),
         });
 
         // advance_flow() only moves a flow's deadline later, and the flow of an established
@@ -341,7 +344,7 @@ impl Masquerade {
         let flow_info = self.flow_table.lookup(&flow_key)?;
         let value = flow_info.locked.read();
         let state = value.nat.masquerade()?;
-        Some((state.nat, state.nat.estab_timeout))
+        Some((state.nat, state.nat.estab_timeout.into()))
     }
 
     fn get_reverse_mapping(
@@ -412,7 +415,7 @@ impl Masquerade {
                 .then(|| allocator.genid())
         };
 
-        let (meta, timeout) = (packet.meta(), Self::MASQUERADE_ONEWAY_TIMEOUT);
+        let (meta, timeout) = (packet.meta(), Self::MASQUERADE_ONEWAY_TIMEOUT.into());
         install_pair(&self.flow_table, meta, timeout, forward, reverse, admit).map_err(
             |e| match e {
                 InstallError::NotAdmitted => MasqueradeError::AllocatorReplaced,

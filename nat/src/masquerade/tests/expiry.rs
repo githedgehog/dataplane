@@ -17,19 +17,20 @@ use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use std::net::IpAddr;
 
-const ONEWAY: u64 = crate::Masquerade::MASQUERADE_ONEWAY_TIMEOUT.as_secs();
+const ONEWAY: u64 = crate::Masquerade::MASQUERADE_ONEWAY_TIMEOUT.as_secs() as u64;
 
 const PAST_EXPIRY: Duration = Duration::from_secs(ONEWAY * 6);
 
 // A second, scaled like the flow timeouts: well within a one-way UDP flow's lifetime.
-const WITHIN_LIFETIME: Duration = Duration::from_secs(crate::TIMEOUT_SCALE);
+const WITHIN_LIFETIME: Duration = Duration::from_secs(crate::TIMEOUT_SCALE as u64);
 
 const NEARLY_ESTABLISHED: Duration = Duration::from_secs(100);
 
 const REFRESHED_FOR: Duration = Duration::from_secs(30);
 
-const LONG_SILENCE: Duration =
-    crate::masquerade::apalloc::DEFAULT_MASQUERADE_IDLE_TIMEOUT.saturating_mul(2);
+const LONG_SILENCE: Duration = Duration::from_secs(
+    crate::masquerade::apalloc::DEFAULT_MASQUERADE_IDLE_TIMEOUT.as_secs() as u64 * 2,
+);
 
 fn vni(raw: u32) -> Vni {
     Vni::new_checked(raw).unwrap_or_else(|_| unreachable!())
@@ -363,7 +364,7 @@ fn outbound_traffic_keeps_an_unanswered_mapping_alive() {
     let source: IpAddr = "10.0.0.21".parse().unwrap_or_else(|_| unreachable!());
     let elapsed = Duration::from_secs(u64::from(REFRESHES + 1) * STEP.as_secs());
     assert!(
-        elapsed > crate::Masquerade::MASQUERADE_ONEWAY_TIMEOUT,
+        elapsed > crate::Masquerade::MASQUERADE_ONEWAY_TIMEOUT.into(),
         "the probe must land past the deadline the first packet set, or neither half proves \
          anything"
     );
@@ -482,11 +483,12 @@ fn a_live_flows_tuple_is_never_reissued() {
 // The idle timeout the gateway that ran out of ports was configured with: long enough that a
 // mapping held for it past every close exhausts an address at a few dozen new connections a
 // second. Scaled for emulation as the closing timeout is, so that it stays the longer of the two.
-const LONG_IDLE_TIMEOUT: Duration = Duration::from_mins(30 * crate::TIMEOUT_SCALE);
+const LONG_IDLE_TIMEOUT: Duration = Duration::from_mins(30 * crate::TIMEOUT_SCALE as u64);
 
 const CLOSED_HOLD: Duration = crate::Masquerade::MASQUERADE_CLOSED_HOLD;
 
-const CLOSING: Duration = crate::Masquerade::MASQUERADE_CLOSING_TIMEOUT;
+const CLOSING: Duration =
+    Duration::from_secs(crate::Masquerade::MASQUERADE_CLOSING_TIMEOUT.as_secs() as u64);
 
 fn tcp_fabric() -> Fabric {
     let exposes = vec![
@@ -820,7 +822,7 @@ fn reuse_after_unanswered_syn(retry: Duration, after: Duration) -> ((IpAddr, u16
         );
         // The unanswered flow times out a few seconds after the first SYN, and the worker sweeps
         // it away; the hold starts there.
-        pass(&masq, Masquerade::MASQUERADE_ONEWAY_TIMEOUT).await;
+        pass(&masq, Masquerade::MASQUERADE_ONEWAY_TIMEOUT.into()).await;
         pass(&masq, after).await;
         let next = tcp_out(&mut lookup, &mut masq, second, peer, SYN)
             .unwrap_or_else(|| unreachable!("a second private source is masqueraded"));

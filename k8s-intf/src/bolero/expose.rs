@@ -131,7 +131,7 @@ impl<'a> ExposeGenerator<'a> {
     }
 
     fn translation<D: Driver>(&self, d: &mut D) -> Option<GatewayAgentPeeringsPeeringExposeNat> {
-        let idle_secs = d.gen_u64(Bound::Included(&0), Bound::Included(&(2 * 3600)))?;
+        let idle_secs = d.gen_u64(Bound::Included(&1), Bound::Included(&(2 * 3600)))?;
         let idle = std::time::Duration::from_secs(idle_secs);
         Some(match self.flavour {
             NatFlavour::None => return None,

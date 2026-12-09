@@ -338,8 +338,8 @@ pub struct Nat {
     pub action: NatAction,
     pub use_ip: UnicastIpAddr,
     pub use_port: NatPort,
-    pub init_timeout: Duration,
-    pub estab_timeout: Duration,
+    pub init_timeout: FlowTimeout,
+    pub estab_timeout: FlowTimeout,
 }
 impl Nat {
     #[must_use]
@@ -347,8 +347,8 @@ impl Nat {
         action: NatAction,
         use_ip: UnicastIpAddr,
         use_port: NatPort,
-        init_timeout: Duration,
-        estab_timeout: Duration,
+        init_timeout: FlowTimeout,
+        estab_timeout: FlowTimeout,
     ) -> Self {
         Self {
             action,

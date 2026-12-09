@@ -23,7 +23,9 @@ use config::external::overlay::vpcpeering::VpcExpose;
 use lpm::prefix::{L4Protocol, Prefix, PrefixWithOptionalPorts};
 use net::FlowKey;
 use net::buffer::TestBuffer;
-use net::flows::nat_state::{MasqueradeState, Nat, NatAction, NatFlowState, NatPort, PortFwState};
+use net::flows::nat_state::{
+    FlowTimeout, MasqueradeState, Nat, NatAction, NatFlowState, NatPort, PortFwState,
+};
 use net::flows::{FlowInfo, FlowInfoFlags, FlowStatus};
 use net::headers::Headers;
 use net::ip::UnicastIpAddr;
@@ -107,8 +109,8 @@ fn placeholder_nat(action: NatAction, use_port: NatPort) -> Nat {
         action,
         UnicastIpAddr::try_from(std::net::IpAddr::from([192, 0, 2, 1])).unwrap(),
         use_port,
-        std::time::Duration::from_secs(60),
-        std::time::Duration::from_secs(60),
+        FlowTimeout::from_secs(60),
+        FlowTimeout::from_secs(60),
     )
 }
 
