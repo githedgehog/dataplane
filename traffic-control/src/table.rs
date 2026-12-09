@@ -14,11 +14,11 @@ use crate::key::{Frame, ICMP6, Ip, Key, L4, Ports};
 use crate::rules::{self, Rule};
 
 /// BGP's TCP port (RFC 4271).
-pub(crate) const BGP: u16 = 179;
+pub const BGP: u16 = 179;
 /// The UDP destination port of single hop BFD control packets (RFC 5881).
-pub(crate) const BFD_SINGLE_HOP: u16 = 3784;
+pub const BFD_SINGLE_HOP: u16 = 3784;
 /// The UDP destination port of multihop BFD control packets (RFC 5883).
-pub(crate) const BFD_MULTIHOP: u16 = 4784;
+pub const BFD_MULTIHOP: u16 = 4784;
 
 /// A kind of control-plane traffic, policed and counted on its own.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

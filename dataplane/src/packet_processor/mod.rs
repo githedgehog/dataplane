@@ -7,7 +7,7 @@ mod fuzz;
 
 use super::drivers::status::{DpdkPortStatsCli, DpdkPortsCli, DriverStatusReader};
 #[allow(unused)]
-use routing::{Egress, Ingress, IpForwarder};
+use routing::{Egress, Ingress, IpForwarder, LocalFilter};
 
 use capture::{CaptureController, CaptureDirectory, CaptureStage, Direction};
 use concurrency::sync::Arc;
@@ -224,6 +224,7 @@ impl PipelineIngredients {
         let ipforward1 = IpForwarder::new("IP-Forward-1", self.fibtr_factory.handle());
         let ipforward2 = IpForwarder::new("IP-Forward-2", self.fibtr_factory.handle());
         let arpnd_nf = self.arpnd_factory.nf(context.inject_pool);
+        let local_filter = LocalFilter::new("Local-filter");
         let pktdump = PacketDumper::new("pipeline-end", true, None);
 
         let stats_stage = Stats::new("stats", self.stats_w.clone());
@@ -248,6 +249,7 @@ impl PipelineIngredients {
             .add_stage(ipforward2)
             .add_stage(egress)
             .add_stage(arpnd_nf)
+            .add_stage(local_filter) // after stages that may hand a packet to the kernel
             .add_stage(capture_egress)
             .add_stage(pktdump)
             .add_stage(pkt_stats)

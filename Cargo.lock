@@ -2230,6 +2230,7 @@ dependencies = [
  "dataplane-routing",
  "dataplane-syn-proxy",
  "dataplane-tracectl",
+ "dataplane-traffic-control",
  "derive_builder",
  "dplane-rpc",
  "futures-util",

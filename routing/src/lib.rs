@@ -46,6 +46,7 @@ pub use rib::encapsulation::{Encapsulation, VxlanEncapsulation};
 pub use nfs::egress::Egress;
 pub use nfs::ingress::Ingress;
 pub use nfs::ipforward::IpForwarder;
+pub use nfs::local_filter::LocalFilter;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
