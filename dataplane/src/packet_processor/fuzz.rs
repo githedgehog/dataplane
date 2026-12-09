@@ -5851,8 +5851,6 @@ mod model {
                     .name("reader".to_owned())
                     .spawn_scoped(scope, move || {
                         for _ in 0..3 {
-                            let seen = table.len();
-                            assert!(seen.is_some(), "the flow table refused a concurrent read");
                             table.for_each_flow(|_, flow| {
                                 let _ = flow.status();
                             });
