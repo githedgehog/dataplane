@@ -29,6 +29,7 @@ lpm = { workspace = true }
 net = { workspace = true }
 pipeline = { workspace = true }
 syn-proxy = { workspace = true }
+traffic-control = { workspace = true }
 tracectl = { workspace = true }
 
 # external
@@ -67,7 +68,7 @@ gungraun = { workspace = true }
 bolero = { workspace = true, features = ["std"] }
 concurrency = { workspace = true }
 lldp = { workspace = true }
-net = { workspace = true, features = ["builder"] }
+net = { workspace = true, features = ["bolero", "builder"] }
 pcap-file = { workspace = true }
 pipeline = { workspace = true }
 rand = { workspace = true, default-features = false, features = ["thread_rng"] }
