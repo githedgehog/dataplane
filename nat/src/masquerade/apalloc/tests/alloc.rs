@@ -1333,6 +1333,7 @@ mod std_tests {
                 &timers,
             )
             .expect("the next config still serves the tuple");
+        let carried = carried.allocation;
         assert_eq!((carried.ip(), carried.port()), (held, held_port));
 
         let fresh = next

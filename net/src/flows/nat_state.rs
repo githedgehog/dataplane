@@ -414,6 +414,14 @@ impl NatFlowState {
     }
 
     #[must_use]
+    pub fn masquerade_mut(&mut self) -> Option<&mut MasqueradeState> {
+        match self {
+            Self::Masquerade(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn port_forward(&self) -> Option<&PortFwState> {
         match self {
             Self::PortForward(state) => Some(state),

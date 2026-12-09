@@ -571,7 +571,7 @@ impl NatAllocator {
         protocol: NextHeader,
         port: NatPort,
         timers: &dyn Schedule,
-    ) -> Result<Allocation, AllocatorError> {
+    ) -> Result<AllocationResult<Allocation>, AllocatorError> {
         match reservation {
             AnyReservation::V4(reservation) => {
                 self.reserve(src_vpcd, dst_vpcd, reservation, protocol, port, timers)
@@ -590,7 +590,7 @@ impl NatAllocator {
         protocol: NextHeader,
         port: NatPort,
         timers: &dyn Schedule,
-    ) -> Result<Allocation, AllocatorError> {
+    ) -> Result<AllocationResult<Allocation>, AllocatorError> {
         let Reservation {
             private_src_ip,
             private_src_port,
@@ -613,15 +613,20 @@ impl NatAllocator {
         debug!("Pool found for {protocol} {src_vpcd} {dst_vpcd} {private_src_ip}");
 
         let scope = MappingScope::new(pool.mapping_policy(), private_dst_ip, private_dst_port);
-        pool.reserve_mapping(
-            private_src_ip,
-            MappingKey::new(private_src_port, scope),
-            public_ip,
-            port,
-            timers,
-        )
-        .inspect_err(|e| error!("Failed to reserve ip {public_ip} port {port}: {e}"))
-        .map(I::into_allocation)
+        let allocation = pool
+            .reserve_mapping(
+                private_src_ip,
+                MappingKey::new(private_src_port, scope),
+                public_ip,
+                port,
+                timers,
+            )
+            .inspect_err(|e| error!("Failed to reserve ip {public_ip} port {port}: {e}"))
+            .map(I::into_allocation)?;
+        Ok(AllocationResult {
+            allocation,
+            idle_timeout: pool.idle_timeout(),
+        })
     }
 }
 

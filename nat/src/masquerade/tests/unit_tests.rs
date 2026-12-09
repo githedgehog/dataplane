@@ -307,6 +307,7 @@ fn build_overlay_4vpcs() -> Overlay {
 
 fn build_overlay_2vpcs_with(
     policy: MappingPolicy,
+    idle_timeout: Option<Duration>,
     private: &str,
     public: &str,
     peer: &str,
@@ -316,7 +317,7 @@ fn build_overlay_2vpcs_with(
     let _ = vpc_table.add(Vpc::new("VPC-2", "BBBBB", 200).expect("Failed to add VPC"));
 
     let expose121 = VpcExpose::empty()
-        .make_masquerade_with_policy(None, policy)
+        .make_masquerade_with_policy(idle_timeout, policy)
         .unwrap()
         .ip(private.into())
         .as_range(public.into())
@@ -336,6 +337,7 @@ fn build_overlay_2vpcs_with(
 fn build_overlay_2vpcs() -> Overlay {
     build_overlay_2vpcs_with(
         MappingPolicy::default(),
+        None,
         "1.1.0.0/16",
         "2.2.0.0/16",
         "3.3.3.0/24",
@@ -345,6 +347,7 @@ fn build_overlay_2vpcs() -> Overlay {
 fn build_overlay_2vpcs_v6() -> Overlay {
     build_overlay_2vpcs_with(
         MappingPolicy::default(),
+        None,
         "2001:db8:1::/48",
         "2001:db8:2::/48",
         "2001:db8:3::/48",
@@ -2110,6 +2113,56 @@ async fn test_masquerade_reconfig_keep_flow() {
     assert_eq!(flow_table.active_len(), Some(2));
 }
 
+// A flow carried into a new configuration ages with that configuration's idle timeout, both
+// halves of it, as does the mapping it holds.
+#[tokio::test]
+#[cfg_attr(not(emulated), traced_test)]
+async fn test_masquerade_reconfig_updates_the_idle_timeout() {
+    let genid = 1;
+    let overlay = |idle| {
+        build_overlay_2vpcs_with(
+            MappingPolicy::default(),
+            Some(idle),
+            "1.1.0.0/16",
+            "2.2.0.0/16",
+            "3.3.3.0/24",
+        )
+    };
+    let (flow_table, mut pipeline, mut allocw) =
+        test_setup(genid, &overlay(Duration::from_mins(5)));
+    establish_tcp_connection(&mut pipeline);
+
+    let longer = Duration::from_mins(10);
+    let nat_config = MasqueradeConfig::new(overlay(longer).validate().unwrap().vpc_table());
+    allocw.update_nat_allocator(nat_config, genid + 1, &flow_table);
+
+    let out = process_packet(&mut pipeline, tcp_packet_to_masquerade());
+    assert_eq!(flow_genid(&out).unwrap(), genid + 1);
+    let flow = out.meta().flow_info.as_ref().unwrap();
+    let reverse = flow.related.as_ref().unwrap().upgrade().unwrap();
+    for half in [flow, &reverse] {
+        let locked = half.locked.read();
+        let state = locked.nat.masquerade().unwrap();
+        assert_eq!(Duration::from(state.nat.idle_timeout), longer);
+    }
+
+    // The packet after the reconfig extended the pair and the mapping with the new timeout: past
+    // what the old one could give (allowing 5 seconds for the test)
+    let valid_until = (clock::now() + longer)
+        .checked_sub(Duration::from_secs(5))
+        .unwrap();
+    assert!(flow.expires_at() >= valid_until);
+    let locked = flow.locked.read();
+    let snat = locked.nat.masquerade().unwrap();
+    assert!(matches!(snat.nat.action, NatAction::SrcNat));
+    let hold = snat
+        .mapping
+        .as_ref()
+        .expect("the SNAT half holds the mapping");
+    assert_eq!(hold.deadline().idle_timeout(), longer);
+    assert!(hold.expires_at() >= valid_until);
+}
+
 // Private addresses shared across VPCs must retain their VPC-specific translations.
 #[tokio::test]
 #[cfg_attr(not(emulated), traced_test)]
@@ -3031,6 +3084,7 @@ mod fragments {
 fn build_overlay_2vpcs_address_dependent() -> Overlay {
     build_overlay_2vpcs_with(
         MappingPolicy::AddressDependent,
+        None,
         "1.1.0.0/16",
         "2.2.0.0/16",
         "3.3.3.0/24",
@@ -3189,6 +3243,7 @@ async fn test_masquerade_config_migration_collapses_address_and_port_dependent_m
 
     let overlay = build_overlay_2vpcs_with(
         MappingPolicy::AddressAndPortDependent,
+        None,
         "1.1.0.0/16",
         "2.2.0.0/16",
         "3.3.3.0/24",
