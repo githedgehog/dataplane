@@ -65,6 +65,7 @@ Add this annotation to the peering:
 
 ```yaml
 # rate-limits-patch.yaml
+# Applies to kind: GatewayPeering
 ---
 metadata:
   annotations:
@@ -79,12 +80,12 @@ metadata:
         ]
       }
 ```
+
 To apply the changes to the `vpc-1--vpc-2` via a `kubectl patch` command:
 
 ```bash
 kubectl patch gatewaypeering vpc-1--vpc-2 -n default --type=merge --patch-file rate-limits-patch.yaml
 ```
-
 
 This annotation has two parts:
 
@@ -274,6 +275,7 @@ You want to block SSH from `vpc-1` to `vpc-2`, and cap everything else `vpc-1` s
 
 ```yaml
 # no-ssh-patch.yaml
+# Applies to kind: GatewayPeering
 ---
 metadata:
   annotations:
