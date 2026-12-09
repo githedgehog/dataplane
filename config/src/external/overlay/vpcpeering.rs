@@ -13,6 +13,7 @@ use concurrency::sync::LazyLock;
 use lpm::prefix::{
     IpRangeWithPorts, L4Protocol, PortRange, Prefix, PrefixPortsSet, PrefixWithOptionalPorts,
 };
+use net::flows::nat_state::FlowTimeout;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
@@ -385,6 +386,16 @@ impl VpcExpose {
             return Err(ConfigError::Forbidden(
                 "Expose cannot have empty 'as_range' list with NAT enabled",
             ));
+        }
+
+        // Flows keep their timeouts as a FlowTimeout, in whole seconds
+        let idle_timeout = self.nat.as_ref().and_then(|nat| match &nat.config {
+            VpcExposeNatConfig::Masquerade(config) => config.idle_timeout,
+            VpcExposeNatConfig::PortForwarding(config) => config.idle_timeout,
+            VpcExposeNatConfig::Static(_) => None,
+        });
+        if let Some(timeout) = idle_timeout {
+            FlowTimeout::try_from(timeout).map_err(|e| ConfigError::Invalid(e.to_string()))?;
         }
 
         // Check that all prefixes in a list are of the same IP version, as we don't support NAT46
