@@ -2,13 +2,13 @@
 // Copyright Open Network Fabric Authors
 
 use crate::NatPort;
-use crate::masquerade::allocation::AllocatorError;
-use crate::masquerade::apalloc::{AnyReservation, NatAllocator};
+use crate::masquerade::allocation::{AllocationResult, AllocatorError};
+use crate::masquerade::apalloc::{Allocation, AnyReservation, NatAllocator};
 use crate::masquerade::nf::{dst_nat_port, src_nat_port};
 use crate::masquerade::state::MasqueradeStateExt;
 use net::flows::nat_state::NatAction;
-use net::flows::nat_state::NatFlowState;
 
+use concurrency::sync::Weak;
 use config::GenId;
 use flow_entry::flow_table::{FlowTable, FlowTableReadGuard, Schedule};
 use net::FlowKey;
@@ -54,18 +54,48 @@ fn get_flow_masquerading_allocation(flow_info: &FlowInfo) -> Option<(IpAddr, Nat
 
 #[derive(Debug, thiserror::Error)]
 enum ReReserveError {
-    #[error("flow has no VPC discriminant. This is a bug")]
+    #[error("BUG: flow has no VPC discriminant")]
     MissingDiscriminant,
     #[error("{0}")]
     Allocator(#[from] AllocatorError),
-    #[error(
-        "flow key {0} has no usable source port/identifier, cannot be carried over. This is a bug"
-    )]
+    #[error("BUG: flow key {0} has no usable source port/identifier, cannot be carried over")]
     NoSrcPortOrId(FlowKey),
-    #[error("flow has no NAT state to re-associate. This is a bug")]
-    NoNatData,
-    #[error("flow's NAT state is not masquerade. This is a bug")]
+    #[error("BUG: flow's NAT state is not masquerade")]
     NotMasquerade,
+    #[error("Masquerading flow lacks reverse flow")]
+    ReverseMissing,
+}
+
+// Set the `reserved` allocation on the flow (snat direction) and refresh the
+// timeout since it could have changed with the new config, in both directions.
+// If this function fails, caller should invalidate the flow pair.
+fn update_flow_allocation(
+    flow_info: &FlowInfo,
+    reserved: AllocationResult<Allocation>,
+) -> Result<(), ReReserveError> {
+    // update the allocation of the flow for the initiating side (src nat)
+    let mut guard = flow_info.locked.write();
+    let Some(masq_state) = guard.nat.masquerade_mut() else {
+        return Err(ReReserveError::NotMasquerade);
+    };
+    masq_state.set_allocation(reserved.allocation);
+    masq_state.nat.idle_timeout = reserved.idle_timeout;
+    debug_assert!(matches!(masq_state.nat.action, NatAction::SrcNat));
+
+    // never hold the locks of both flows of a pair at once
+    drop(guard);
+
+    // update the reverse flow: if not there or if it has no masq state, err to invalidate
+    let Some(related) = flow_info.related.as_ref().and_then(Weak::upgrade) else {
+        return Err(ReReserveError::ReverseMissing);
+    };
+    let mut guard = related.locked.write();
+    let Some(nat_related) = guard.nat.masquerade_mut() else {
+        return Err(ReReserveError::NotMasquerade);
+    };
+    nat_related.nat.idle_timeout = reserved.idle_timeout;
+
+    Ok(())
 }
 
 fn re_reserve_ip_and_port(
@@ -91,18 +121,14 @@ fn re_reserve_ip_and_port(
     debug!("Attempting to re-reserve {ip} {proto}:{port_u16} for flow {flow_key}");
 
     let reservation = AnyReservation::new(src_ip, src_port, dst_ip, dst_port, ip)?;
-    let alloc =
+    let reserved =
         new_allocator.reserve_mapping(src_vpcd, dst_vpcd, reservation, proto, port, timers)?;
 
     debug!("Successfully re-reserved ip {ip} port/Id {port_u16} ({proto})");
-    let mut guard = flow_info.locked.write();
-    let nat_state = match &mut guard.nat {
-        NatFlowState::Masquerade(state) => state,
-        NatFlowState::None => return Err(ReReserveError::NoNatData),
-        _ => return Err(ReReserveError::NotMasquerade),
-    };
-    debug_assert!(matches!(nat_state.nat.action, NatAction::SrcNat));
-    nat_state.set_allocation(alloc);
+
+    // set the new allocation on the flow and update the timeout
+    update_flow_allocation(flow_info, reserved)?;
+
     debug!("Successfully associated ip {ip}, {proto}:{port_u16} to flow {flow_key}");
     Ok(())
 }
@@ -186,6 +212,10 @@ fn check_masquerading_flow(
         Ok(()) => {
             debug!("Upgrading flow {} to gen id {genid}...", flow_info.logfmt());
             flow_info.set_genid_pair(genid);
+        }
+        Err(e @ ReReserveError::ReverseMissing) => {
+            debug!("Invalidating flow {}: {e}", flow_info.logfmt());
+            flow_info.invalidate_pair();
         }
         Err(e) => {
             error!(
