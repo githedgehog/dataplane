@@ -49,7 +49,7 @@ trace_target!("local-filter", LevelFilter::WARN, &["pipeline"]);
 /// The host's own traffic (Kubernetes, NTP, image pulls) goes to the control node over the
 /// management interface.
 #[must_use]
-fn admits(headers: &Headers) -> bool {
+pub fn admits(headers: &Headers) -> bool {
     let Some(net) = headers.net() else {
         let ether_type = headers
             .vlan()

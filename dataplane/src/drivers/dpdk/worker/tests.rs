@@ -319,6 +319,22 @@ fn arp_to(destination: [u8; 6]) -> TestBuffer {
     TestBuffer::from_raw_data(&frame)
 }
 
+const SYN: u8 = 0x02;
+const ACK: u8 = 0x10;
+
+/// A TCP segment to `destination`, from port `src` to port `dst`, with the TCP `flags` byte.
+fn tcp_to(destination: [u8; 6], src: u16, dst: u16, flags: u8) -> TestBuffer {
+    let mut frame = destination.to_vec();
+    frame.extend([0x02, 0, 0, 0, 0, 1, 0x08, 0x00]);
+    frame.extend([
+        0x45, 0, 0, 40, 0, 0, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1,
+    ]);
+    frame.extend(src.to_be_bytes());
+    frame.extend(dst.to_be_bytes());
+    frame.extend([0, 0, 0, 1, 0, 0, 0, 0, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0]);
+    TestBuffer::from_raw_data(&frame)
+}
+
 /// A packet taken off the data path is dropped by the worker, so it needs a verdict there: one
 /// dropped without is reported as an error, which with an emulated NIC is every control packet.
 #[test]
@@ -331,6 +347,13 @@ fn diverted_control_traffic_gets_a_verdict() {
             arp_to([0x02, 0, 0, 0, 0, 8]),
             false,
             DoneReason::MacNotForUs,
+        ),
+        // The classes take BGP on source port 179 whatever the destination port and flags.
+        (tcp_to(port.0, 179, 40000, ACK), true, DoneReason::Local),
+        (
+            tcp_to(port.0, 179, 22, SYN),
+            false,
+            DoneReason::LocalFiltered,
         ),
     ] {
         let mut packet = Packet::new(frame).unwrap();

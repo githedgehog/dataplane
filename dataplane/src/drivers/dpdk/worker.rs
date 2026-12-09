@@ -477,6 +477,12 @@ impl<'p> Worker<'p> {
                     counters,
                 );
             } else {
+                if packet.get_done() == Some(DoneReason::LocalFiltered) {
+                    trace!(
+                        worker = self.id,
+                        "not handing a control frame from {} to the kernel", queues.name
+                    );
+                }
                 counters.ppline_drops += 1;
             }
         }
@@ -526,20 +532,27 @@ impl<'p> Worker<'p> {
 }
 
 /// Give a packet taken off the data path the verdict the pipeline would have: [`DoneReason::Local`]
-/// if it is addressed to the port, for the kernel, and [`DoneReason::MacNotForUs`] if not.
-/// Returns whether it is for the kernel.
+/// if it is addressed to the port and the kernel admits it, [`DoneReason::LocalFiltered`] if the
+/// kernel does not (see [`routing::kernel_admits`]), and [`DoneReason::MacNotForUs`] if it is not
+/// addressed to the port. Returns whether it is for the kernel.
+///
+/// The classes match BGP on either port, whatever the other one and the TCP flags, so they let
+/// through some packets that the kernel must not see.
 ///
 /// A packet dropped without a verdict is reported as an error, once per packet.
 fn divert_verdict<Buf: PacketBufferMut>(packet: &mut Packet<Buf>, port: Mac) -> bool {
     let addressed_to_us = packet
         .try_eth()
         .is_some_and(|eth| addressed_to(eth.destination().inner(), port));
-    packet.done(if addressed_to_us {
+    let verdict = if !addressed_to_us {
+        DoneReason::MacNotForUs
+    } else if routing::kernel_admits(packet.headers()) {
         DoneReason::Local
     } else {
-        DoneReason::MacNotForUs
-    });
-    addressed_to_us
+        DoneReason::LocalFiltered
+    };
+    packet.done(verdict);
+    verdict == DoneReason::Local
 }
 
 /// Parse a burst of buffers and run it through the pipeline.

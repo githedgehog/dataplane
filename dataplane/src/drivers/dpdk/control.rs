@@ -19,6 +19,8 @@ use dpdk::mem::MbufArray;
 use dpdk::queue::rx::RxQueueIndex;
 use lifecycle::Subsystem;
 use net::eth::mac::Mac;
+use net::headers::Headers;
+use net::parse::Parse;
 use tokio::sync::watch;
 use tracing::{debug, error, info, trace};
 use traffic_control::{Class, ClassTable, ControlPlane};
@@ -237,6 +239,23 @@ fn receive<'p>(
             counters.ppline_drops += 1;
             continue;
         }
+        match admitted(frame) {
+            Some(true) => {}
+            // Counted as a pipeline drop, not as LocalFiltered: these counters have no drop
+            // reasons.
+            Some(false) => {
+                trace!(
+                    worker = id,
+                    "not handing a control frame from {name} to the kernel"
+                );
+                counters.ppline_drops += 1;
+                continue;
+            }
+            None => {
+                counters.parse_errors += 1;
+                continue;
+            }
+        }
         // No bridge means no tap to punt to.
         let Some(punt) = queues.punt.as_ref() else {
             continue;
@@ -254,6 +273,17 @@ fn receive<'p>(
     true
 }
 
+/// Whether the kernel admits a frame from a control queue (see [`routing::kernel_admits`]), or
+/// `None` if the frame does not parse.
+///
+/// The flow rules match BGP on either port, whatever the other one and the TCP flags, so they steer
+/// here some packets that the kernel must not see. Control traffic is light enough to parse.
+fn admitted(frame: &[u8]) -> Option<bool> {
+    Headers::parse(frame)
+        .ok()
+        .map(|(headers, _)| routing::kernel_admits(&headers))
+}
+
 /// The destination MAC of an Ethernet frame, if it is long enough to have one.
 fn destination(frame: &[u8]) -> Option<Mac> {
     frame.first_chunk::<6>().map(|bytes| Mac(*bytes))
@@ -269,8 +299,36 @@ pub(super) fn addressed_to(destination: Mac, port: Mac) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::destination;
+    use super::{admitted, destination};
     use net::eth::mac::Mac;
+
+    const PORT: Mac = Mac([0x02, 0, 0, 0, 0, 1]);
+    const SYN: u8 = 0x02;
+    const ACK: u8 = 0x10;
+
+    /// A TCP frame to `PORT`, from port `src` to port `dst`, with the TCP `flags` byte.
+    fn tcp(src: u16, dst: u16, flags: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(PORT.0);
+        frame.extend([0x02, 0, 0, 0, 0, 2, 0x08, 0x00]);
+        frame.extend([
+            0x45, 0, 0, 40, 0, 0, 0x40, 0, 64, 6, 0, 0, 10, 0, 0, 2, 10, 0, 0, 1,
+        ]);
+        frame.extend(src.to_be_bytes());
+        frame.extend(dst.to_be_bytes());
+        frame.extend([0, 0, 0, 1, 0, 0, 0, 0, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0]);
+        frame
+    }
+
+    /// The flow rules steer TCP with source port 179 from a neighbour whatever its destination
+    /// port: a connection request to another port must not reach the kernel that way.
+    #[test]
+    fn a_control_queue_does_not_open_other_ports() {
+        assert_eq!(admitted(&tcp(40000, 179, SYN)), Some(true));
+        assert_eq!(admitted(&tcp(179, 40000, SYN | ACK)), Some(true));
+        assert_eq!(admitted(&tcp(179, 40000, ACK)), Some(true));
+        assert_eq!(admitted(&tcp(179, 22, SYN)), Some(false));
+    }
 
     #[test]
     fn a_frame_too_short_for_a_destination_has_none() {
