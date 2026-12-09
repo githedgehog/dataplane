@@ -180,6 +180,7 @@ impl Deref for WorkerFlowTable {
 mod tests {
     use super::*;
     use crate::flow_table::TimerRegistry;
+    use concurrency::sync::Mutex;
     use net::FlowKey;
     use net::flows::FlowStatus;
     use net::flows::flow_key::FlowAddrs;
@@ -381,6 +382,57 @@ mod tests {
         let fired = [&early_fired, &a_fired, &b_fired].map(|f| f.load(Relaxed));
         assert_eq!(fired, [1, 1, 1]);
         assert_eq!(first.timers() + second.timers(), 0);
+    }
+
+    /// A side timer that records whether a flow had expired when it fired.
+    struct Watching {
+        deadline: Instant,
+        flow: Arc<FlowInfo>,
+        saw: Arc<Mutex<Option<FlowStatus>>>,
+    }
+
+    impl SideTimer for Watching {
+        fn deadline(&self) -> Instant {
+            self.deadline
+        }
+
+        fn fire(&mut self, _now: Instant) -> bool {
+            *self.saw.lock() = Some(self.flow.status());
+            false
+        }
+    }
+
+    /// A side timer due with a flow fires after the flow is gone, even if the table was busy on
+    /// the pass where both came due.
+    #[tokio::test(start_paused = true)]
+    async fn a_side_timer_waits_for_the_flows_due_with_it() {
+        let flows = flows();
+        let flow = Arc::new(FlowInfo::new(key(7), clock::now() + Duration::from_secs(1)));
+        flows.insert_from_arc(&flow).unwrap();
+        let saw = Arc::new(Mutex::new(None));
+        flows.schedule(Box::new(Watching {
+            deadline: clock::now() + Duration::from_secs(1),
+            flow: flow.clone(),
+            saw: saw.clone(),
+        }));
+        tokio::time::sleep(Duration::from_millis(1020)).await;
+
+        let busy = flows.shared().table.write();
+        let sweep = flows.expire(clock::now(), usize::MAX);
+        drop(busy);
+        assert_eq!(sweep.pending, 1, "the busy table kept the flow");
+        assert_eq!(
+            *saw.lock(),
+            None,
+            "the side timer fired before the flow was removed"
+        );
+
+        // The flow goes on the next pass, the side timer a tick later
+        flows.expire_all(clock::now());
+        assert!(flows.lookup(&key(7)).is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        flows.expire_all(clock::now());
+        assert_eq!(*saw.lock(), Some(FlowStatus::Expired));
     }
 
     /// A side timer that asks to stay goes back on the wheel at its new deadline, and fires again.
