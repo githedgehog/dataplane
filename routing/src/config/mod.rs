@@ -104,6 +104,15 @@ impl RouterConfig {
         self.vrfs.get(&vrfid)
     }
 
+    /// Get the vrfId of the vrf config with the given name
+    #[must_use]
+    pub fn get_vrfid(&self, name: &str) -> Option<VrfId> {
+        self.vrfs
+            .values()
+            .find(|vrf_cfg| vrf_cfg.name == name)
+            .map(|v| v.vrfid)
+    }
+
     //////////////////////////////////////////////////////////////////////////////////
     /// Mutably get the config for a Vrf with a given [`VrfId`]
     //////////////////////////////////////////////////////////////////////////////////
@@ -204,7 +213,9 @@ impl RouterConfig {
             RouterError::VerifyFailure(format!("interface {}: no such interface", ifconfig.ifindex))
         })?;
         let ifindex = ifconfig.ifindex;
-        let built = iface.as_config();
+        let mut built = iface.as_config();
+        // oper state is not config: it only sets the initial state, and link events may change it
+        built.oper_state = ifconfig.oper_state;
         if built != *ifconfig {
             error!("Verification of interface {ifindex} failed!");
             error!("Requested config:\n{ifconfig:#?}");
@@ -268,12 +279,11 @@ mod tests {
     use crate::{config::RouterConfig, evpn::Vtep, interfaces::interface::AttachConfig, rib::vrf::RouterVrfConfig};
     use crate::interfaces::interface::IfState;
     use crate::interfaces::interface::IfType;
-    use crate::interfaces::interface::IfDataEthernet;
     use crate::interfaces::tests::build_test_interface_cfg;
 
     use crate::RouterError;
     use crate::routingdb::RoutingDb;
-    use crate::interfaces::iftablerw::IfTableWriter;
+    use crate::interfaces::iftablerw::{IfTableWriter, IfUpdateRequest};
     use crate::fib::fibtable::FibTableWriter;
 
 
@@ -319,18 +329,16 @@ mod tests {
         let mut ifconfig = build_test_interface_cfg("Eth0", 10);
         ifconfig.set_description("Interface to Spine-1");
         ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:aa:00:00:00:02").unwrap()
-        )));
+        ifconfig.set_iftype(IfType::Ethernet);
+        ifconfig.set_mac(SourceMac::try_from("00:aa:00:00:00:02").unwrap());
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(100)));
         config.add_interface(ifconfig);
 
         let mut ifconfig = build_test_interface_cfg("Eth1", 11);
         ifconfig.set_description("Interface to Spine-2");
         ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:bb:00:00:00:02").unwrap()
-        )));
+        ifconfig.set_iftype(IfType::Ethernet);
+        ifconfig.set_mac(SourceMac::try_from("00:bb:00:00:00:02").unwrap());
         config.add_interface(ifconfig);
 
     }
@@ -470,9 +478,8 @@ mod tests {
         ifconfig.set_name(&InterfaceName::try_from("CHANGED-NAME").unwrap());
         ifconfig.set_description("Interface with changed config");
         ifconfig.set_admin_state(IfState::Down);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:ff:aa:bb:cc:dd").unwrap()
-        )));
+        ifconfig.set_iftype(IfType::Ethernet);
+        ifconfig.set_mac(SourceMac::try_from("00:ff:aa:bb:cc:dd").unwrap());
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
         test_apply_config(&config, &mut db).expect("Should succeed");
 
@@ -481,6 +488,35 @@ mod tests {
         let ifconfig = config.get_interface_mut(idx).expect("Should find config");
         ifconfig.set_attach_cfg(None);
         test_apply_config(&config, &mut db).expect("Should succeed");
+    }
+
+    /// Reapplying a config after a link event changed the oper state of an interface succeeds,
+    /// and keeps the oper state the event set, whatever the oper state in the config.
+    #[test]
+    fn test_config_reapply_after_oper_state_change() {
+        let states = [IfState::Up, IfState::Down, IfState::Unknown];
+        let idx = InterfaceIndex::try_new(10).unwrap();
+        for configured in states {
+            for observed in states {
+                let mut db = create_routing_database();
+                let mut config = build_router_config();
+                let ifconfig = config.get_interface_mut(idx).expect("Should find config");
+                ifconfig.set_oper_state(configured);
+                test_apply_config(&config, &mut db).expect("Should succeed");
+
+                let req = IfUpdateRequest {
+                    oper_state: Some(observed),
+                    ..Default::default()
+                };
+                db.iftw.update_interface(idx, req).expect("Should update");
+
+                config.genid = 2;
+                test_apply_config(&config, &mut db).expect("Reapply should succeed");
+                let iftable = db.iftw.enter().unwrap();
+                let iface = iftable.get_interface(idx).expect("Should find interface");
+                assert_eq!(iface.oper_state, observed, "configured {configured:?}");
+            }
+        }
     }
 
     /// Build a config with two VRFs: 100 and 101, with the given vnis and vtep

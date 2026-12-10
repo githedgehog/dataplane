@@ -8,13 +8,20 @@
 //! the taps remains a driver task.
 
 use concurrency::sync::Arc;
+use futures::TryStreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
 use net::eth::mac::SourceMac;
-use net::interface::{InterfaceIndex, InterfaceName};
+use net::interface::{InterfaceIndex, InterfaceName, Mtu};
+use nix::sys::socket::{setsockopt, sockopt};
+use rtnetlink::Handle;
 use rtnetlink::MulticastGroup;
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
-use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, State};
+use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage, State};
+use rtnetlink::sys::{AsyncSocket, Socket};
+use std::fmt::Display;
 use tokio::sync::{broadcast, watch};
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 #[allow(unused)]
@@ -34,6 +41,7 @@ pub struct EthEvent {
     carrierup: Option<u32>,   // stats
     carrierdown: Option<u32>, // stats
     mac: Option<SourceMac>,
+    mtu: Option<Mtu>,
 }
 impl EthEvent {
     #[must_use]
@@ -49,6 +57,7 @@ impl EthEvent {
             carrierup: None,
             carrierdown: None,
             mac: None,
+            mtu: None,
         }
     }
     #[must_use]
@@ -81,7 +90,13 @@ impl EthEvent {
         self.name = name;
         self
     }
+    #[must_use]
+    pub fn set_mtu(mut self, mtu: Option<Mtu>) -> Self {
+        self.mtu = mtu;
+        self
+    }
 
+    // ==  Getters == //
     #[must_use]
     pub fn ifindex(&self) -> InterfaceIndex {
         self.ifindex
@@ -122,8 +137,12 @@ impl EthEvent {
     pub fn mac(&self) -> Option<SourceMac> {
         self.mac
     }
+    #[must_use]
+    pub fn mtu(&self) -> Option<Mtu> {
+        self.mtu
+    }
 }
-impl std::fmt::Display for EthEvent {
+impl Display for EthEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ifup = if self.ifup { "yes" } else { "no" };
         let ifloup = if self.iflowerup { "yes" } else { "no" };
@@ -147,13 +166,33 @@ impl std::fmt::Display for EthEvent {
         if let Some(opstate) = self.oper_state {
             write!(f, " opstate:{opstate:?}")?;
         }
+        if let Some(mac) = self.mac {
+            write!(f, " mac:{mac}")?;
+        }
+        if let Some(mtu) = self.mtu {
+            write!(f, " mtu:{mtu}")?;
+        }
         Ok(())
     }
 }
 
+/// Object broadcasted by the interface monitor
+#[derive(Debug, Clone)]
+pub enum LinkUpdate {
+    Event(EthEvent),
+    Snapshot(Vec<EthEvent>),
+}
+
+/// Size requested for the receive buffer of the netlink socket. Bursts of link events (e.g. when
+/// a config is applied) can overrun the default one, which makes the kernel drop events.
+const SOCKET_RCVBUF: usize = 4 * 1024 * 1024;
+
+/// Time to wait before retrying to pull all links
+const PULL_RETRY_TIME: Duration = Duration::from_millis(500);
+
 /// Interface monitor
 pub struct InterfaceMonitor {
-    tx: broadcast::Sender<EthEvent>,
+    tx: broadcast::Sender<LinkUpdate>,
     ct: CancellationToken,
     // report readiness. Currently only needed for tests
     ready: watch::Sender<bool>,
@@ -161,12 +200,12 @@ pub struct InterfaceMonitor {
 impl InterfaceMonitor {
     #[must_use]
     pub fn new(ct: CancellationToken) -> Self {
-        let (tx, _) = broadcast::channel::<EthEvent>(100);
+        let (tx, _) = broadcast::channel::<LinkUpdate>(1024);
         let (ready, _) = watch::channel(false);
         Self { tx, ct, ready }
     }
     #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<EthEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<LinkUpdate> {
         self.tx.subscribe()
     }
 
@@ -178,12 +217,17 @@ impl InterfaceMonitor {
 
     /// Convert a netlink message to an `EthEvent` if it is a `NewLink` message
     /// This is the main function used by the `InterfaceMonitor` to process netlink
+    #[must_use]
     pub fn netlink_to_event(msg: NetlinkMessage<RouteNetlinkMessage>) -> Option<EthEvent> {
         let (_hdr, payload) = msg.into_parts();
-
         let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = payload else {
             return None;
         };
+        Self::link_to_event(&link_msg)
+    }
+
+    /// Convert a link message (event or polled link) to an `EthEvent`
+    fn link_to_event(link_msg: &LinkMessage) -> Option<EthEvent> {
         let ifindex = link_msg.header.index;
         let Ok(ifindex) = InterfaceIndex::try_from(ifindex) else {
             error!("Received kernel event with invalid interface index: {ifindex}");
@@ -193,7 +237,6 @@ impl InterfaceMonitor {
         let iflowerup = link_msg.header.flags.contains(LinkFlags::LowerUp);
         let ifrunning = link_msg.header.flags.contains(LinkFlags::Running);
 
-        // optional
         let ifname = link_msg.attributes.iter().find_map(|a| match a {
             LinkAttribute::IfName(name) => match InterfaceName::try_from(name.as_str()) {
                 Ok(valid) => Some(valid),
@@ -221,16 +264,38 @@ impl InterfaceMonitor {
             LinkAttribute::OperState(value) => Some(*value),
             _ => None,
         });
-        let mac = link_msg.attributes.iter().find_map(|a| match a {
-            LinkAttribute::Address(value) => match SourceMac::try_from(value) {
-                Ok(mac) => Some(mac),
-                Err(e) => {
-                    warn!("Got invalid mac {value:?}: {e}");
-                    None
-                }
-            },
-            _ => None,
-        });
+        let is_loopback = link_msg.header.flags.contains(LinkFlags::Loopback);
+        let mac = if is_loopback {
+            // If link is loopback, ignore the mac. It is all zeros and not a valid source mac
+            None
+        } else {
+            link_msg.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Address(value) => match SourceMac::try_from(value) {
+                    Ok(mac) => Some(mac),
+                    Err(e) => {
+                        warn!("Got invalid mac {value:?} for {ifname:?}: {e} ");
+                        None
+                    }
+                },
+                _ => None,
+            })
+        };
+        let mtu = if is_loopback {
+            // If link is loopback, ignore the MTU. It is not needed and it could
+            // exceed Mtu::MAX (which is for ethernet)
+            None
+        } else {
+            link_msg.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Mtu(value) => match Mtu::try_from(*value) {
+                    Ok(mtu) => Some(mtu),
+                    Err(e) => {
+                        warn!("Got invalid mtu {value} for {ifname:?}: {e}");
+                        None
+                    }
+                },
+                _ => None,
+            })
+        };
 
         // build `EthEvent` object
         let event = EthEvent::new(ifindex, ifup, iflowerup, ifrunning)
@@ -239,21 +304,102 @@ impl InterfaceMonitor {
             .set_carrier(carrier)
             .set_carrierdown(carrierdown)
             .set_carrierup(carrierup)
-            .set_mac(mac);
+            .set_mac(mac)
+            .set_mtu(mtu);
 
         debug!("Got event for {event}");
         Some(event)
+    }
+
+    /// Pull all links from the kernel, as the events a [`LinkUpdate::Snapshot`] carries.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the netlink request fails. Then, the links pulled so far are not returned,
+    /// since they would not be a complete snapshot.
+    pub async fn pull_links(handle: &Handle) -> Result<Vec<EthEvent>, rtnetlink::Error> {
+        let mut links = handle.link().get().execute();
+        let mut events = vec![];
+        while let Some(link_msg) = links.try_next().await? {
+            events.extend(Self::link_to_event(&link_msg));
+        }
+        Ok(events)
+    }
+
+    /// Pull all links from the kernel like [`InterfaceMonitor::pull_links`], retrying until it
+    /// succeeds. This is to recover from lost events: giving up would leave links stale.
+    pub async fn pull_links_retrying(handle: &Handle) -> Vec<EthEvent> {
+        loop {
+            match Self::pull_links(handle).await {
+                Ok(events) => return events,
+                Err(e) => {
+                    error!("Failed to pull all links: {e}. Retrying in {PULL_RETRY_TIME:?}");
+                    tokio::time::sleep(PULL_RETRY_TIME).await;
+                }
+            }
+        }
+    }
+
+    /// Pull all links from the kernel and broadcast them.
+    /// This is to recover the state that may not be notified if some event was lost.
+    ///
+    /// The links are pulled over the socket that receives the events, so the kernel queues its
+    /// reply behind the events notified before it: when the pull completes, those events are in
+    /// `messages`. Applying them after the links pulled could undo newer state, so they are
+    /// discarded. Since some of them may have been notified while pulling, and be newer than the
+    /// pulled state of their link, the links are pulled again until no event was queued.
+    async fn resync<T>(
+        handle: &Handle,
+        tx: &broadcast::Sender<LinkUpdate>,
+        ct: &CancellationToken,
+        messages: &mut UnboundedReceiver<T>,
+    ) {
+        loop {
+            tokio::select! {
+                events = Self::pull_links_retrying(handle) => {
+                    info!("Link resync completed: {} links", events.len());
+                    let _ = tx.send(LinkUpdate::Snapshot(events));
+                }
+                () = ct.cancelled() => return,
+            }
+            let mut discarded = 0;
+            while messages.try_recv().is_ok() {
+                discarded += 1;
+            }
+            if discarded == 0 {
+                return;
+            }
+            debug!("Discarded {discarded} link events queued during resync. Pulling links again");
+        }
+    }
+
+    /// Enlarge the receive buffer of the netlink `socket` to make overruns less likely. Forcing it
+    /// (`SO_RCVBUFFORCE`) needs `CAP_NET_ADMIN`; without it, the size is capped by `rmem_max`.
+    fn set_socket_rcvbuf(socket: &Socket) {
+        if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &SOCKET_RCVBUF) {
+            debug!("Could not force netlink socket receive buffer size: {e}");
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            if let Err(e) = socket.set_rx_buf_sz(SOCKET_RCVBUF as libc::c_int) {
+                warn!("Could not set netlink socket receive buffer size: {e}");
+            }
+        }
+        match socket.get_rx_buf_sz() {
+            Ok(size) => info!("Netlink socket receive buffer is {size} bytes"),
+            Err(e) => warn!("Could not get netlink socket receive buffer size: {e}"),
+        }
     }
 
     /// Start an interface monitor to track the set of network devices
     ///
     /// # Errors
     ///
-    /// This method fails if a netlink connection cannot be created.
+    /// This method fails if a netlink connection cannot be created or if it is lost.
     pub async fn run(monitor: Arc<Self>) -> std::io::Result<()> {
         info!("Starting interface monitor");
-        let (conn, _, mut messages) = rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
-            .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        let (mut conn, handle, mut messages) =
+            rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
+                .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        Self::set_socket_rcvbuf(conn.socket_mut().socket_mut());
 
         tokio::spawn(conn);
         monitor.ready.send_replace(true);
@@ -265,13 +411,18 @@ impl InterfaceMonitor {
                 nlmsg = messages.recv() => {
                     match nlmsg {
                         Ok((msg, _)) => {
-                            if let Some(event) = Self::netlink_to_event(msg) && tx.send(event).is_err() {
+                            if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
+                                warn!("Netlink overrun: link events were lost. Pulling all links");
+                                Self::resync(&handle, &tx, &ct, &mut messages).await;
+                            } else if let Some(event) = Self::netlink_to_event(msg)
+                                && tx.send(LinkUpdate::Event(event)).is_err()
+                            {
                                 warn!("Warning, there are no link event readers!");
                             }
                         }
                         Err(e) => {
-                            error!("Recv error in netlink socket: {e}");
-                            break;
+                            error!("Interface monitor lost its netlink connection: {e}");
+                            return Err(std::io::Error::other(e));
                         }
                     }
                 }
@@ -288,7 +439,7 @@ impl InterfaceMonitor {
 
 #[cfg(test)]
 mod test {
-    use super::InterfaceMonitor;
+    use super::{EthEvent, InterfaceMonitor, LinkUpdate};
     use crate::interface::TapDevice;
     use concurrency::sync::Arc;
     use net::interface::InterfaceName;
@@ -297,6 +448,14 @@ mod test {
     use tokio::time::{Duration, timeout};
     use tokio_util::sync::CancellationToken;
     use tracing_test::traced_test;
+
+    async fn next_event(events: &mut tokio::sync::broadcast::Receiver<LinkUpdate>) -> EthEvent {
+        loop {
+            if let LinkUpdate::Event(event) = events.recv().await.unwrap() {
+                return event;
+            }
+        }
+    }
 
     async fn bring_up_tap(nl_handle: &Handle, tap: &TapDevice) {
         println!("Bringing tap {}, index {} UP...", tap.name(), tap.index());
@@ -349,7 +508,7 @@ mod test {
         timeout(Duration::from_secs(5), async {
             let mut events_seen = 0;
             loop {
-                let event = events.recv().await.unwrap();
+                let event = next_event(&mut events).await;
                 if event.name() == Some(&name) {
                     assert_eq!(event.ifindex(), tap.index());
                     match events_seen {
@@ -406,7 +565,7 @@ mod test {
         timeout(Duration::from_secs(5), async {
             let mut events_seen = 0;
             loop {
-                let event = events.recv().await.unwrap();
+                let event = next_event(&mut events).await;
                 if event.name() == Some(&name) {
                     assert_eq!(event.ifindex(), tap.index());
                     match events_seen {

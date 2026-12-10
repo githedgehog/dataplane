@@ -141,7 +141,7 @@ impl Underlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::interfaces::interface::{IfEthConfig, InterfaceConfig};
+    use crate::internal::interfaces::interface::InterfaceConfig;
     use crate::internal::routing::bgp::{BgpConfig, BgpNeighbor};
     use net::interface::InterfaceName;
     use std::net::IpAddr;
@@ -154,11 +154,7 @@ mod tests {
 
         for (name, ips) in ifaces {
             let ifname = InterfaceName::try_from(*name).expect("Bad interface name");
-            let mut iface = InterfaceConfig::new(
-                ifname,
-                InterfaceType::Ethernet(IfEthConfig { mac: None }),
-                false,
-            );
+            let mut iface = InterfaceConfig::new(ifname, InterfaceType::Ethernet);
             for ip in *ips {
                 let (addr, len) = ip.split_once('/').expect("test address needs a mask");
                 iface = iface.add_address(

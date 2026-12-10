@@ -47,6 +47,10 @@ impl<R> VpcManager<R> {
             _marker: PhantomData,
         }
     }
+    #[must_use]
+    pub fn handle(&self) -> Arc<Handle> {
+        self.handle.clone()
+    }
 }
 
 impl<T, U> From<&VpcManager<T>> for VpcManager<U> {
@@ -170,6 +174,7 @@ impl Observe for VpcManager<RequiredInformationBase> {
                     }
                 }
                 InterfaceProperties::Other
+                | InterfaceProperties::Loopback
                 | InterfaceProperties::Tap
                 | InterfaceProperties::Pci(_)
                 | InterfaceProperties::Bridge(_) => { /* nothing to index */ }
@@ -244,7 +249,9 @@ impl Reconcile for VpcManager<RequiredInformationBase> {
                     trace!("leaving foreign interface {} alone", interface.name);
                 }
                 None => match interface.properties {
-                    InterfaceProperties::Other | InterfaceProperties::Pci(_) => {}
+                    InterfaceProperties::Other
+                    | InterfaceProperties::Loopback
+                    | InterfaceProperties::Pci(_) => {}
                     _ => {
                         reconciled = false;
                         match iface_handle.remove(interface).await {

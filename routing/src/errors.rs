@@ -67,9 +67,6 @@ pub enum RouterError {
     #[error("Invalid next-hop: {0}")]
     InvalidNexthop(&'static str),
 
-    #[error("Interface {0} has no mac")]
-    HasNoMac(InterfaceIndex),
-
     #[error("The following VRFs don't have the intended vtep information: {0:#?}")]
     VtepInfoInconsistency(Vec<VrfId>),
 }

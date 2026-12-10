@@ -10,9 +10,13 @@ use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
+use interface_manager::Manager;
+use interface_manager::monitor::{InterfaceMonitor, LinkUpdate};
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use config::external::overlay::vpc::ValidatedVpcTable;
@@ -49,7 +53,7 @@ use tracing::{debug, error, info, warn};
 use traffic_control::ControlPlane;
 
 use net::interface::display::MultiIndexInterfaceMapView;
-use net::interface::{Interface, InterfaceName};
+use net::interface::{Interface, MultiIndexInterfaceMap};
 use routing::{FrrAppliedConfig, RouterCtlSender};
 
 use stats::VpcMapName;
@@ -433,31 +437,66 @@ impl ConfigProcessor {
         ConfigResponse::GetDataplaneStatus(Box::new(status))
     }
 
-    /// Run the configuration processor
-    #[allow(unreachable_code)]
-    pub async fn run(mut self) {
+    /// Serve config requests and relay link updates to the router.
+    ///
+    /// Both are handled by this task so that a link update cannot reach the router between the
+    /// kernel links being read for a config and that config being applied: updates that come
+    /// while a config is applied wait in `link_rx` and are relayed after it.
+    pub async fn run(mut self, mut link_rx: broadcast::Receiver<LinkUpdate>) {
         info!("Starting config processor...");
+        let mut relay_links = true;
         loop {
-            // receive config requests over channel from a `ConfigClient`
-            match self.rx.recv().await {
-                Some(req) => {
-                    let response = match req.request {
-                        ConfigRequest::ApplyConfig(config) => {
-                            self.handle_apply_config(*config).await
-                        }
-                        ConfigRequest::GetCurrentConfig => self.handle_get_config(),
-                        ConfigRequest::GetGeneration => self.handle_get_generation(),
-                        ConfigRequest::GetDataplaneStatus => {
-                            self.handle_get_dataplane_status().await
-                        }
-                    };
-                    if req.reply_tx.send(response).is_err() {
-                        warn!("Failed to send reply from config processor: receiver dropped?");
+            tokio::select! {
+                // receive config requests over channel from a `ConfigClient`
+                req = self.rx.recv() => match req {
+                    Some(req) => self.handle_request(req).await,
+                    None => {
+                        warn!("Channel to config processor was closed!");
+                        break;
                     }
-                }
-                None => {
-                    warn!("Channel to config processor was closed!");
-                }
+                },
+                update = link_rx.recv(), if relay_links => match update {
+                    Ok(update) => Self::relay_link_update(&self.proc_params.router_ctl, update).await,
+                    Err(RecvError::Lagged(n)) => {
+                        warn!("Dropped {n} link updates (rx lag). Pulling all links");
+                        // discard the queued updates: they are older than the links pulled next
+                        link_rx = link_rx.resubscribe();
+                        let handle = self.vpc_mgr.handle();
+                        let events = InterfaceMonitor::pull_links_retrying(&handle).await;
+                        let snapshot = LinkUpdate::Snapshot(events);
+                        Self::relay_link_update(&self.proc_params.router_ctl, snapshot).await;
+                    }
+                    Err(RecvError::Closed) => {
+                        warn!("Interface monitor channel was closed. Will no longer relay link updates");
+                        relay_links = false;
+                    }
+                },
+            }
+        }
+    }
+
+    async fn handle_request(&mut self, req: ConfigChannelRequest) {
+        let response = match req.request {
+            ConfigRequest::ApplyConfig(config) => self.handle_apply_config(*config).await,
+            ConfigRequest::GetCurrentConfig => self.handle_get_config(),
+            ConfigRequest::GetGeneration => self.handle_get_generation(),
+            ConfigRequest::GetDataplaneStatus => self.handle_get_dataplane_status().await,
+        };
+        if req.reply_tx.send(response).is_err() {
+            warn!("Failed to send reply from config processor: receiver dropped?");
+        }
+    }
+
+    /// Relay a link update to the router.
+    /// Temporary: the router handles one event at a time, so a snapshot is sent as one event per link.
+    async fn relay_link_update(router_ctl: &RouterCtlSender, update: LinkUpdate) {
+        let events = match update {
+            LinkUpdate::Event(ev) => vec![ev],
+            LinkUpdate::Snapshot(evs) => evs,
+        };
+        for ev in events {
+            if router_ctl.send_ifevent(ev).await.is_err() {
+                warn!("Failed to relay interface event to router");
             }
         }
     }
@@ -509,35 +548,18 @@ impl VpcManager<RequiredInformationBase> {
 
         Ok(())
     }
-
-    /// Get the current set of kernel interfaces of type VRF keyed by name
-    async fn get_kernel_vrfs(&self) -> Result<HashMap<InterfaceName, Interface>, ConfigError> {
-        let obs_rib = self.observe().await.map_err(|_| {
-            ConfigError::InternalFailure("Failed to retrieve kernel interfaces".to_string())
-        })?;
-
-        let vrfs: HashMap<InterfaceName, Interface> = obs_rib
-            .interfaces
-            .iter_by_name()
-            .filter(|intf| intf.is_vrf())
-            .cloned()
-            .map(|intf| (intf.name.clone(), intf))
-            .collect();
-
-        Ok(vrfs)
-    }
 }
 
 /// Build router config and apply it over the router control channel
 async fn apply_router_config(
-    kernel_vrfs: &HashMap<InterfaceName, Interface>,
+    kernel_ifaces: &MultiIndexInterfaceMap,
     config: Arc<ValidatedGwConfig>,
     router_ctl: &RouterCtlSender,
 ) -> ConfigResult {
     let genid = config.genid();
 
     // build the router config
-    let router_config = generate_router_config(kernel_vrfs, config)?;
+    let router_config = generate_router_config(kernel_ifaces, config)?;
 
     // request router to apply it
     router_ctl
@@ -752,9 +774,6 @@ impl ConfigProcessor {
         /* apply config with VPC manager */
         vpc_mgr.apply_config(internal, genid).await?;
 
-        /* get vrf interfaces from kernel and build a hashmap keyed by name */
-        let kernel_vrfs = vpc_mgr.get_kernel_vrfs().await?;
-
         let overlay = config.external().overlay();
 
         precheck_port_forwarding_config(overlay.vpc_table())?;
@@ -804,8 +823,14 @@ impl ConfigProcessor {
         /* update stats mappings and seed names to the stats store */
         let _ = update_stats_vpc_mappings(&config, vpcmapw);
 
+        /* snapshot the kernel interfaces */
+        let if_manager = Manager::<Interface>::new(vpc_mgr.handle());
+        let kernel_ifaces = if_manager.get_kernel_interfaces().await.map_err(|e| {
+            ConfigError::InternalFailure(format!("Failed to retrieve kernel interfaces: {e}"))
+        })?;
+
         /* apply config in router */
-        apply_router_config(&kernel_vrfs, config.clone(), router_ctl).await?;
+        apply_router_config(&kernel_ifaces, config.clone(), router_ctl).await?;
 
         /* update the pipeline generation id, iff config was applied */
         self.proc_params.pipeline_data.set_genid(genid);
