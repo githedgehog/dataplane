@@ -21,6 +21,7 @@ pub mod checksum;
 pub mod eth;
 /// `FixedSize` impls bridging `net` field types into match-action keys.
 mod fixed_size;
+pub mod flow_timeout;
 #[cfg(unix)]
 pub mod flows;
 pub mod headers;

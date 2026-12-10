@@ -13,7 +13,7 @@ use concurrency::sync::LazyLock;
 use lpm::prefix::{
     IpRangeWithPorts, L4Protocol, PortRange, Prefix, PrefixPortsSet, PrefixWithOptionalPorts,
 };
-use net::flows::nat_state::FlowTimeout;
+use net::flow_timeout::FlowTimeout;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::Duration;
