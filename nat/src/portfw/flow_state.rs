@@ -18,7 +18,7 @@ use flow_entry::flow_table::FlowInfo;
 use crate::nat_flows::packet_flow_keys;
 use crate::portfw::PortFwEntry;
 use net::flows::ConnState;
-use net::flows::conn_tracking::advance_flow;
+use net::flows::conn_tracking::{advance_flow, cap_pair_expiry};
 use net::flows::nat_state::NatAction;
 
 #[allow(unused)]
@@ -133,7 +133,8 @@ pub(crate) fn get_packet_port_fw_state<Buf: PacketBufferMut>(
 /// This updates the connection status shared by the flows of the pair.
 /// We use the status of the flow to determine the extent to which the lifetime
 /// of a flow entry will be extended. Entries in status established get
-/// extended by a large period. In other states, the entries are kept alive with
+/// extended by a large period, and those of a closing connection by a shorter one
+/// (see [`PortFwEntry::CLOSING_TOUT`]). In other states, the entries are kept alive with
 /// the initial timeout just to give enough time to transition to the next status.
 ///
 /// Note: currently, in the case of TCP, we don't penalize entries for which packets
@@ -151,10 +152,22 @@ pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     // Update the flow status and extend the lifetime of the flows. In case of TCP, if the
     // connection was reset or closed, invalidate the flows in both directions. In either case,
     // the packet is let through.
+    let closing = nat.idle_timeout.min(PortFwEntry::CLOSING_TOUT).into();
     let new_status = advance_flow(packet, flow, |status| match status {
         ConnState::Established => Some(nat.idle_timeout.into()),
+        status if status.is_closing() => Some(closing),
         _ => Some(PortFwEntry::DEFAULT_INITIAL_TOUT.into()),
     });
+
+    // advance_flow() only moves the deadline later: once the connection is closing, bring it in,
+    // or a close that never completes keeps the flows for the rest of the idle timeout. Go by the
+    // status as it is now, as masquerade does (see refresh_masquerade_state()).
+    if flow
+        .conn_state()
+        .is_some_and(|status| status.load().is_closing())
+    {
+        cap_pair_expiry(flow, closing);
+    }
 
     if new_status.is_some_and(|status| !status.is_terminal()) {
         // update flow info generation
