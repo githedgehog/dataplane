@@ -12,11 +12,13 @@ use futures::TryStreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName, Mtu};
+use nix::sys::socket::{setsockopt, sockopt};
 use rtnetlink::Handle;
 use rtnetlink::MulticastGroup;
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage, State};
+use rtnetlink::sys::{AsyncSocket, Socket};
 use std::fmt::Display;
 use tokio::sync::{broadcast, watch};
 use tokio::time::Duration;
@@ -180,6 +182,10 @@ pub enum LinkUpdate {
     Event(EthEvent),
     Snapshot(Vec<EthEvent>),
 }
+
+/// Size requested for the receive buffer of the netlink socket. Bursts of link events (e.g. when
+/// a config is applied) can overrun the default one, which makes the kernel drop events.
+const SOCKET_RCVBUF: usize = 4 * 1024 * 1024;
 
 /// Time to wait before retrying to pull all links
 const PULL_RETRY_TIME: Duration = Duration::from_millis(500);
@@ -367,6 +373,22 @@ impl InterfaceMonitor {
         }
     }
 
+    /// Enlarge the receive buffer of the netlink `socket` to make overruns less likely. Forcing it
+    /// (`SO_RCVBUFFORCE`) needs `CAP_NET_ADMIN`; without it, the size is capped by `rmem_max`.
+    fn set_socket_rcvbuf(socket: &Socket) {
+        if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &SOCKET_RCVBUF) {
+            debug!("Could not force netlink socket receive buffer size: {e}");
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            if let Err(e) = socket.set_rx_buf_sz(SOCKET_RCVBUF as libc::c_int) {
+                warn!("Could not set netlink socket receive buffer size: {e}");
+            }
+        }
+        match socket.get_rx_buf_sz() {
+            Ok(size) => info!("Netlink socket receive buffer is {size} bytes"),
+            Err(e) => warn!("Could not get netlink socket receive buffer size: {e}"),
+        }
+    }
+
     /// Start an interface monitor to track the set of network devices
     ///
     /// # Errors
@@ -374,9 +396,10 @@ impl InterfaceMonitor {
     /// This method fails if a netlink connection cannot be created or if it is lost.
     pub async fn run(monitor: Arc<Self>) -> std::io::Result<()> {
         info!("Starting interface monitor");
-        let (conn, handle, mut messages) =
+        let (mut conn, handle, mut messages) =
             rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
                 .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        Self::set_socket_rcvbuf(conn.socket_mut().socket_mut());
 
         tokio::spawn(conn);
         monitor.ready.send_replace(true);
