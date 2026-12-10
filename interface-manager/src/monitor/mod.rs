@@ -8,12 +8,14 @@
 //! the taps remains a driver task.
 
 use concurrency::sync::Arc;
+use futures::TryStreamExt;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName};
-use rtnetlink::MulticastGroup;
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
+use rtnetlink::packet_route::link::LinkMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, State};
+use rtnetlink::{Handle, MulticastGroup};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -161,7 +163,7 @@ pub struct InterfaceMonitor {
 impl InterfaceMonitor {
     #[must_use]
     pub fn new(ct: CancellationToken) -> Self {
-        let (tx, _) = broadcast::channel::<EthEvent>(100);
+        let (tx, _) = broadcast::channel::<EthEvent>(1024);
         let (ready, _) = watch::channel(false);
         Self { tx, ct, ready }
     }
@@ -178,12 +180,18 @@ impl InterfaceMonitor {
 
     /// Convert a netlink message to an `EthEvent` if it is a `NewLink` message
     /// This is the main function used by the `InterfaceMonitor` to process netlink
+    #[must_use]
     pub fn netlink_to_event(msg: NetlinkMessage<RouteNetlinkMessage>) -> Option<EthEvent> {
         let (_hdr, payload) = msg.into_parts();
 
         let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = payload else {
             return None;
         };
+        Self::link_to_event(&link_msg)
+    }
+
+    /// Convert a link message (event or dumped link) to an `EthEvent`
+    fn link_to_event(link_msg: &LinkMessage) -> Option<EthEvent> {
         let ifindex = link_msg.header.index;
         let Ok(ifindex) = InterfaceIndex::try_from(ifindex) else {
             error!("Received kernel event with invalid interface index: {ifindex}");
@@ -243,6 +251,21 @@ impl InterfaceMonitor {
 
         debug!("Got event for {event}");
         Some(event)
+    }
+
+    /// Pull all links from the kernel, as events.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the netlink request fails. Then, the links pulled so far are not returned,
+    /// since they would not be a complete snapshot.
+    pub async fn pull_links(handle: &Handle) -> Result<Vec<EthEvent>, rtnetlink::Error> {
+        let mut links = handle.link().get().execute();
+        let mut events = vec![];
+        while let Some(link_msg) = links.try_next().await? {
+            events.extend(Self::link_to_event(&link_msg));
+        }
+        Ok(events)
     }
 
     /// Start an interface monitor to track the set of network devices
@@ -382,6 +405,25 @@ mod test {
             .expect("monitor did not stop after cancellation")
             .expect("monitor task failed")
             .expect("monitor returned an error");
+    }
+
+    /// Test that pulling the links reports an existing tap
+    #[n_vm::test]
+    async fn test_pull_links() {
+        let name = InterfaceName::try_from("test-tap-3").unwrap();
+        let (connection, handle, _) = new_connection().unwrap();
+        tokio::spawn(connection);
+
+        let tap = TapDevice::open(&name).unwrap();
+        bring_up_tap(&handle, &tap).await;
+
+        let events = InterfaceMonitor::pull_links(&handle).await.unwrap();
+        let event = events
+            .iter()
+            .find(|ev| ev.ifindex() == tap.index())
+            .expect("tap not pulled");
+        assert_eq!(event.name(), Some(&name));
+        assert!(event.ifup());
     }
 
     /// Test that changing the carrier in a tap produces netlink events that are propagated
