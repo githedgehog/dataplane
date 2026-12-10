@@ -44,6 +44,7 @@ pub struct MgmtParams {
 
 const K8S_STATUS_UPD: Duration = Duration::from_secs(15);
 const K8S_INIT_RETRY_TIME: Duration = Duration::from_secs(5);
+const LINK_RESYNC_RETRY_TIME: Duration = Duration::from_millis(500);
 const K8S_INIT_MAX_RETRIES: u8 = 10;
 
 /// Run `init` under `cancel`. Returns [`LaunchError::Cancelled`] on cancel.
@@ -94,6 +95,40 @@ async fn k8s_mgmt_init(
     Ok(())
 }
 
+/// Pull all links from the kernel over a new netlink connection.
+async fn pull_links() -> Result<Vec<EthEvent>, String> {
+    let (connection, handle, _) = rtnetlink::new_connection()
+        .map_err(|e| format!("Failed to open netlink connection: {e}"))?;
+    let connection = tokio::spawn(connection);
+    let result = InterfaceMonitor::pull_links(&handle)
+        .await
+        .map_err(|e| format!("Failed to pull all links: {e}"));
+    connection.abort();
+    result
+}
+
+/// Pull all links from the kernel and relay them to the router as events, so that the
+/// last event it keeps for each link is not older than the ones lost.
+/// Retries until the links can be pulled: the events queued were discarded, so giving up
+/// would leave the router with stale events.
+async fn resync_links(rtr_ctl: &RouterCtlSender) {
+    let events = loop {
+        match pull_links().await {
+            Ok(events) => break events,
+            Err(e) => {
+                error!("{e}. Retrying in {LINK_RESYNC_RETRY_TIME:?}");
+                tokio::time::sleep(LINK_RESYNC_RETRY_TIME).await;
+            }
+        }
+    };
+    info!("Pulled {} links", events.len());
+    for ev in events {
+        if rtr_ctl.send_ifevent(ev).await.is_err() {
+            warn!("Failed to relay interface event to router");
+        }
+    }
+}
+
 async fn interface_event_notify(
     mut rx: tokio::sync::broadcast::Receiver<EthEvent>,
     rtr_ctl: RouterCtlSender,
@@ -109,7 +144,10 @@ async fn interface_event_notify(
                     }
                 }
                 Err(RecvError::Lagged(n)) => {
-                    warn!("Dropped {n} interface events (rx lag)");
+                    warn!("Dropped {n} interface events (rx lag). Pulling all links");
+                    // discard the queued events: they are older than the links pulled next
+                    rx = rx.resubscribe();
+                    resync_links(&rtr_ctl).await;
                 }
                 Err(RecvError::Closed) => {
                     warn!("Interface monitor channel was closed. Will no longer relay interface events");

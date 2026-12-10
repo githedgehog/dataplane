@@ -8,12 +8,16 @@
 //! the taps remains a driver task.
 
 use concurrency::sync::Arc;
+use futures::TryStreamExt;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName};
-use rtnetlink::MulticastGroup;
+use nix::sys::socket::{setsockopt, sockopt};
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
+use rtnetlink::packet_route::link::LinkMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, State};
+use rtnetlink::sys::{AsyncSocket, Socket};
+use rtnetlink::{Handle, MulticastGroup};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -151,6 +155,10 @@ impl std::fmt::Display for EthEvent {
     }
 }
 
+/// Size requested for the receive buffer of the netlink socket. Bursts of link events (e.g. when
+/// a config is applied) can overrun the default one, which makes the kernel drop events.
+const SOCKET_RCVBUF: usize = 4 * 1024 * 1024;
+
 /// Interface monitor
 pub struct InterfaceMonitor {
     tx: broadcast::Sender<EthEvent>,
@@ -161,7 +169,7 @@ pub struct InterfaceMonitor {
 impl InterfaceMonitor {
     #[must_use]
     pub fn new(ct: CancellationToken) -> Self {
-        let (tx, _) = broadcast::channel::<EthEvent>(100);
+        let (tx, _) = broadcast::channel::<EthEvent>(1024);
         let (ready, _) = watch::channel(false);
         Self { tx, ct, ready }
     }
@@ -178,12 +186,18 @@ impl InterfaceMonitor {
 
     /// Convert a netlink message to an `EthEvent` if it is a `NewLink` message
     /// This is the main function used by the `InterfaceMonitor` to process netlink
+    #[must_use]
     pub fn netlink_to_event(msg: NetlinkMessage<RouteNetlinkMessage>) -> Option<EthEvent> {
         let (_hdr, payload) = msg.into_parts();
 
         let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = payload else {
             return None;
         };
+        Self::link_to_event(&link_msg)
+    }
+
+    /// Convert a link message (event or dumped link) to an `EthEvent`
+    fn link_to_event(link_msg: &LinkMessage) -> Option<EthEvent> {
         let ifindex = link_msg.header.index;
         let Ok(ifindex) = InterfaceIndex::try_from(ifindex) else {
             error!("Received kernel event with invalid interface index: {ifindex}");
@@ -245,6 +259,37 @@ impl InterfaceMonitor {
         Some(event)
     }
 
+    /// Pull all links from the kernel, as events.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the netlink request fails. Then, the links pulled so far are not returned,
+    /// since they would not be a complete snapshot.
+    pub async fn pull_links(handle: &Handle) -> Result<Vec<EthEvent>, rtnetlink::Error> {
+        let mut links = handle.link().get().execute();
+        let mut events = vec![];
+        while let Some(link_msg) = links.try_next().await? {
+            events.extend(Self::link_to_event(&link_msg));
+        }
+        Ok(events)
+    }
+
+    /// Enlarge the receive buffer of the netlink `socket` to make overruns less likely. Forcing it
+    /// (`SO_RCVBUFFORCE`) needs `CAP_NET_ADMIN`; without it, the size is capped by `rmem_max`.
+    fn set_socket_rcvbuf(socket: &Socket) {
+        if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &SOCKET_RCVBUF) {
+            debug!("Could not force netlink socket receive buffer size: {e}");
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            if let Err(e) = socket.set_rx_buf_sz(SOCKET_RCVBUF as libc::c_int) {
+                warn!("Could not set netlink socket receive buffer size: {e}");
+            }
+        }
+        match socket.get_rx_buf_sz() {
+            Ok(size) => info!("Netlink socket receive buffer is {size} bytes"),
+            Err(e) => warn!("Could not get netlink socket receive buffer size: {e}"),
+        }
+    }
+
     /// Start an interface monitor to track the set of network devices
     ///
     /// # Errors
@@ -252,8 +297,10 @@ impl InterfaceMonitor {
     /// This method fails if a netlink connection cannot be created.
     pub async fn run(monitor: Arc<Self>) -> std::io::Result<()> {
         info!("Starting interface monitor");
-        let (conn, _, mut messages) = rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
-            .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        let (mut conn, _, mut messages) =
+            rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
+                .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        Self::set_socket_rcvbuf(conn.socket_mut().socket_mut());
 
         tokio::spawn(conn);
         monitor.ready.send_replace(true);
@@ -382,6 +429,25 @@ mod test {
             .expect("monitor did not stop after cancellation")
             .expect("monitor task failed")
             .expect("monitor returned an error");
+    }
+
+    /// Test that pulling the links reports an existing tap
+    #[n_vm::test]
+    async fn test_pull_links() {
+        let name = InterfaceName::try_from("test-tap-3").unwrap();
+        let (connection, handle, _) = new_connection().unwrap();
+        tokio::spawn(connection);
+
+        let tap = TapDevice::open(&name).unwrap();
+        bring_up_tap(&handle, &tap).await;
+
+        let events = InterfaceMonitor::pull_links(&handle).await.unwrap();
+        let event = events
+            .iter()
+            .find(|ev| ev.ifindex() == tap.index())
+            .expect("tap not pulled");
+        assert_eq!(event.name(), Some(&name));
+        assert!(event.ifup());
     }
 
     /// Test that changing the carrier in a tap produces netlink events that are propagated
