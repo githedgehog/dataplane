@@ -54,15 +54,19 @@ impl Display for FlowInfo {
         let expires_at = self.expires_at();
         let expires_in = expires_at.saturating_duration_since(clock::now());
         let genid = self.genid();
-        let info = self.locked.read();
         let has_related = self
             .related
             .as_ref()
             .and_then(Weak::upgrade)
             .map_or("no", |_| "yes");
+
+        match self.locked.try_read() {
+            Some(info) => write!(f, "{info}")?,
+            None => writeln!(f, "      (locked)")?,
+        }
         write!(
             f,
-            "{info}      status: {:?}, expires in {}s, related: {has_related}, genid: {genid}",
+            "      status: {:?}, expires in {}s, related: {has_related}, genid: {genid}",
             self.status(),
             expires_in.as_secs(),
         )?;
@@ -94,6 +98,10 @@ impl Display for FlowInfoLockedOneLiner<'_> {
 }
 
 impl Display for FlowInfoOneLiner<'_> {
+    // display of `FlowInfo` as one line, suitable for logs.
+    // Note: `FlowInfo` contains lock-protected data. So displaying it requires taking a read lock.
+    // A blocking read could deadlock behind a waiting writer. To avoid that, this display is best
+    // effort: if a writer holds or awaits the lock the lock-protected part won't be displayed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let flow_info = self.0;
         let genid = flow_info.genid();
@@ -104,12 +112,14 @@ impl Display for FlowInfoOneLiner<'_> {
             .and_then(Weak::upgrade)
             .map_or("no", |_| "yes");
 
-        let info = flow_info.locked.read();
-        write!(
-            f,
-            "{key} {} related:{r} genid:{genid}",
-            FlowInfoLockedOneLiner(&info)
-        )?;
+        match flow_info.locked.try_read() {
+            Some(info) => write!(
+                f,
+                "{key} {} related:{r} genid:{genid}",
+                FlowInfoLockedOneLiner(&info)
+            )?,
+            None => write!(f, "{key} (locked) related:{r} genid:{genid}")?,
+        }
         if let Some(conn_state) = flow_info.conn_state() {
             write!(f, " connection:{}", conn_state.load())?;
         }
