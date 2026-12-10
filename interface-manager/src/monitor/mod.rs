@@ -9,6 +9,7 @@
 
 use concurrency::sync::Arc;
 use futures::TryStreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName, Mtu};
 use rtnetlink::Handle;
@@ -335,13 +336,34 @@ impl InterfaceMonitor {
 
     /// Pull all links from the kernel and broadcast them.
     /// This is to recover the state that may not be notified if some event was lost.
-    async fn resync(handle: &Handle, tx: &broadcast::Sender<LinkUpdate>, ct: &CancellationToken) {
-        tokio::select! {
-            events = Self::pull_links_retrying(handle) => {
-                info!("Link resync completed: {} links", events.len());
-                let _ = tx.send(LinkUpdate::Snapshot(events));
+    ///
+    /// The links are pulled over the socket that receives the events, so the kernel queues its
+    /// reply behind the events notified before it: when the pull completes, those events are in
+    /// `messages`. Applying them after the links pulled could undo newer state, so they are
+    /// discarded. Since some of them may have been notified while pulling, and be newer than the
+    /// pulled state of their link, the links are pulled again until no event was queued.
+    async fn resync<T>(
+        handle: &Handle,
+        tx: &broadcast::Sender<LinkUpdate>,
+        ct: &CancellationToken,
+        messages: &mut UnboundedReceiver<T>,
+    ) {
+        loop {
+            tokio::select! {
+                events = Self::pull_links_retrying(handle) => {
+                    info!("Link resync completed: {} links", events.len());
+                    let _ = tx.send(LinkUpdate::Snapshot(events));
+                }
+                () = ct.cancelled() => return,
             }
-            () = ct.cancelled() => {}
+            let mut discarded = 0;
+            while messages.try_recv().is_ok() {
+                discarded += 1;
+            }
+            if discarded == 0 {
+                return;
+            }
+            debug!("Discarded {discarded} link events queued during resync. Pulling links again");
         }
     }
 
@@ -368,7 +390,7 @@ impl InterfaceMonitor {
                         Ok((msg, _)) => {
                             if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
                                 warn!("Netlink overrun: link events were lost. Pulling all links");
-                                Self::resync(&handle, &tx, &ct).await;
+                                Self::resync(&handle, &tx, &ct, &mut messages).await;
                             } else if let Some(event) = Self::netlink_to_event(msg)
                                 && tx.send(LinkUpdate::Event(event)).is_err()
                             {
