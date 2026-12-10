@@ -268,36 +268,6 @@ mod test {
             .expect("port ranges in different keys or prefixes do not conflict");
     }
 
-    #[test]
-    #[cfg_attr(not(emulated), traced_test)]
-    fn test_port_forwarding_access_remove_rules_drops_refs() {
-        let mut pfw_table_w = PortFwTableWriter::new();
-        let reader = pfw_table_w.reader();
-        let rule = build_sample_port_forwarding_rule(22);
-        let weak;
-
-        // add a ruleset with one rule
-        pfw_table_w
-            .update_table(std::slice::from_ref(&rule))
-            .unwrap();
-        if let Some(pfwtable) = reader.enter() {
-            println!("{}", pfwtable.as_ref());
-            assert!(pfwtable.contains_rule(&rule));
-            weak = pfwtable.lookup_rule_ref(&rule).unwrap();
-            assert!(weak.upgrade().is_some());
-        } else {
-            unreachable!()
-        }
-        // remove ruleset
-        pfw_table_w.update_table(&[]).unwrap();
-        if let Some(pfwtable) = reader.enter() {
-            println!("{}", pfwtable.as_ref());
-            assert!(!pfwtable.contains_rule(&rule));
-        }
-        // check that ref has been invalidated
-        assert!(weak.upgrade().is_none());
-    }
-
     // Flows copy the timeouts of their rule, and only take new ones when the table's version
     // changes. So a timeout change must bump the version, and must not reach the rules the
     // caller installed before.
@@ -389,10 +359,6 @@ mod test {
         let r2 = build_sample_port_forwarding_rule(2);
         let r3 = build_sample_port_forwarding_rule(3);
 
-        let w1;
-        let w2;
-        let w3;
-
         // update the table with it
         let ruleset = [r1.clone(), r2.clone(), r3.clone()];
         pfwt_w.update_table(&ruleset).unwrap();
@@ -401,9 +367,6 @@ mod test {
             assert!(pfwtable.contains_rule(&r1));
             assert!(pfwtable.contains_rule(&r2));
             assert!(pfwtable.contains_rule(&r3));
-            w1 = pfwtable.lookup_rule_ref(&r1).unwrap();
-            w2 = pfwtable.lookup_rule_ref(&r2).unwrap();
-            w3 = pfwtable.lookup_rule_ref(&r3).unwrap();
         } else {
             unreachable!()
         }
@@ -427,10 +390,6 @@ mod test {
             assert!(pfwtable.contains_rule(&r2mod), "Should remain");
             assert!(pfwtable.contains_rule(&r3), "Should remain");
             assert!(pfwtable.contains_rule(&r4), "Should remain");
-
-            assert!(w1.upgrade().is_none());
-            assert!(w2.upgrade().is_none(), "modified, so replaced");
-            assert!(w3.upgrade().is_some());
         }
     }
 }

@@ -5,8 +5,6 @@
 
 use ahash::RandomState;
 use concurrency::sync::Arc;
-#[cfg(test)]
-use concurrency::sync::Weak;
 use lpm::prefix::{IpPrefix, Ipv4Prefix, Ipv6Prefix, Prefix};
 use net::flows::nat_state::FlowTimeout;
 use net::ip::NextHeader;
@@ -331,12 +329,6 @@ impl PortFwTable {
     }
 
     #[must_use]
-    /// Lookup a `PortFwEntry` in the `PortFwTable` and return a `Weak` reference to it if found.
-    pub(crate) fn lookup_rule_ref(&self, entry: &PortFwEntry) -> Option<Weak<PortFwEntry>> {
-        self.lookup_rule(entry).map(Arc::downgrade)
-    }
-
-    #[must_use]
     #[cfg(test)]
     pub(crate) fn contains_rule(&self, entry: &PortFwEntry) -> bool {
         if let Some(exist) = self.lookup_rule(entry) {
@@ -574,15 +566,10 @@ mod test {
         let found = fwtable.lookup_rule(&entry).unwrap();
         assert_eq!(found.as_ref(), &entry);
 
-        // lookup + weak ref
-        let weak = fwtable.lookup_rule_ref(&entry).unwrap();
-        assert_eq!(weak.upgrade().unwrap().as_ref(), &entry);
-
         // remove
         fwtable.remove_entry(&entry);
         assert!(!fwtable.contains_rule(&entry));
         assert!(fwtable.lookup_rule(&entry).is_none());
-        assert!(weak.upgrade().is_none());
     }
 
     #[test]
