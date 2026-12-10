@@ -144,7 +144,7 @@ impl PortForwarder {
         // Claim both keys before translation. Workers can hold different table snapshots
         // and choose different backends for the same public tuple. The losing worker must use
         // the winner's translation so replies match the installed reverse key.
-        let timeout = PortFwEntry::DEFAULT_INITIAL_TOUT.into();
+        let timeout = PortFwEntry::INITIAL_TOUT.into();
         let meta = packet.meta();
         let admit = || Some(genid);
         let outcome = match install_pair(&self.flow_table, meta, timeout, forward, reverse, admit) {

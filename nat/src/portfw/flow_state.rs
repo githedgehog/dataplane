@@ -156,7 +156,7 @@ pub(crate) fn refresh_port_fw_flow<Buf: PacketBufferMut>(
     let new_status = advance_flow(packet, flow, |status| match status {
         ConnState::Established => Some(nat.idle_timeout.into()),
         status if status.is_closing() => Some(closing),
-        _ => Some(PortFwEntry::DEFAULT_INITIAL_TOUT.into()),
+        _ => Some(PortFwEntry::INITIAL_TOUT.into()),
     });
 
     // advance_flow() only moves the deadline later: once the connection is closing, bring it in,

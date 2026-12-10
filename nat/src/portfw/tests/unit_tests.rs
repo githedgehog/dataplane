@@ -242,7 +242,7 @@ async fn test_nf_port_forwarding_base() {
 
     let flow_info = output.meta().flow_info.as_ref().unwrap();
     assert_eq!(flow_info.status(), FlowStatus::Active);
-    assert!(flow_info.expires_at() >= before_reply + PortFwEntry::DEFAULT_INITIAL_TOUT.into());
+    assert!(flow_info.expires_at() >= before_reply + PortFwEntry::INITIAL_TOUT.into());
 
     // process original packet again. It should be fast-natted
     let repeated = udp_packet_to_port_forward();
