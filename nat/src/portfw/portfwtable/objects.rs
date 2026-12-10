@@ -35,7 +35,9 @@ pub struct PortFwEntry {
 }
 
 impl PortFwEntry {
-    pub const DEFAULT_INITIAL_TOUT: FlowTimeout = FlowTimeout::from_secs(10 * crate::TIMEOUT_SCALE);
+    /// The timeout used to expire port-forwarded flows before flows reach "established" state,
+    /// where the idle timeout (default or configured) applies.
+    pub const INITIAL_TOUT: FlowTimeout = FlowTimeout::from_secs(10 * crate::TIMEOUT_SCALE);
     pub const DEFAULT_IDLE_TOUT_TCP: FlowTimeout =
         FlowTimeout::from_secs(30 * 60 * crate::TIMEOUT_SCALE);
     pub const DEFAULT_IDLE_TOUT_UDP: FlowTimeout =
