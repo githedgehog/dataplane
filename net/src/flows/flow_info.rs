@@ -212,8 +212,6 @@ pub struct FlowInfo {
     flags: FlowInfoFlags,
     genid: AtomicI64,
     pair: Option<Arc<PairState>>,
-    /// The expiry of a flow outside a pair. A flow in a pair expires with its pair.
-    expires_at: AtomicInstant,
     // Warm: read by the stages that use it.
     pub locked: RwLock<FlowInfoLocked>,
     // Cold.
@@ -223,6 +221,8 @@ pub struct FlowInfo {
     /// The expiry timer of this flow, once the flow is in a table.
     timer: Mutex<Option<TimerRef>>,
     flowkey: FlowKey,
+    /// The expiry of a flow outside a pair. A flow in a pair expires with its pair.
+    expires_at: AtomicInstant,
 }
 
 /// What the two flows of a related pair share: one line, for the packet path to read and write,
@@ -694,7 +694,6 @@ mod layout {
             offset_of!(FlowInfo, flags) + size_of::<FlowInfoFlags>(),
             offset_of!(FlowInfo, genid) + size_of::<AtomicI64>(),
             offset_of!(FlowInfo, pair) + size_of::<Option<Arc<PairState>>>(),
-            offset_of!(FlowInfo, expires_at) + size_of::<AtomicInstant>(),
         ]
         .into_iter()
         .max()
