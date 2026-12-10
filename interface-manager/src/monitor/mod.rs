@@ -10,10 +10,14 @@
 use concurrency::sync::Arc;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName, Mtu};
+
+use nix::sys::socket::{setsockopt, sockopt};
 use rtnetlink::MulticastGroup;
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, State};
+use rtnetlink::sys::{AsyncSocket, Socket};
+
 use std::fmt::Display;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -170,6 +174,25 @@ impl Display for EthEvent {
     }
 }
 
+/// The size of the netlink socket used by the interface monitor to listen for events
+const NL_SOCKET_RCVBUF: usize = 4 * 1024 * 1024; // 4 MB
+
+/// Size the receive buffer of the netlink `socket` to `NL_SOCKET_RCVBUF`.
+/// "Forcing" it (`SO_RCVBUFFORCE`) requires `CAP_NET_ADMIN`. Without it, the size requested
+/// with `SO_RCVBUF` is capped by `rmem_max`.
+fn set_socket_rcvbuf(socket: &Socket) {
+    if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &NL_SOCKET_RCVBUF) {
+        debug!("Could not force netlink socket receive buffer size: {e}");
+        if let Err(e) = setsockopt(socket, sockopt::RcvBuf, &NL_SOCKET_RCVBUF) {
+            warn!("Could not set netlink socket receive buffer size: {e}");
+        }
+    }
+    match socket.get_rx_buf_sz() {
+        Ok(size) => info!("Netlink socket receive buffer is {size} bytes"),
+        Err(e) => warn!("Could not get netlink socket receive buffer size: {e}"),
+    }
+}
+
 /// Interface monitor
 pub struct InterfaceMonitor {
     tx: broadcast::Sender<EthEvent>,
@@ -225,7 +248,6 @@ impl InterfaceMonitor {
         let iflowerup = link_msg.header.flags.contains(LinkFlags::LowerUp);
         let ifrunning = link_msg.header.flags.contains(LinkFlags::Running);
 
-        // optional
         let ifname = link_msg.attributes.iter().find_map(|a| match a {
             LinkAttribute::IfName(name) => match InterfaceName::try_from(name.as_str()) {
                 Ok(valid) => Some(valid),
@@ -300,8 +322,11 @@ impl InterfaceMonitor {
     /// This method fails if a netlink connection cannot be created.
     pub async fn run(monitor: Arc<Self>) -> std::io::Result<()> {
         info!("Starting interface monitor");
-        let (conn, _, mut messages) = rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
-            .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        let (mut conn, _, mut messages) =
+            rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
+                .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+
+        set_socket_rcvbuf(conn.socket_mut().socket_mut());
 
         tokio::spawn(conn);
         monitor.ready.send_replace(true);
