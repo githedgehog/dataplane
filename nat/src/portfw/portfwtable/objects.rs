@@ -42,6 +42,10 @@ impl PortFwEntry {
         FlowTimeout::from_secs(30 * 60 * crate::TIMEOUT_SCALE);
     pub const DEFAULT_IDLE_TOUT_UDP: FlowTimeout =
         FlowTimeout::from_secs(30 * crate::TIMEOUT_SCALE);
+    /// How long a TCP flow is kept without a packet once its connection is closing, or the idle
+    /// timeout if that is shorter. As for masquerade: RFC 5382 REQ-5 asks for at least 4 minutes
+    /// for a half-closed ("transitory") connection.
+    pub const CLOSING_TOUT: FlowTimeout = FlowTimeout::from_secs(4 * 60 * crate::TIMEOUT_SCALE);
 
     /// Provide the default idle timeout for flows in port-forwarding,
     /// according to protocol

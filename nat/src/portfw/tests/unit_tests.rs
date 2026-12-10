@@ -558,6 +558,25 @@ async fn test_nf_port_forwarding_tcp_half_close_client() {
 }
 
 #[cfg_attr(not(emulated), traced_test)]
+// A closing connection is kept for the closing timeout, not for the rest of its idle timeout
+#[tokio::test]
+async fn a_closing_connection_expires_sooner() {
+    let ruleset = build_test_port_forwarding_ruleset();
+    let (_flow_table, mut pipeline, _writer) = setup_pipeline(&ruleset);
+    establish_tcp_connection(&mut pipeline);
+
+    let mut packet = tcp_packet_to_port_forward();
+    packet.try_tcp_mut().unwrap().set_fin(true);
+    let output = process_packet(&mut pipeline, packet);
+    assert_eq!(get_pfw_flow_status(&output), Some(ConnState::CClosing));
+    let flow_info = output.meta().flow_info.as_ref().unwrap();
+    let related = flow_info.related.as_ref().unwrap().upgrade().unwrap();
+    let closing = Duration::from(PortFwEntry::CLOSING_TOUT);
+    assert!(closing < PortFwEntry::DEFAULT_IDLE_TOUT_TCP.into());
+    assert!(flow_info.expires_at() <= clock::now() + closing);
+    assert_eq!(flow_info.expires_at(), related.expires_at());
+}
+
 #[tokio::test]
 async fn test_nf_port_forwarding_tcp_reset() {
     let ruleset = build_test_port_forwarding_ruleset();
