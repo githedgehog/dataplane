@@ -21,8 +21,8 @@ use dplane_rpc::socks::RpcCachedSock;
 use dplane_rpc::wire::Wire;
 use jiff::Timestamp;
 
+use net::interface::InterfaceAddress;
 use net::interface::InterfaceIndex;
-use net::interface::address::IfAddr;
 use std::os::unix::net::SocketAddr;
 use std::process;
 use std::time::UNIX_EPOCH;
@@ -278,7 +278,7 @@ impl RpcOperation for Rmac {
 impl RpcOperation for IfAddress {
     type ObjectStore = RoutingDb;
     fn add(&self, db: &mut Self::ObjectStore) -> RpcResultCode {
-        let Ok(ifaddr) = IfAddr::new(self.address, self.mask_len) else {
+        let Ok(ifaddr) = InterfaceAddress::new(self.address, self.mask_len) else {
             error!("Invalid interface address: {self}");
             return RpcResultCode::InvalidRequest;
         };
@@ -293,7 +293,7 @@ impl RpcOperation for IfAddress {
         RpcResultCode::Ok
     }
     fn del(&self, db: &mut Self::ObjectStore) -> RpcResultCode {
-        let Ok(ifaddr) = IfAddr::new(self.address, self.mask_len) else {
+        let Ok(ifaddr) = InterfaceAddress::new(self.address, self.mask_len) else {
             error!("Invalid interface address: {self}");
             return RpcResultCode::InvalidRequest;
         };

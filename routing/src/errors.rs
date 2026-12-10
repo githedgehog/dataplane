@@ -8,7 +8,7 @@ use crate::fib::fibtype::FibKey;
 
 use net::eth::mac::Mac;
 use net::interface::InterfaceIndex;
-use net::interface::address::{IfAddr, IfAddrError};
+use net::interface::{InterfaceAddress, InterfaceAddressError};
 use thiserror::Error;
 
 #[derive(Error, Debug, PartialEq)]
@@ -20,7 +20,7 @@ pub enum RouterError {
     NoSuchVrf,
 
     #[error("No interface address {0}")]
-    NoSuchAddress(IfAddr),
+    NoSuchAddress(InterfaceAddress),
 
     #[error("A VRF with id {0} already exists")]
     VrfExists(u32),
@@ -62,7 +62,7 @@ pub enum RouterError {
     FibError(#[from] left_right_tlcache::ReadHandleCacheError<FibKey>),
 
     #[error("Invalid interface address: {0}")]
-    IfAddressError(#[from] IfAddrError),
+    IfAddressError(#[from] InterfaceAddressError),
 
     #[error("Invalid next-hop: {0}")]
     InvalidNexthop(&'static str),

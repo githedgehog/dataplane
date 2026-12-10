@@ -29,7 +29,7 @@ fn generate_router_vrf_config(
     router_config: &mut RouterConfig,
 ) {
     /* access VRFs from internal config and build the vrf configs using the ifindex from kernel */
-    for vrf in internal.vrfs.vpc_vrfs() {
+    for vrf in internal.vrfs().vpc_vrfs() {
         let vpcid = vrf.vpc_id.as_ref().unwrap_or_else(|| unreachable!());
         let kvrf = kernel_vrfs
             .get(&vpcid.vrf_name())
@@ -46,7 +46,7 @@ fn generate_router_vrf_config(
     }
 }
 fn generate_router_vtep_config(internal: &InternalConfig, router_config: &mut RouterConfig) {
-    if let Some(vconfig) = internal.get_vtep() {
+    if let Some(vconfig) = internal.vtep() {
         let vtep = Vtep::new(vconfig.address, vconfig.mac);
         router_config.set_vtep(vtep);
     }
@@ -124,8 +124,8 @@ fn generate_router_interface_config_per_vrf(
             .into()
     };
 
-    // loop over all of the interface configurations in the VRF. Skip VTEPs as our vtep is mapped to multiple kernel interfaces
-    for if_config in vrf_cfg.interfaces.values().filter(|ifc| !ifc.is_vtep()) {
+    // loop over all of the interface configurations in the VRF
+    for if_config in vrf_cfg.interfaces.values() {
         // lookup kernel interface in cached hash map
         let name = if_config.name.as_ref();
         let kiface = kernel_interfaces.get(name).ok_or_else(|| {
@@ -168,7 +168,7 @@ fn generate_router_interfaces_config(
     router_config: &mut RouterConfig,
 ) -> Result<(), ConfigError> {
     let kernel_interfaces = get_kernel_interfaces();
-    for vrf_cfg in internal.vrfs.all_vrfs() {
+    for vrf_cfg in internal.vrfs().all_vrfs() {
         generate_router_interface_config_per_vrf(
             vrf_cfg,
             kernel_vrfs,

@@ -336,8 +336,8 @@ impl TryFrom<&InternalConfig> for RequiredInformationBase {
         let mut associations = MultiIndexInterfaceAssociationSpecMap::default();
 
         // non-default VRFs
-        for vrfconfig in internal.vrfs.iter_by_tableid().filter(|cfg| !cfg.default) {
-            let main_vtep = internal.vtep.as_ref().unwrap_or_else(|| unreachable!());
+        for vrfconfig in internal.vrfs().iter_by_tableid().filter(|cfg| !cfg.default) {
+            let main_vtep = internal.vtep().unwrap_or_else(|| unreachable!());
             let vtep_ip = match main_vtep.address {
                 UnicastIpAddr::V4(vtep_ip) => vtep_ip,
                 UnicastIpAddr::V6(unsupported_ip) => {

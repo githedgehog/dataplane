@@ -16,7 +16,7 @@ use std::convert::TryFrom;
 use std::fmt::{Debug, Display, Formatter};
 use std::num::NonZero;
 
-pub mod address;
+mod address;
 mod bridge;
 pub mod display;
 mod mtu;
@@ -24,6 +24,8 @@ mod physical;
 mod vrf;
 mod vtep;
 
+#[allow(unused_imports)] // re-export
+pub use address::*;
 #[allow(unused_imports)] // re-export
 pub use bridge::*;
 #[allow(unused_imports)] // re-export
