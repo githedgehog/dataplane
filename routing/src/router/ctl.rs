@@ -299,6 +299,14 @@ pub(crate) fn handle_ifevent(ev: &EthEvent, iftw: &mut IfTableWriter) -> Result<
         }
     }
 
+    // did mtu change?
+    if let Some(mtu) = ev.mtu() {
+        let update = iftw.set_mtu(ifindex, mtu)?;
+        if let Some(mtu) = update.mtu {
+            revent!(RouterEvent::IfMtuChange(update.ifname, mtu));
+        }
+    }
+
     // did mac change ?
     if let Some(mac) = ev.mac() {
         let update = iftw.update_mac(ifindex, mac)?;
@@ -306,6 +314,7 @@ pub(crate) fn handle_ifevent(ev: &EthEvent, iftw: &mut IfTableWriter) -> Result<
             revent!(RouterEvent::IfMacChange(update.ifname, mac));
         }
     }
+
     Ok(())
 }
 

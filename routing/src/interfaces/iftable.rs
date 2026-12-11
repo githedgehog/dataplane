@@ -7,6 +7,8 @@ use crate::VrfId;
 use crate::errors::RouterError;
 use crate::interfaces::interface::{IfState, Interface, RouterInterfaceConfig};
 use ahash::RandomState;
+#[cfg(test)]
+use net::interface::Mtu;
 use net::interface::address::IfAddr;
 use net::interface::{InterfaceIndex, InterfaceName};
 use std::collections::HashMap;
@@ -212,6 +214,17 @@ impl IfTable {
             .ok_or(RouterError::NoSuchInterface(ifindex))?;
 
         iface.set_admin_state(state);
+        Ok(())
+    }
+
+    /// Set the mtu of an [`Interface`], if found
+    #[cfg(test)]
+    pub(super) fn set_mtu(&mut self, ifindex: InterfaceIndex, mtu: Mtu) -> Result<(), RouterError> {
+        let iface = self
+            .get_interface_mut(ifindex)
+            .ok_or(RouterError::NoSuchInterface(ifindex))?;
+
+        iface.set_mtu(Some(mtu));
         Ok(())
     }
 

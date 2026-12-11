@@ -10,7 +10,7 @@ use crate::interfaces::iftablerw::IfChange;
 use crate::router::cpi::CpiStatus;
 use common::cliprovider::PrettyDuration;
 use net::eth::mac::SourceMac;
-use net::interface::InterfaceName;
+use net::interface::{InterfaceName, Mtu};
 
 use config::GenId;
 use config::internal::status::BgpNeighborSessionState;
@@ -41,6 +41,7 @@ pub enum RouterEvent {
     IfOperChange(InterfaceName, IfChange<IfState>),
     IfNameChange(InterfaceName, IfChange<InterfaceName>),
     IfMacChange(InterfaceName, IfChange<SourceMac>),
+    IfMtuChange(InterfaceName, IfChange<Option<Mtu>>),
 
     BgpNeighStateChange(BgpNeighEvent),
 }
@@ -89,6 +90,16 @@ impl Display for RouterEvent {
             }
             RouterEvent::IfMacChange(ifname, mac) => {
                 write!(f, "{ifname}: Mac changed {} -> {}", mac.old, mac.new)?;
+            }
+            RouterEvent::IfMtuChange(ifname, mtu) => {
+                let show =
+                    |mtu: Option<Mtu>| mtu.map_or_else(|| "--".to_string(), |m| m.to_string());
+                write!(
+                    f,
+                    "{ifname}: Mtu changed {} -> {}",
+                    show(mtu.old),
+                    show(mtu.new)
+                )?;
             }
             RouterEvent::BgpNeighStateChange(bgp_ev) => {
                 let peer_key = &bgp_ev.peer_key;
