@@ -209,6 +209,11 @@ impl Interface {
         }
     }
 
+    /// Set the mtu of an [`Interface`]
+    pub fn set_mtu(&mut self, mtu: Option<Mtu>) {
+        self.mtu = mtu;
+    }
+
     /// Set the description of an [`Interface`]
     pub fn set_description<T: AsRef<str>>(&mut self, description: T) {
         self.description = Some(description.as_ref().to_string());
