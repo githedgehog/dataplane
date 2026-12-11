@@ -3,7 +3,7 @@
 
 //! Individual TCP option types.
 
-use arrayvec::ArrayVec;
+use arrayvec::{ArrayVec, CapacityError};
 use std::num::NonZero;
 
 /// A single TCP header option.
@@ -49,6 +49,9 @@ pub enum TcpOption {
     /// First value is the sender timestamp (`TSval`), second is the echo reply
     /// timestamp (`TSecr`).
     Timestamp(u32, u32) = 8,
+
+    /// Any other option, kept as raw bytes so that it can be written back as it was.
+    Other(TcpOtherOption),
 }
 
 impl TcpOption {
@@ -81,30 +84,9 @@ impl TcpOption {
         }
     }
 
-    /// Convert to an etherparse option element.
-    pub(in crate::tcp) fn to_etherparse(&self) -> etherparse::TcpOptionElement {
-        use etherparse::TcpOptionElement;
-        match self {
-            TcpOption::Noop => TcpOptionElement::Noop,
-            TcpOption::Mss(mss) => TcpOptionElement::MaximumSegmentSize(mss.get()),
-            TcpOption::WindowScale(scale) => TcpOptionElement::WindowScale(*scale),
-            TcpOption::SackPermitted => TcpOptionElement::SelectiveAcknowledgementPermitted,
-            TcpOption::Sack(sack) => {
-                let b = sack.blocks();
-                let first = (b[0].left_edge(), b[0].right_edge());
-                let mut rest = [None; 3];
-                for (i, block) in b.iter().skip(1).enumerate() {
-                    rest[i] = Some((block.left_edge(), block.right_edge()));
-                }
-                TcpOptionElement::SelectiveAcknowledgement(first, rest)
-            }
-            TcpOption::Timestamp(val, echo) => TcpOptionElement::Timestamp(*val, *echo),
-        }
-    }
-
     /// Wire size of this option in bytes.
-    #[cfg(any(test, feature = "bolero"))]
-    pub(in crate::tcp) fn wire_size(&self) -> usize {
+    #[must_use]
+    pub fn wire_size(&self) -> usize {
         match self {
             TcpOption::Noop => 1,
             TcpOption::Mss(_) => 4,
@@ -112,7 +94,125 @@ impl TcpOption {
             TcpOption::SackPermitted => 2,
             TcpOption::Sack(sack) => 2 + sack.blocks().len() * 8,
             TcpOption::Timestamp(_, _) => 10,
+            TcpOption::Other(other) => 2 + other.data().len(),
         }
+    }
+
+    /// Append the wire representation of this option to `out`.
+    #[allow(clippy::cast_possible_truncation)] // option sizes are at most 40
+    pub(in crate::tcp) fn write<const N: usize>(
+        &self,
+        out: &mut ArrayVec<u8, N>,
+    ) -> Result<(), CapacityError> {
+        let len = self.wire_size() as u8;
+        match self {
+            TcpOption::Noop => out.try_push(1).map_err(CapacityError::simplify)?,
+            TcpOption::Mss(mss) => {
+                out.try_extend_from_slice(&[2, len])?;
+                out.try_extend_from_slice(&mss.get().to_be_bytes())?;
+            }
+            TcpOption::WindowScale(scale) => out.try_extend_from_slice(&[3, len, *scale])?,
+            TcpOption::SackPermitted => out.try_extend_from_slice(&[4, len])?,
+            TcpOption::Sack(sack) => {
+                out.try_extend_from_slice(&[5, len])?;
+                for block in sack.blocks() {
+                    out.try_extend_from_slice(&block.left_edge().to_be_bytes())?;
+                    out.try_extend_from_slice(&block.right_edge().to_be_bytes())?;
+                }
+            }
+            TcpOption::Timestamp(val, echo) => {
+                out.try_extend_from_slice(&[8, len])?;
+                out.try_extend_from_slice(&val.to_be_bytes())?;
+                out.try_extend_from_slice(&echo.to_be_bytes())?;
+            }
+            TcpOption::Other(other) => {
+                out.try_extend_from_slice(&[other.kind(), len])?;
+                out.try_extend_from_slice(other.data())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TcpOtherOption
+// ---------------------------------------------------------------------------
+
+/// A TCP option of a kind that [`TcpOption`] does not model, such as MPTCP (kind 30) or TCP Fast
+/// Open (kind 34).
+#[derive(Clone, Eq, PartialEq, Hash, Debug)]
+pub struct TcpOtherOption {
+    kind: u8,
+    data: ArrayVec<u8, { TcpOtherOption::MAX_DATA_LEN }>,
+}
+
+/// Errors from creating a [`TcpOtherOption`].
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TcpOtherOptionError {
+    /// The kind is one that [`TcpOption`] models, or end of option list (0).
+    #[error("TCP option kind {0} has a dedicated variant")]
+    KnownKind(u8),
+    /// The data does not fit in a TCP header.
+    #[error("TCP option data too long: {0} bytes (at most 38)")]
+    TooLong(usize),
+}
+
+impl TcpOtherOption {
+    /// Maximum data length: 40 bytes of options minus the kind and length bytes.
+    pub const MAX_DATA_LEN: usize = 38;
+
+    /// Create an option of the given kind carrying `data` (without the kind and length bytes).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TcpOtherOptionError::KnownKind`] if `kind` has a dedicated [`TcpOption`]
+    /// variant, and [`TcpOtherOptionError::TooLong`] if `data` exceeds [`Self::MAX_DATA_LEN`].
+    pub fn new(kind: u8, data: &[u8]) -> Result<Self, TcpOtherOptionError> {
+        if matches!(kind, 0..=5 | 8) {
+            return Err(TcpOtherOptionError::KnownKind(kind));
+        }
+        let data =
+            ArrayVec::try_from(data).map_err(|_| TcpOtherOptionError::TooLong(data.len()))?;
+        Ok(Self { kind, data })
+    }
+
+    /// Parse an option from the start of `bytes`, returning it and the number of bytes it takes.
+    pub(in crate::tcp) fn parse(bytes: &[u8]) -> Result<(Self, usize), TcpOptionParseError> {
+        let kind = bytes[0];
+        let Some(&len) = bytes.get(1) else {
+            return Err(TcpOptionParseError::UnexpectedEnd {
+                option_id: kind,
+                expected_len: 2,
+                actual_len: bytes.len(),
+            });
+        };
+        if len < 2 {
+            return Err(TcpOptionParseError::UnexpectedSize {
+                option_id: kind,
+                size: len,
+            });
+        }
+        let Some(data) = bytes.get(2..usize::from(len)) else {
+            return Err(TcpOptionParseError::UnexpectedEnd {
+                option_id: kind,
+                expected_len: len,
+                actual_len: bytes.len(),
+            });
+        };
+        let option = Self::new(kind, data).map_err(|_| TcpOptionParseError::UnknownKind(kind))?;
+        Ok((option, usize::from(len)))
+    }
+
+    /// The option kind.
+    #[must_use]
+    pub const fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    /// The option data, without the kind and length bytes.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 }
 
@@ -331,7 +431,7 @@ impl TcpOptionParseError {
 
 #[cfg(any(test, feature = "bolero"))]
 mod contract {
-    use super::{TcpOption, TcpSack};
+    use super::{TcpOption, TcpOtherOption, TcpSack};
     use bolero::{Driver, TypeGenerator};
     use strum::EnumCount;
 
@@ -358,8 +458,21 @@ mod contract {
                 3 => Some(TcpOption::SackPermitted),
                 4 => Some(TcpOption::Sack(u.produce()?)),
                 5 => Some(TcpOption::Timestamp(u.produce()?, u.produce()?)),
+                6 => Some(TcpOption::Other(u.produce()?)),
                 _ => unreachable!(),
             }
+        }
+    }
+
+    impl TypeGenerator for TcpOtherOption {
+        fn generate<D: Driver>(u: &mut D) -> Option<Self> {
+            let mut kind = u.produce::<u8>()?;
+            if matches!(kind, 0..=5 | 8) {
+                kind |= 0x80; // 128..=133 and 136 are not modeled
+            }
+            let len = usize::from(u.produce::<u8>()?) % (TcpOtherOption::MAX_DATA_LEN + 1);
+            let data: [u8; TcpOtherOption::MAX_DATA_LEN] = u.produce()?;
+            Some(TcpOtherOption::new(kind, &data[..len]).unwrap_or_else(|e| unreachable!("{e}")))
         }
     }
 }
@@ -437,13 +550,32 @@ mod test {
 
     // -- TcpOption ------------------------------------------------------------
 
+    // An option written to the wire reads back as the same option, and takes wire_size() bytes.
     #[test]
-    fn option_etherparse_round_trip() {
+    fn option_wire_round_trip() {
         bolero::check!().with_type().for_each(|option: &TcpOption| {
-            let ep = option.to_etherparse();
-            let back = TcpOption::from_etherparse(&ep).unwrap_or_else(|e| unreachable!("{e}"));
-            assert_eq!(*option, back);
+            let mut bytes = ArrayVec::<u8, 40>::new();
+            option.write(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), option.wire_size());
+            let options =
+                crate::tcp::TcpOptions(etherparse::TcpOptions::try_from_slice(&bytes).unwrap());
+            let mut iter = options.iter();
+            assert_eq!(iter.next().unwrap().unwrap(), *option);
         });
+    }
+
+    #[test]
+    fn other_option_rejects_known_kinds() {
+        for kind in [0, 1, 2, 3, 4, 5, 8] {
+            assert_eq!(
+                TcpOtherOption::new(kind, &[]),
+                Err(TcpOtherOptionError::KnownKind(kind))
+            );
+        }
+        assert_eq!(
+            TcpOtherOption::new(30, &[0; 39]),
+            Err(TcpOtherOptionError::TooLong(39))
+        );
     }
 
     #[test]

@@ -284,15 +284,19 @@ impl Tcp {
     ///
     /// Returns [`TcpOptionsLenError`] if the options do not fit in a TCP header.
     pub fn set_options(&mut self, options: &[TcpOption]) -> Result<&mut Self, TcpOptionsLenError> {
-        // Each option takes at least one byte
-        if options.len() > TcpOptions::MAX_LEN {
-            return Err(TcpOptionsLenError { len: options.len() });
+        let len = options.iter().map(TcpOption::wire_size).sum();
+        if len > TcpOptions::MAX_LEN {
+            return Err(TcpOptionsLenError { len });
         }
-        let elements: ArrayVec<_, { TcpOptions::MAX_LEN }> =
-            options.iter().map(TcpOption::to_etherparse).collect();
-        self.0.set_options(&elements).map_err(
-            |etherparse::TcpOptionWriteError::NotEnoughSpace(len)| TcpOptionsLenError { len },
-        )?;
+        let mut bytes = ArrayVec::<u8, { TcpOptions::MAX_LEN }>::new();
+        for option in options {
+            // The total size was checked above
+            option.write(&mut bytes).unwrap_or_else(|_| unreachable!());
+        }
+        // Pads with end-of-options to a multiple of 4 bytes
+        self.0
+            .set_options_raw(&bytes)
+            .unwrap_or_else(|_| unreachable!());
         Ok(self)
     }
 
