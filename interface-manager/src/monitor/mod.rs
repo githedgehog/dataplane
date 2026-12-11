@@ -15,7 +15,9 @@ use nix::sys::socket::{setsockopt, sockopt};
 use rtnetlink::MulticastGroup;
 use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
-use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, State};
+use rtnetlink::packet_route::link::{
+    InfoKind, LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, State,
+};
 use rtnetlink::sys::{AsyncSocket, Socket};
 
 use std::fmt::Display;
@@ -315,7 +317,30 @@ impl InterfaceMonitor {
         Some(event)
     }
 
-    /// Start an interface monitor to track the set of network devices
+    /// Tell if a netlink message corresponds to a tap or loopback device
+    fn is_tap_or_loopback(msg: &NetlinkMessage<RouteNetlinkMessage>) -> bool {
+        let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = &msg.payload
+        else {
+            return false;
+        };
+        if link_msg.header.flags.contains(LinkFlags::Loopback) {
+            // is loopback
+            return true;
+        }
+        // tun devices are taps (ethernet) or L3 tuns; we only want the former
+        if link_msg.header.link_layer_type != LinkLayerType::Ether {
+            return false;
+        }
+        link_msg.attributes.iter().any(|attr| match attr {
+            LinkAttribute::LinkInfo(infos) => infos
+                .iter()
+                .any(|info| matches!(info, LinkInfo::Kind(InfoKind::Tun))),
+            _ => false,
+        })
+    }
+
+    /// Start an interface monitor to track the tap devices.
+    /// Events about other links are ignored.
     ///
     /// # Errors
     ///
@@ -338,6 +363,9 @@ impl InterfaceMonitor {
                 nlmsg = messages.recv() => {
                     match nlmsg {
                         Ok((msg, _)) => {
+                            if !Self::is_tap_or_loopback(&msg) {
+                                continue;
+                            }
                             if let Some(event) = Self::netlink_to_event(msg) && tx.send(event).is_err() {
                                 warn!("Warning, there are no link event readers!");
                             }
