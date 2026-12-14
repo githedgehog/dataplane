@@ -54,7 +54,41 @@ pub enum TcpOption {
     Other(TcpOtherOption),
 }
 
+/// The kind of a TCP option. We use a wrapper to u8 instead of an enum
+/// so that the value matches the kind as written on the wire
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TcpOptionKind(pub u8);
+
+impl TcpOptionKind {
+    /// No-Operation
+    pub const NOOP: Self = Self(1);
+    /// Maximum Segment Size
+    pub const MSS: Self = Self(2);
+    /// Window Scale
+    pub const WINDOW_SCALE: Self = Self(3);
+    /// SACK Permitted
+    pub const SACK_PERMITTED: Self = Self(4);
+    /// Selective Acknowledgement
+    pub const SACK: Self = Self(5);
+    /// Timestamps
+    pub const TIMESTAMP: Self = Self(8);
+}
+
 impl TcpOption {
+    /// Return the `TcpOptionKind` of a `TcpOption`
+    #[must_use]
+    pub fn kind(&self) -> TcpOptionKind {
+        match self {
+            Self::Noop => TcpOptionKind::NOOP,
+            Self::Mss(_) => TcpOptionKind::MSS,
+            Self::WindowScale(_) => TcpOptionKind::WINDOW_SCALE,
+            Self::SackPermitted => TcpOptionKind::SACK_PERMITTED,
+            Self::Sack(_) => TcpOptionKind::SACK,
+            Self::Timestamp(_, _) => TcpOptionKind::TIMESTAMP,
+            Self::Other(other) => TcpOptionKind(other.kind()),
+        }
+    }
+
     /// Convert from an etherparse option element.
     pub(in crate::tcp) fn from_etherparse(
         element: &etherparse::TcpOptionElement,
@@ -561,6 +595,15 @@ mod test {
                 crate::tcp::TcpOptions(etherparse::TcpOptions::try_from_slice(&bytes).unwrap());
             let mut iter = options.iter();
             assert_eq!(iter.next().unwrap().unwrap(), *option);
+        });
+    }
+
+    #[test]
+    fn option_kind_is_wire_kind() {
+        bolero::check!().with_type().for_each(|option: &TcpOption| {
+            let mut bytes = ArrayVec::<u8, 40>::new();
+            option.write(&mut bytes).unwrap();
+            assert_eq!(option.kind(), TcpOptionKind(bytes[0]));
         });
     }
 
