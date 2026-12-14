@@ -276,6 +276,33 @@ impl Tcp {
         }
     }
 
+    /// Provide a helper to work with the TCP options of this header
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TcpOptionParseError`] if an option is malformed.
+    pub fn options_helper(&self) -> Result<TcpOptionsHelper, TcpOptionParseError> {
+        self.options_iter()
+            .collect::<Result<_, _>>()
+            .map(TcpOptionsHelper)
+    }
+
+    /// Replace the options of TCP header `self` with those of the given helper `opt_helper`.
+    /// The [`TcpOptionsHelper`] is consumed. The TCP header length may change. Callers must
+    /// update the IP length and checksums.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TcpOptionsLenError`] if the options do not fit in a TCP header
+    #[allow(clippy::needless_pass_by_value)] // consumed on purpose
+    pub fn options_replace(
+        &mut self,
+        opt_helper: TcpOptionsHelper,
+    ) -> Result<(), TcpOptionsLenError> {
+        self.set_options(&opt_helper.0)?;
+        Ok(())
+    }
+
     /// The first valid Maximum Segment Size option of the header, if any. MSS options with an
     /// invalid value, such as zero, are skipped. An MSS after an option that cannot be read is not
     /// found (see [`Tcp::options_iter`]).
