@@ -455,7 +455,6 @@ impl ValidatedAclRule {
         }
     }
 
-    #[allow(unused, clippy::unnecessary_wraps)]
     fn validate_pattern_coverage(
         name: &str,
         prefixes_acl: &mut PrefixPortsSet,
@@ -467,7 +466,6 @@ impl ValidatedAclRule {
             return Ok(());
         }
 
-        /*
         // If the ACL prefixes don't match any of the manifest prefixes, reject it.
         let intersection = prefixes_acl.intersection_prefixes_and_ports(prefixes_manifest);
         if intersection.is_empty() {
@@ -484,7 +482,6 @@ impl ValidatedAclRule {
             );
             *prefixes_acl = intersection;
         }
-        */
         Ok(())
     }
 

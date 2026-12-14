@@ -15,8 +15,19 @@ pub fn start_eal() -> EalShared<'static> {
     *EAL.get_or_init(|| {
         let core_pinning = crate::eal::main_lcore_arg();
         let eal_id = format!("{}", id::Id::<Eal>::new());
-        let args: &[&str] = &[
-            "--no-huge",
+        // DATAPLANE_TEST_EAL_MEM sets the EAL memory size in MiB (DPDK defaults to 64 MiB without
+        // hugepages). DATAPLANE_TEST_EAL_HUGEPAGES=1 uses hugepages instead of anonymous memory;
+        // this requires hugepages to be reserved, and a writable hugetlbfs mount.
+        let mem = std::env::var("DATAPLANE_TEST_EAL_MEM").ok();
+        let use_hugepages = std::env::var_os("DATAPLANE_TEST_EAL_HUGEPAGES").is_some();
+        let mut args: Vec<&str> = Vec::new();
+        if !use_hugepages {
+            args.push("--no-huge");
+        }
+        if let Some(mem) = mem.as_deref() {
+            args.extend(["-m", mem]);
+        }
+        args.extend_from_slice(&[
             "--no-pci",
             "--in-memory",
             "--no-telemetry",
@@ -27,7 +38,7 @@ pub fn start_eal() -> EalShared<'static> {
             &eal_id,
             "--lcores",
             &core_pinning,
-        ];
+        ]);
         // Leaked on purpose: `Eal` is `!Send`, so it has to stay on whichever thread reached
         // here first, and the leak is what lets the projection be `'static`.
         let eal: &'static Eal = Box::leak(Box::new(crate::eal::init(args.iter().copied())));

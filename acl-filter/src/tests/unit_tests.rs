@@ -2556,31 +2556,42 @@ fn load_prefixes(filename: &str) -> Vec<String> {
         .map_while(Result::ok)
         .filter(|l| !l.trim().is_empty())
         .map(|l| if l.contains('/') { l } else { format!("{l}/32") })
+        .take(
+            std::env::var("BLOCKLIST_N")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(usize::MAX),
+        )
         .collect();
     assert!(!lines.is_empty(), "no prefixes loaded from {}", path.display());
     lines
 }
 
+// The block list use case: a tenant VPC peers with an "internet" VPC that has a default expose,
+// and an ACL on the peering drops all traffic coming from the listed prefixes. The rule's
+// destination is left empty, meaning all addresses exposed by the tenant VPC.
 fn blocklist_overlay(filename: &str) -> ValidatedOverlay {
     let src = load_prefixes(filename);
     let src: Vec<&str> = src.iter().map(String::as_str).collect();
     println!("loaded {} prefixes", src.len());
     let acl = Acl::new(
         AclAction::Allow,
-        vec![rule(
+        vec![directional_rule(
             "blocklist",
+            "internet",
+            "vpc1",
             AclAction::Deny,
             AclScope::Packet,
-            pattern(&src, &["1.1.1.1/32"], AclProtoMatch::Any),
+            pattern(&src, &[], AclProtoMatch::Any),
         )],
     );
     let t = std::time::Instant::now();
     let overlay = overlay(
-        &[("vpc1", VNI1), ("vpc2", VNI2)],
+        &[("vpc1", VNI1), ("internet", VNI2)],
         vec![peering(
-            "vpc1-to-vpc2",
+            "vpc1-to-internet",
             ("vpc1", vec![expose(V1_IPS)]),
-            ("vpc2", vec![expose(V2_IPS)]),
+            ("internet", vec![VpcExpose::empty().set_default()]),
             Some(acl),
         )],
     );
@@ -2588,19 +2599,25 @@ fn blocklist_overlay(filename: &str) -> ValidatedOverlay {
     overlay
 }
 
+fn blocklist_file() -> String {
+    std::env::var("BLOCKLIST_FILE").unwrap_or_else(|_| "ipsum_cidr.txt".into())
+}
+
 #[test]
 fn blocklist_reference() {
-    let overlay = blocklist_overlay("ipsum_cidr.txt");
+    let overlay = blocklist_overlay(&blocklist_file());
     let t = std::time::Instant::now();
-    let _ctx = AclFilterContext::for_test(&overlay);
+    let ctx = AclFilterContext::for_test(&overlay);
     println!("reference build: {:?}", t.elapsed());
+    println!("{} IPv4 rules", ctx.acls.v4().len());
 }
 
 #[test]
 #[dpdk::with_eal]
 fn blocklist_dpdk() {
-    let overlay = blocklist_overlay("ipsum_cidr.txt");
+    let overlay = blocklist_overlay(&blocklist_file());
     let t = std::time::Instant::now();
-    let _ctx = AclFilterContext::for_test_dpdk(&overlay).expect("rte_acl backend build");
+    let ctx = AclFilterContext::for_test_dpdk(&overlay).expect("rte_acl backend build");
     println!("rte_acl build: {:?}", t.elapsed());
+    println!("{} IPv4 rules", ctx.acls.v4().len());
 }
