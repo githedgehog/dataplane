@@ -31,6 +31,7 @@ use mio::{Events, Interest, Poll, Token, Waker};
 
 use concurrency::sync::Arc;
 use concurrency::thread::{self, JoinHandle};
+use interface_manager::monitor::EthEvent;
 use nix::sys::socket::{getsockopt, setsockopt, sockopt::SndBuf};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -144,6 +145,8 @@ pub(crate) struct Rio {
     #[allow(unused)]
     pub(crate) name: String,
     pub(crate) frozen: bool,
+    /// Interface events deferred while the CPI is locked, if it is. See `handle_ifevent_msg`.
+    pub(crate) deferred_ifevents: Option<Vec<EthEvent>>,
     pub(crate) cp_sock_path: String,
     pub(crate) cli_sock_path: String,
     pub(crate) poller: Poll,
@@ -233,6 +236,7 @@ impl Rio {
         Ok(Rio {
             name: conf.name.clone(),
             frozen: false,
+            deferred_ifevents: None,
             cp_sock_path,
             cli_sock_path,
             poller,
@@ -570,6 +574,8 @@ mod tests {
     use crate::fib::fibtable::FibTableWriter;
     use crate::fib::fibtype::FibKey;
     use crate::interfaces::iftablerw::IfTableWriter;
+    use crate::interfaces::interface::{IfDataEthernet, IfType, RouterInterfaceConfig};
+    use crate::interfaces::netlink_generator::build_netlink_msg;
     use crate::rib::vrf::{RouterVrfConfig, VrfStatus};
     use crate::router::cpi::CpiStatus;
     use crate::router::rio::{Rio, RioConf, RioHandle, start_rio};
@@ -584,7 +590,11 @@ mod tests {
         VerInfo,
     };
     use dplane_rpc::wire::Wire;
+    use interface_manager::monitor::{EthEvent, InterfaceMonitor};
     use lifecycle::{CancellationToken, Subsystem};
+    use net::eth::mac::{Mac, SourceMac};
+    use net::interface::{InterfaceIndex, InterfaceName};
+    use rtnetlink::packet_route::link::{LinkFlags, State};
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
     use std::path::Path;
@@ -986,6 +996,79 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.handle.finish();
         }
+    }
+
+    /// Config for a single ethernet interface, seeded with the mac read in a kernel snapshot
+    fn single_interface_config(ifindex: u32, snapshot_mac: &str) -> RouterConfig {
+        let name = InterfaceName::try_from(format!("tap{ifindex}")).expect("valid name");
+        let ifindex = InterfaceIndex::try_new(ifindex).expect("valid ifindex");
+        let mut ifconfig = RouterInterfaceConfig::new(name, ifindex);
+        let mac = SourceMac::try_from(snapshot_mac).expect("valid mac");
+        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(mac)));
+        let mut config = RouterConfig::new(1);
+        config.add_interface(ifconfig);
+        config
+    }
+
+    /// The event the interface monitor relays when the interface gets the given mac
+    fn mac_change_event(ifindex: u32, mac: &str) -> EthEvent {
+        let msg = build_netlink_msg(
+            ifindex,
+            &format!("tap{ifindex}"),
+            LinkFlags::Up | LinkFlags::LowerUp,
+            Some(State::Up),
+            Some(Mac::try_from(mac).expect("valid mac")),
+        );
+        InterfaceMonitor::netlink_to_event(msg).expect("a link message makes an event")
+    }
+
+    /// Send an interface event and then a config to the router, optionally under the CPI lock,
+    /// and tell the mac that the router ends up with for the interface.
+    fn mac_after_event_then_config(locked: bool) -> Option<SourceMac> {
+        const IFINDEX: u32 = 7;
+        let rio = RunningRio::start();
+        let ctl = rio.handle.get_ctl_tx();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime to drive the ctl channel")
+            .block_on(async {
+                let guard = if locked {
+                    Some(ctl.lock().await.expect("the cpi should lock"))
+                } else {
+                    None
+                };
+                let ev = mac_change_event(IFINDEX, "02:00:00:00:00:02");
+                ctl.send_ifevent(ev).await.expect("the event is sent");
+                let config = single_interface_config(IFINDEX, "02:00:00:00:00:01");
+                ctl.configure(config).await.expect("the config applies");
+                drop(guard);
+            });
+        let iftable = rio.held.0.enter().expect("the iftable is alive");
+        let ifindex = InterfaceIndex::try_new(IFINDEX).expect("valid ifindex");
+        iftable
+            .get_interface(ifindex)
+            .expect("configured")
+            .get_mac()
+    }
+
+    /// The config is built, under the CPI lock, from a kernel snapshot that an interface event
+    /// may supersede before the config is applied. The event must not be lost even if the
+    /// interface is not configured yet when it arrives.
+    #[test]
+    #[cfg_attr(emulated, ignore = "binds Unix domain sockets")]
+    fn an_event_received_while_locked_is_replayed_on_the_interfaces_it_configures() {
+        let event_mac = SourceMac::try_from("02:00:00:00:00:02").expect("valid mac");
+        assert_eq!(mac_after_event_then_config(true), Some(event_mac));
+    }
+
+    /// Without the lock, there is no config being built from a snapshot that could predate the
+    /// event, so events for interfaces that are not configured are dropped.
+    #[test]
+    #[cfg_attr(emulated, ignore = "binds Unix domain sockets")]
+    fn an_event_received_while_unlocked_for_an_unconfigured_interface_is_dropped() {
+        let snapshot_mac = SourceMac::try_from("02:00:00:00:00:01").expect("valid mac");
+        assert_eq!(mac_after_event_then_config(false), Some(snapshot_mac));
     }
 
     #[test]
