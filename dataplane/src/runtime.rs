@@ -674,7 +674,7 @@ fn run_dpdk_driver(
     };
 
     // Give each TAP its port's MAC and MTU.
-    if let Some(bridge) = &bridge {
+    if let Some(bridge) = &mut bridge {
         for port in &ports {
             bridge.report(PortIdentity {
                 name: port.name.clone(),
@@ -690,6 +690,8 @@ fn run_dpdk_driver(
                     .and_then(|name| PciAddress::try_from(name.as_str()).ok()),
             });
         }
+        // Management waits for the taps to be dressed before applying configurations.
+        bridge.finish_reporting();
     }
 
     let offload = ingredients.offload_policy();
@@ -1021,6 +1023,11 @@ pub fn main() {
         },
     );
 
+    // Management applies configurations other than the blank one only once the datapath's ports
+    // are reported and the bridge has tried to dress their taps (a dressing may fail), since it
+    // builds the router config from the taps as the kernel has them.
+    let taps_dressed = cp_bridge.taps_dressed();
+
     concurrency::thread::scope(|scope| {
         // Management waits for the datapath to be ready, then releases it after its own startup.
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -1106,6 +1113,7 @@ pub fn main() {
                     gwname: gwname.clone(),
                     control_plane,
                     ports,
+                    taps_dressed,
                 },
             },
         );
