@@ -20,7 +20,7 @@ use net::vxlan::Vni;
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::{debug, error};
 
-use crate::config::interface::ReconfigInterfacePlan;
+use crate::config::interface::{ReconfigInterfacePlan, seed_oper_states};
 use crate::config::vrf::ReconfigVrfPlan;
 use crate::config::vtep::apply_vtep_config;
 
@@ -161,6 +161,7 @@ impl RouterConfig {
         let reconfig_ifaces = ReconfigInterfacePlan::generate(self, &iftable);
         drop(iftable);
         reconfig_ifaces.apply(&mut db.iftw, &db.vrftable)?;
+        seed_oper_states(&mut db.iftw, db.oper_states);
 
         // store and apply vtep configuration (infallible)
         apply_vtep_config(self.vtep.as_ref(), db);
@@ -275,6 +276,7 @@ mod tests {
     use crate::routingdb::RoutingDb;
     use crate::interfaces::iftablerw::IfTableWriter;
     use crate::fib::fibtable::FibTableWriter;
+    use std::collections::HashMap;
 
 
     pub(super) fn mk_vni(vni: u32) -> Vni {
@@ -557,6 +559,44 @@ mod tests {
 
         debug!("━━━━━━━━ Test: vnis added, vtep unchanged");
         apply_and_check_vteps(&build_vtep_test_config(10, vni1, vni2, Some(&vtep1)), &mut db);
+    }
+    fn oper_state_of(db: &RoutingDb, ifindex: u32) -> IfState {
+        let iftable = db.iftw.enter().unwrap();
+        iftable.get_interface(InterfaceIndex::try_new(ifindex).unwrap()).unwrap().oper_state
+    }
+
+    /// The kernel as the router sees it: Eth0 has no carrier, and Eth1 is not there.
+    fn eth0_down() -> HashMap<InterfaceName, IfState> {
+        HashMap::from([(InterfaceName::try_from("Eth0").unwrap(), IfState::Down)])
+    }
+
+    /// The events of a port come before the router knows it, and are dropped: the operational
+    /// state of the port is read from the kernel when the config that adds it is applied.
+    #[test]
+    fn an_interface_no_event_reported_takes_the_state_the_kernel_has() {
+        let mut db = create_routing_database();
+        db.oper_states = eth0_down;
+        let config = build_router_config();
+        test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(oper_state_of(&db, 10), IfState::Down);
+        assert_eq!(oper_state_of(&db, 11), IfState::Unknown, "Eth1 is not in the kernel");
+    }
+
+    /// A state an event reported is newer than anything the router could read before it: later
+    /// configs neither override it nor fail to verify because of it.
+    #[test]
+    fn a_state_an_event_reported_outlives_later_configs() {
+        let mut db = create_routing_database();
+        db.oper_states = eth0_down;
+        let mut config = build_router_config();
+        test_apply_config(&config, &mut db).expect("Should succeed");
+
+        // Eth0 gets carrier, and the kernel the router reads lags behind
+        let eth0 = InterfaceIndex::try_new(10).unwrap();
+        db.iftw.set_iface_oper_state(eth0, IfState::Up).unwrap();
+        config.genid = 2;
+        test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(oper_state_of(&db, 10), IfState::Up);
     }
 }
 

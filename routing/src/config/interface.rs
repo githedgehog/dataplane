@@ -6,13 +6,13 @@
 use crate::RouterError;
 use crate::config::RouterConfig;
 use crate::interfaces::iftable::IfTable;
-use net::interface::InterfaceIndex;
-#[allow(unused)]
-use tracing::debug;
+use net::interface::{InterfaceIndex, InterfaceName};
+use tracing::{debug, warn};
 
 use crate::interfaces::iftablerw::IfTableWriter;
-use crate::interfaces::interface::{AttachConfig, Attachment};
+use crate::interfaces::interface::{AttachConfig, Attachment, IfState};
 use crate::interfaces::interface::{Interface, RouterInterfaceConfig};
+use crate::interfaces::kernel::OperStateSource;
 use crate::rib::VrfTable;
 ///////////////////////////////////////////////////////////////////////////////////////
 /// Structure used to summarize a plan for reconfiguring [`Interface`]s
@@ -116,6 +116,38 @@ impl ReconfigInterfacePlan {
         self.enforce_additions(iftw, vrftable)?;
         debug!("Successfully applied interface configurations");
         Ok(())
+    }
+}
+
+/// Give the interfaces whose operational state no event has reported the state the kernel has.
+///
+/// The router learns the operational state of an interface from interface events, and drops the
+/// events of the interfaces it does not know yet, which are all of them at startup: management only
+/// configures the router once the taps are dressed. Read on the router thread, as the config is
+/// applied, so that every event dropped before reported a change this read sees, and every change
+/// after it comes as an event the router handles after the config. A state an event reported is
+/// never overridden.
+pub(crate) fn seed_oper_states(iftw: &mut IfTableWriter, source: OperStateSource) {
+    let unknown: Vec<(InterfaceIndex, InterfaceName)> = {
+        let iftable = iftw.enter().unwrap_or_else(|| unreachable!());
+        iftable
+            .values()
+            .filter(|iface| iface.oper_state == IfState::Unknown)
+            .map(|iface| (iface.ifindex, iface.name.clone()))
+            .collect()
+    };
+    if unknown.is_empty() {
+        return;
+    }
+    let observed = source();
+    for (ifindex, name) in unknown {
+        let Some(state) = observed.get(&name) else {
+            debug!("The kernel has no interface {name}: its operational state stays unknown");
+            continue;
+        };
+        if let Err(e) = iftw.set_iface_oper_state(ifindex, *state) {
+            warn!("Could not set the operational state of {name} to {state}: {e}");
+        }
     }
 }
 
