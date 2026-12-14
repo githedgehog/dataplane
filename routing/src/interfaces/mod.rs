@@ -260,7 +260,9 @@ pub mod tests {
             .unwrap();
         compare(&iftable, &iftr);
 
-        // test modify interface config or properties
+        // test modify interface config. The mac is observed from the kernel and is not changed
+        // by a config.
+        let old_mac = iftable.get_interface(ifindex).unwrap().get_mac();
         config.set_description("modified config");
         config.set_mtu(Some(Mtu::MAX));
         config.set_iftype(IfType::Ethernet(IfDataEthernet::new(
@@ -269,6 +271,10 @@ pub mod tests {
         iftable.mod_interface(&config).unwrap();
         iftw.mod_interface(config.clone()).unwrap();
         compare(&iftable, &iftr);
+        let iface = iftable.get_interface(ifindex).unwrap();
+        assert_eq!(iface.description.as_deref(), Some("modified config"));
+        assert_eq!(iface.mtu, Some(Mtu::MAX));
+        assert_eq!(iface.get_mac(), old_mac);
 
         // test add address
         let address = IpAddr::from_str(IF_ADDRESS).expect("Bad address");

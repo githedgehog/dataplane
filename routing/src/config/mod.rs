@@ -205,7 +205,9 @@ impl RouterConfig {
         })?;
         let ifindex = ifconfig.ifindex;
         let built = iface.as_config();
-        if built != *ifconfig {
+        // The fields observed from the kernel are owned by interface events, which may legitimately
+        // differ from the config. See [`RouterInterfaceConfig`].
+        if !built.eq_config_owned(ifconfig) {
             error!("Verification of interface {ifindex} failed!");
             error!("Requested config:\n{ifconfig:#?}");
             error!("Applied config:\n{built:#?}");
@@ -463,24 +465,66 @@ mod tests {
         let mut config = build_router_config();
         test_apply_config(&config, &mut db).expect("Should succeed");
 
-        debug!("━━━━━━━━ Test: Change interface name, mac, admin state and attach it to another vrf");
+        debug!("━━━━━━━━ Test: Change interface name and attach it to another vrf");
         config.genid = 6;
         let idx = InterfaceIndex::try_new(10).unwrap();
+        let name = InterfaceName::try_from("CHANGED-NAME").unwrap();
         let ifconfig = config.get_interface_mut(idx).expect("Should find config");
-        ifconfig.set_name(&InterfaceName::try_from("CHANGED-NAME").unwrap());
+        let mac = ifconfig.iftype.get_mac();
+        ifconfig.set_name(&name);
         ifconfig.set_description("Interface with changed config");
+        ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
+        // the mac and admin state are observed from the kernel: a config does not change them
         ifconfig.set_admin_state(IfState::Down);
         ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
             SourceMac::try_from("00:ff:aa:bb:cc:dd").unwrap()
         )));
-        ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
         test_apply_config(&config, &mut db).expect("Should succeed");
+        {
+            let iftable = db.iftw.enter().unwrap();
+            let iface = iftable.get_interface(idx).expect("Should find interface");
+            assert_eq!(iface.name, name);
+            assert_eq!(iface.vrf_attachment(), Some(101));
+            assert_eq!(iface.get_mac(), mac);
+            assert_eq!(iface.admin_state, IfState::Up);
+        }
 
         debug!("━━━━━━━━ Test: Detach interface");
         config.genid = 7;
         let ifconfig = config.get_interface_mut(idx).expect("Should find config");
         ifconfig.set_attach_cfg(None);
         test_apply_config(&config, &mut db).expect("Should succeed");
+    }
+
+    /// The config is built from the kernel interfaces read before it is applied, and an interface
+    /// event may supersede what was read in the meantime. Applying the config must not undo the
+    /// event.
+    #[cfg_attr(not(emulated), traced_test)]
+    #[test]
+    fn test_config_reapply_keeps_observed_state() {
+        let mut db = create_routing_database();
+        let mut config = build_router_config();
+        test_apply_config(&config, &mut db).expect("Should succeed");
+
+        // events report a new mac and admin state
+        let idx = InterfaceIndex::try_new(10).unwrap();
+        let mac = SourceMac::try_from("00:ee:00:00:00:01").unwrap();
+        db.iftw.update_mac(idx, mac).expect("Should succeed");
+        db.iftw.set_iface_admin_state(idx, IfState::Down).expect("Should succeed");
+
+        // a config built from an older read, which still has the previous values. Change the
+        // description too, so that the interface is modified rather than kept.
+        config.genid = 2;
+        let ifconfig = config.get_interface_mut(idx).unwrap();
+        assert_ne!(ifconfig.iftype.get_mac(), Some(mac));
+        ifconfig.set_description("changed description");
+        test_apply_config(&config, &mut db).expect("Should succeed");
+
+        let iftable = db.iftw.enter().unwrap();
+        let iface = iftable.get_interface(idx).expect("Should find interface");
+        assert_eq!(iface.description.as_deref(), Some("changed description"));
+        assert_eq!(iface.get_mac(), Some(mac));
+        assert_eq!(iface.admin_state, IfState::Down);
     }
 
     /// Build a config with two VRFs: 100 and 101, with the given vnis and vtep

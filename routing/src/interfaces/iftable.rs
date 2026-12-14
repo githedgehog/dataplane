@@ -7,6 +7,7 @@ use crate::VrfId;
 use crate::errors::RouterError;
 use crate::interfaces::interface::{IfState, Interface, RouterInterfaceConfig};
 use ahash::RandomState;
+use net::eth::mac::SourceMac;
 use net::interface::address::IfAddr;
 use net::interface::{InterfaceIndex, InterfaceName};
 use std::collections::HashMap;
@@ -62,7 +63,12 @@ impl IfTable {
         Ok(())
     }
 
-    /// Modify an [`Interface`] with the provided config
+    /// Modify an [`Interface`] with the provided config.
+    ///
+    /// Only the fields owned by the configuration are applied. The ones observed from the kernel
+    /// (mac and admin state) are kept as reported by interface events, since the config may
+    /// carry values read from the kernel before those events. The mac is only taken from the
+    /// config if the type of the interface changes. See [`RouterInterfaceConfig`].
     pub(crate) fn mod_interface(
         &mut self,
         config: &RouterInterfaceConfig,
@@ -72,20 +78,28 @@ impl IfTable {
             error!("Failed to modify interface with ifindex {ifindex}: not found");
             return Err(RouterError::NoSuchInterface(ifindex));
         };
-        if iface.name != config.name {
-            iface.name.clone_from(&config.name);
+        // Destructure exhaustively, so that adding a field requires deciding who owns it.
+        let RouterInterfaceConfig {
+            ifindex: _,
+            name,
+            description,
+            iftype,
+            admin_state: _,
+            mtu,
+            attach_cfg: _, // attachments are applied separately
+        } = config;
+        if iface.name != *name {
+            iface.name.clone_from(name);
         }
-        if iface.description != config.description {
-            iface.description.clone_from(&config.description);
+        if iface.description != *description {
+            iface.description.clone_from(description);
         }
-        if iface.iftype != config.iftype {
-            iface.iftype = config.iftype.clone();
+        // Keep the mac of the interface unless its type changes
+        if !iface.iftype.eq_ignoring_mac(iftype) {
+            iface.iftype = iftype.clone();
         }
-        if iface.admin_state != config.admin_state {
-            iface.admin_state = config.admin_state;
-        }
-        if iface.mtu != config.mtu {
-            iface.mtu = config.mtu;
+        if iface.mtu != *mtu {
+            iface.mtu = *mtu;
         }
 
         Ok(())
@@ -212,6 +226,20 @@ impl IfTable {
             .ok_or(RouterError::NoSuchInterface(ifindex))?;
 
         iface.set_admin_state(state);
+        Ok(())
+    }
+
+    /// Set the mac of an [`Interface`], if found
+    pub(super) fn set_mac(
+        &mut self,
+        ifindex: InterfaceIndex,
+        mac: SourceMac,
+    ) -> Result<(), RouterError> {
+        let iface = self
+            .get_interface_mut(ifindex)
+            .ok_or(RouterError::NoSuchInterface(ifindex))?;
+
+        iface.set_mac(mac);
         Ok(())
     }
 
