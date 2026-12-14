@@ -3,7 +3,7 @@
 
 use crate::ConfigError;
 use crate::external::overlay::vpcpeering::ValidatedExpose;
-use lpm::prefix::{IpRangeWithPorts, PrefixPortsSet};
+use lpm::prefix::{IpRangeWithPorts, Prefix, PrefixPortsSet, PrefixWithOptionalPorts};
 
 pub fn check_private_prefixes_dont_overlap(
     expose_left: &ValidatedExpose,
@@ -129,7 +129,48 @@ fn merge_contiguous_prefixes(prefixes: &mut PrefixPortsSet) {
     }
 }
 
+// Normalize a set of prefixes that carry no port ranges.
+//
+// Two CIDR prefixes are either disjoint or nested, they never partially overlap. Once sorted by
+// network address then by length, a prefix's covered prefixes come right after it, and two sibling
+// halves of a parent prefix are adjacent. A single pass with a stack then drops covered prefixes
+// and merges siblings, cascading to the parent levels as needed. This runs in O(n log n), where the
+// generic version below is quadratic.
+fn normalize_without_ports(prefix_set: &mut PrefixPortsSet) {
+    let mut sorted: Vec<Prefix> = prefix_set
+        .iter()
+        .map(PrefixWithOptionalPorts::prefix)
+        .collect();
+    sorted.sort_unstable_by_key(|p| (p.network(), p.length()));
+
+    let mut stack: Vec<Prefix> = Vec::with_capacity(sorted.len());
+    for prefix in sorted {
+        if stack.last().is_some_and(|top| top.covers(&prefix)) {
+            continue;
+        }
+        let mut current = prefix;
+        // Prefixes in the stack are disjoint and sorted, so only the top one can be a sibling
+        while let Some(top) = stack.last()
+            && top.length() == current.length()
+            && let Some(parent) = top.merge(&current)
+        {
+            stack.pop();
+            current = parent;
+        }
+        stack.push(current);
+    }
+
+    *prefix_set = stack
+        .into_iter()
+        .map(PrefixWithOptionalPorts::from)
+        .collect();
+}
+
 pub fn normalize(prefix_set: &mut PrefixPortsSet) {
+    if prefix_set.iter().all(|p| p.ports().is_none()) {
+        normalize_without_ports(prefix_set);
+        return;
+    }
     merge_overlapping_prefixes(prefix_set);
     merge_contiguous_prefixes(prefix_set);
 }
@@ -343,6 +384,48 @@ mod bolero_tests {
                         assert!(!prefix_left.overlaps(prefix_right));
                     }
                 }
+            });
+    }
+
+    // Reference implementation for prefixes without ports: the generic, quadratic algorithm
+    fn normalize_generic(set: &PrefixPortsSet) -> PrefixPortsSet {
+        let mut set = set.clone();
+        merge_overlapping_prefixes(&mut set);
+        merge_contiguous_prefixes(&mut set);
+        set
+    }
+
+    fn normalize_fast(set: &PrefixPortsSet) -> PrefixPortsSet {
+        let mut set = set.clone();
+        normalize_without_ports(&mut set);
+        set
+    }
+
+    // Arbitrary prefixes rarely overlap or touch, so draw them from small IPv4 and IPv6 ranges,
+    // where nested and sibling prefixes are frequent.
+    #[test]
+    fn test_normalize_without_ports_matches_generic_dense() {
+        bolero::check!()
+            .with_type::<Vec<(bool, u16, u8)>>()
+            .for_each(|entries| {
+                let set: PrefixPortsSet = entries
+                    .iter()
+                    .take(256)
+                    .map(|&(is_v6, bits, len)| {
+                        let len = len % 13;
+                        let bits = u32::from(bits & 0x0fff) & !((1u32 << (12 - len)) - 1);
+                        let prefix = if is_v6 {
+                            let addr =
+                                std::net::Ipv6Addr::from(0x2001_0db8_u128 << 96 | u128::from(bits));
+                            Prefix::try_from((std::net::IpAddr::V6(addr), 116 + len)).unwrap()
+                        } else {
+                            let addr = std::net::Ipv4Addr::from(0x0a00_0000 | bits);
+                            Prefix::try_from((std::net::IpAddr::V4(addr), 20 + len)).unwrap()
+                        };
+                        PrefixWithOptionalPorts::from(prefix)
+                    })
+                    .collect();
+                assert_eq!(normalize_fast(&set), normalize_generic(&set));
             });
     }
 }
