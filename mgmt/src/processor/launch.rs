@@ -27,6 +27,11 @@ pub enum LaunchError {
     K8LessError(#[from] K8sLessError),
     #[error("Mgmt init cancelled before completion")]
     Cancelled,
+    /// The interface monitor stopped before it subscribed to link events.
+    ///
+    /// Mgmt does not start without it: the router would miss changes of link state.
+    #[error("The interface monitor stopped before subscribing to link events")]
+    InterfaceMonitor,
     /// The k8s init task did not run to completion -- it panicked, or its runtime went away.
     ///
     /// Distinct from a k8s error: nothing was learned about the API server, so the message says so
@@ -137,11 +142,25 @@ pub fn run_mgmt(
     // start interface monitor
     let ifmonitor = Arc::new(InterfaceMonitor::new(mgmt.cancel_token()));
     let if_subsc = ifmonitor.subscribe();
+    let mut monitor_ready = ifmonitor.readiness();
     mgmt.spawn_fatal_on_exit(
         "interface monitor",
         InterfaceMonitor::run(ifmonitor),
         handle,
     );
+    // The router reads the operational state of an interface from the kernel when a config adds
+    // it, and relies on the monitor for the changes after that. The datapath brings its ports up
+    // only once this returns, so no change of carrier comes before the monitor listens.
+    let root = mgmt.root_token();
+    handle.block_on(async {
+        tokio::select! {
+            ready = monitor_ready.wait_for(|ready| *ready) => {
+                // its task is fatal on exit too, so shutdown follows either way
+                ready.map(|_| ()).map_err(|_| LaunchError::InterfaceMonitor)
+            }
+            () = root.cancelled() => Err(LaunchError::Cancelled),
+        }
+    })?;
     mgmt.spawn_fatal_on_exit(
         "interface event relay",
         interface_event_notify(if_subsc, params.processor_params.router_ctl.clone()),

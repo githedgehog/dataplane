@@ -155,7 +155,8 @@ impl std::fmt::Display for EthEvent {
 pub struct InterfaceMonitor {
     tx: broadcast::Sender<EthEvent>,
     ct: CancellationToken,
-    // report readiness. Currently only needed for tests
+    /// Whether the monitor is subscribed to link events: the kernel reports every change made after
+    /// to it.
     ready: watch::Sender<bool>,
 }
 impl InterfaceMonitor {
@@ -170,10 +171,22 @@ impl InterfaceMonitor {
         self.tx.subscribe()
     }
 
-    /// wait until the monitor reports it is ready. This is only used in tests
+    /// Whether the monitor is subscribed to link events yet. The kernel reports every link change
+    /// made after it turns true to the monitor, which forwards it to its subscribers; a subscriber
+    /// that falls too far behind still loses the oldest events (see [`broadcast`]).
+    ///
+    /// Closes without turning true once the monitor is dropped before subscribing. [`Self::run`]
+    /// holds the monitor until it returns, so it closes then if `run` was given the only
+    /// reference.
+    #[must_use]
+    pub fn readiness(&self) -> watch::Receiver<bool> {
+        self.ready.subscribe()
+    }
+
+    /// Wait until the monitor is subscribed to link events.
     #[cfg(test)]
     pub async fn wait_ready(&self) {
-        let _ = self.ready.subscribe().wait_for(|is_ready| *is_ready).await;
+        let _ = self.readiness().wait_for(|is_ready| *is_ready).await;
     }
 
     /// Convert a netlink message to an `EthEvent` if it is a `NewLink` message

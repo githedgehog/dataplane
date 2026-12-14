@@ -2224,6 +2224,7 @@ dependencies = [
  "dataplane-lifecycle",
  "dataplane-lldp",
  "dataplane-lpm",
+ "dataplane-n-vm",
  "dataplane-net",
  "dataplane-pipeline",
  "dataplane-routing",
