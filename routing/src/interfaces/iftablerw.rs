@@ -32,6 +32,7 @@ enum IfTableChange {
     DelIpAddress((InterfaceIndex, IfAddr)),
     UpdateOpState((InterfaceIndex, IfState)),
     UpdateAdmState((InterfaceIndex, IfState)),
+    UpdateMac((InterfaceIndex, SourceMac)),
 }
 impl Absorb<IfTableChange> for IfTable {
     fn absorb_first(&mut self, change: &mut IfTableChange, _: &Self) {
@@ -45,6 +46,7 @@ impl Absorb<IfTableChange> for IfTable {
             IfTableChange::AddIpAddress((ifindex, ifaddr)) => self.add_ifaddr(*ifindex, *ifaddr),
             IfTableChange::DelIpAddress((ifindex, ifaddr)) => self.del_ifaddr(*ifindex, *ifaddr),
             IfTableChange::UpdateOpState((ifindex, state)) => self.set_oper_state(*ifindex, *state),
+            IfTableChange::UpdateMac((ifindex, mac)) => self.set_mac(*ifindex, *mac),
             IfTableChange::UpdateAdmState((ifindex, state)) => {
                 self.set_admin_state(*ifindex, *state)
             }
@@ -439,28 +441,25 @@ impl IfTableWriter {
         ifindex: InterfaceIndex,
         new_mac: SourceMac,
     ) -> Result<IfUpdate, RouterError> {
-        let (mut config, mut iftype) = self
+        let (ifname, mac) = self
             .enter()
             .unwrap_or_else(|| unreachable!())
             .get_interface(ifindex)
-            .map(|iface| (iface.as_config(), iface.iftype.clone()))
+            .map(|iface| (iface.name.clone(), iface.get_mac()))
             .ok_or(RouterError::NoSuchInterface(ifindex))?;
 
-        let Some(mac) = iftype.get_mac() else {
+        let Some(mac) = mac else {
             error!("Can't update mac of interface with index {ifindex}: it has no mac");
             return Err(RouterError::HasNoMac(ifindex));
         };
 
-        let update = IfUpdate::new(ifindex, &config.name).check_mac(mac, new_mac);
+        let update = IfUpdate::new(ifindex, &ifname).check_mac(mac, new_mac);
         if update.mac.is_none() {
             return Ok(update);
         }
 
-        let ifname = config.name.clone();
-        iftype.set_mac(new_mac);
-        config.set_iftype(iftype);
-
-        self.0.append(IfTableChange::Mod(config));
+        // Not a `Mod`: modifying with a config does not change the mac, which the kernel owns
+        self.0.append(IfTableChange::UpdateMac((ifindex, new_mac)));
         self.0.publish();
 
         debug!("Changed the mac of interface {ifname}: {mac} -> {new_mac}");
@@ -703,7 +702,7 @@ mod iftable_properties {
         };
         assert!(result.is_ok(), "a known interface was refused: {result:?}");
         state.name = name_of(iface, renamed);
-        state.admin = IfState::Up;
+        // the admin state is observed from the kernel: modifying the config leaves it as is
     }
 
     fn apply_attach(world: &mut World, model: &mut Model, iface: usize, vrf: usize) {

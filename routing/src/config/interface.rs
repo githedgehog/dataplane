@@ -39,7 +39,8 @@ impl ReconfigInterfacePlan {
         for iface in iftable.values() {
             let ifindex = iface.ifindex;
             if let Some(cfg) = config.get_interface(ifindex) {
-                if iface.as_config() == *cfg {
+                // fields observed from the kernel are not reconfigured: see RouterInterfaceConfig
+                if cfg.eq_config_owned(&iface.as_config()) {
                     to_keep.push(ifindex);
                 } else {
                     to_modify.push(cfg.clone());

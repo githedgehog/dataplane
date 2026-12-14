@@ -84,6 +84,17 @@ pub enum IfType {
     Loopback,
 }
 impl IfType {
+    /// Tell if two interface types are the same, regardless of their macs
+    #[must_use]
+    pub(crate) fn eq_ignoring_mac(&self, other: &IfType) -> bool {
+        match (self, other) {
+            (IfType::Unknown, IfType::Unknown)
+            | (IfType::Ethernet(_), IfType::Ethernet(_))
+            | (IfType::Loopback, IfType::Loopback) => true,
+            (IfType::Dot1q(a), IfType::Dot1q(b)) => a.vlanid == b.vlanid,
+            _ => false,
+        }
+    }
     #[must_use]
     pub fn get_mac(&self) -> Option<SourceMac> {
         match self {
@@ -134,17 +145,45 @@ pub enum AttachConfig {
 }
 
 /// An object representing the configuration for an interface
+///
+/// Some of the fields are observed from the kernel: the mac (in the type) and the admin state.
+/// The kernel reports changes to them with interface events. A configuration only uses them to
+/// seed an interface when it is first added: applying them again would undo the changes reported
+/// by any event received after the kernel was read to build the configuration. The mtu is not
+/// reported by interface events, so the configuration owns it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouterInterfaceConfig {
     pub ifindex: InterfaceIndex,     /* ifindex of kernel interface (key) */
     pub name: InterfaceName,         /* name of interface */
     pub description: Option<String>, /* description - informational */
-    pub iftype: IfType,              /* type of interface */
-    pub admin_state: IfState,        /* admin state */
+    pub iftype: IfType,              /* type of interface, with its mac (observed) */
+    pub admin_state: IfState,        /* admin state (observed) */
     pub attach_cfg: Option<AttachConfig>, /* attach config */
-    pub mtu: Option<Mtu>,
+    pub mtu: Option<Mtu>,            /* mtu, if known */
 }
 impl RouterInterfaceConfig {
+    /// Tell if two configs agree on the fields that the configuration owns, ignoring the ones
+    /// observed from the kernel. See [`RouterInterfaceConfig`].
+    #[must_use]
+    pub(crate) fn eq_config_owned(&self, other: &Self) -> bool {
+        // Destructure exhaustively, so that adding a field requires deciding who owns it.
+        let Self {
+            ifindex,
+            name,
+            description,
+            iftype,
+            attach_cfg,
+            mtu,
+            admin_state: _,
+        } = self;
+        *ifindex == other.ifindex
+            && *name == other.name
+            && *description == other.description
+            && iftype.eq_ignoring_mac(&other.iftype)
+            && *attach_cfg == other.attach_cfg
+            && *mtu == other.mtu
+    }
+
     #[must_use]
     pub fn new(name: InterfaceName, ifindex: InterfaceIndex) -> Self {
         Self {

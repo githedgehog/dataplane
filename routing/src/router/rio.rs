@@ -999,13 +999,13 @@ mod tests {
     }
 
     /// Config for a single ethernet interface, seeded with the mac read in a kernel snapshot
-    fn single_interface_config(ifindex: u32, snapshot_mac: &str) -> RouterConfig {
+    fn single_interface_config(genid: GenId, ifindex: u32, snapshot_mac: &str) -> RouterConfig {
         let name = InterfaceName::try_from(format!("tap{ifindex}")).expect("valid name");
         let ifindex = InterfaceIndex::try_new(ifindex).expect("valid ifindex");
         let mut ifconfig = RouterInterfaceConfig::new(name, ifindex);
         let mac = SourceMac::try_from(snapshot_mac).expect("valid mac");
         ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(mac)));
-        let mut config = RouterConfig::new(1);
+        let mut config = RouterConfig::new(genid);
         config.add_interface(ifconfig);
         config
     }
@@ -1040,7 +1040,7 @@ mod tests {
                 };
                 let ev = mac_change_event(IFINDEX, "02:00:00:00:00:02");
                 ctl.send_ifevent(ev).await.expect("the event is sent");
-                let config = single_interface_config(IFINDEX, "02:00:00:00:00:01");
+                let config = single_interface_config(1, IFINDEX, "02:00:00:00:00:01");
                 ctl.configure(config).await.expect("the config applies");
                 drop(guard);
             });
@@ -1060,6 +1060,40 @@ mod tests {
     fn an_event_received_while_locked_is_replayed_on_the_interfaces_it_configures() {
         let event_mac = SourceMac::try_from("02:00:00:00:00:02").expect("valid mac");
         assert_eq!(mac_after_event_then_config(true), Some(event_mac));
+    }
+
+    /// An interface event for an interface already configured is applied as it arrives. A config
+    /// built from a kernel read that predates the event must not undo it when applied.
+    #[test]
+    #[cfg_attr(emulated, ignore = "binds Unix domain sockets")]
+    fn a_config_does_not_undo_an_event_for_an_interface_it_already_had() {
+        const IFINDEX: u32 = 7;
+        let rio = RunningRio::start();
+        let ctl = rio.handle.get_ctl_tx();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime to drive the ctl channel")
+            .block_on(async {
+                let config = single_interface_config(1, IFINDEX, "02:00:00:00:00:01");
+                ctl.configure(config).await.expect("the config applies");
+
+                // the next config reads the kernel under the lock, then an event changes the mac
+                let guard = ctl.lock().await.expect("the cpi should lock");
+                let config = single_interface_config(2, IFINDEX, "02:00:00:00:00:01");
+                let ev = mac_change_event(IFINDEX, "02:00:00:00:00:02");
+                ctl.send_ifevent(ev).await.expect("the event is sent");
+                ctl.configure(config).await.expect("the config applies");
+                drop(guard);
+            });
+        let iftable = rio.held.0.enter().expect("the iftable is alive");
+        let ifindex = InterfaceIndex::try_new(IFINDEX).expect("valid ifindex");
+        let event_mac = SourceMac::try_from("02:00:00:00:00:02").expect("valid mac");
+        let mac = iftable
+            .get_interface(ifindex)
+            .expect("configured")
+            .get_mac();
+        assert_eq!(mac, Some(event_mac));
     }
 
     /// Without the lock, there is no config being built from a snapshot that could predate the
