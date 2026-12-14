@@ -22,7 +22,6 @@ common = { workspace = true }
 config = { workspace = true }
 concurrency = { workspace = true }
 dplane-rpc = { workspace = true }
-interface-manager = { workspace = true }
 left-right-tlcache = { workspace = true }
 lifecycle = { workspace = true }
 lpm = { workspace = true }
@@ -50,7 +49,6 @@ netgauze-bgp-pkt = { workspace = true }
 netgauze-bmp-pkt = { workspace = true, features = ["codec"] }
 nix = { workspace = true, features = ["socket"] }
 ordermap = { workspace = true }
-rtnetlink = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 strum =  { workspace = true }
 thiserror = { workspace = true }
@@ -60,6 +58,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 arp = { workspace = true, features = ["testing"] }
+interface-manager = { workspace = true }
+rtnetlink = { workspace = true }
 dataplane-routing = { path = ".", features = ["testing"] }
 lpm = { workspace = true, features = ["testing"] }
 clock = { workspace = true, features = ["virtual"] }
