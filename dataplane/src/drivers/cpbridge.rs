@@ -1311,45 +1311,83 @@ mod test {
 
     /// Management waits for the taps to be dressed before building configs from them, so the
     /// bridge must not say they are until the datapath has reported every port and each reported
-    /// tap wears its port's MAC.
+    /// tap wears its port's MAC and MTU, and is up.
     #[n_vm::test]
     #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
     fn the_taps_are_dressed_once_every_port_is_reported_and_applied() {
-        use rtnetlink::packet_route::link::LinkAttribute;
+        use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
 
-        const PORT_NAME: &str = "dp0";
-        const PORT_MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]);
+        const PORTS: [(&str, Mac); 2] = [
+            ("dp0", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07])),
+            ("dp1", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x08])),
+        ];
+        // Not what the kernel gives a tap, so that the MTU is seen to be applied too.
+        const MTU: u16 = 1400;
+
+        /// Whether `link` wears the identity of its port, and is up.
+        fn is_dressed(link: &LinkMessage, mac: Mac) -> bool {
+            let has = |wanted: &dyn Fn(&LinkAttribute) -> bool| link.attributes.iter().any(wanted);
+            link.header.flags.contains(LinkFlags::Up)
+                && has(&|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == mac.0))
+                && has(&|attr| matches!(attr, LinkAttribute::Mtu(m) if *m == u32::from(MTU)))
+        }
 
         in_private_netns(|| async {
             let handle = tokio::runtime::Handle::current();
             let shutdown = Shutdown::new();
-            let name = InterfaceName::try_from(PORT_NAME).unwrap();
-            let (bridge, mut ends) =
-                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name.clone()))
-                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
+            let names = PORTS.map(|(name, _)| InterfaceName::try_from(name).unwrap());
+            let (bridge, mut ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
+                .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
             let mut dressed = bridge.taps_dressed();
-            let index = bridge
-                .taps()
-                .get(&name)
-                .unwrap_or_else(|| panic!("the bridge holds no tap named {PORT_NAME}"))
-                .index()
-                .to_u32();
 
-            ends.report(PortIdentity {
-                name: name.clone(),
-                mac: SourceMac::new(PORT_MAC).unwrap(),
-                mtu: None,
-                hardware: None,
-                datapath_index: None,
-                pci_address: None,
-            });
-            // More ports may still be reported, however long the dressing of this one takes.
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
+            tokio::spawn(connection);
+            let get_link = async |name: &InterfaceName| -> LinkMessage {
+                let index = bridge
+                    .taps()
+                    .get(name)
+                    .unwrap_or_else(|| panic!("the bridge holds no tap named {name}"))
+                    .index()
+                    .to_u32();
+                netlink
+                    .link()
+                    .get()
+                    .match_index(index)
+                    .execute()
+                    .try_next()
+                    .await
+                    .unwrap_or_else(|e| panic!("could not look {name} up: {e}"))
+                    .unwrap_or_else(|| panic!("{name} is gone"))
+            };
+            let report = |name: &InterfaceName, mac: Mac| {
+                ends.report(PortIdentity {
+                    name: name.clone(),
+                    mac: SourceMac::new(mac).unwrap(),
+                    mtu: Some(MTU),
+                    hardware: None,
+                    datapath_index: None,
+                    pci_address: None,
+                });
+            };
+
+            // A dressed tap does not make the taps dressed: more ports may still be reported.
+            let (first, first_mac) = (&names[0], PORTS[0].1);
+            report(first, first_mac);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !is_dressed(&get_link(first).await, first_mac) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{first} was not dressed in 5 seconds"));
             assert!(
                 !*dressed.borrow(),
                 "the taps were said to be dressed before reporting finished"
             );
 
+            // The last port is still being dressed when reporting finishes.
+            let (last, last_mac) = (&names[1], PORTS[1].1);
+            report(last, last_mac);
             ends.finish_reporting();
             tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
                 .await
@@ -1357,25 +1395,46 @@ mod test {
                 .unwrap_or_else(|e| {
                     panic!("the bridge stopped saying if the taps are dressed: {e}")
                 });
+            for (name, (_, mac)) in names.iter().zip(PORTS) {
+                assert!(
+                    is_dressed(&get_link(name).await, mac),
+                    "the taps were said to be dressed before {name} was"
+                );
+            }
 
-            let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
-            tokio::spawn(connection);
-            let link = netlink
-                .link()
-                .get()
-                .match_index(index)
-                .execute()
-                .try_next()
+            drop(bridge);
+        });
+    }
+
+    /// A tap that cannot be dressed is logged, and keeps what the kernel gave it: it does not keep
+    /// management from applying configurations.
+    #[n_vm::test]
+    #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
+    fn a_tap_that_cannot_be_dressed_does_not_hold_management_back() {
+        in_private_netns(|| async {
+            let handle = tokio::runtime::Handle::current();
+            let shutdown = Shutdown::new();
+            let name = InterfaceName::try_from("dp0").unwrap();
+            let (bridge, mut ends) =
+                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name))
+                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
+            let mut dressed = bridge.taps_dressed();
+            // No tap has this name, so there is no tap to dress.
+            ends.report(PortIdentity {
+                name: InterfaceName::try_from("dp9").unwrap(),
+                mac: SourceMac::new(Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x09])).unwrap(),
+                mtu: None,
+                hardware: None,
+                datapath_index: None,
+                pci_address: None,
+            });
+            ends.finish_reporting();
+            tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
                 .await
-                .unwrap_or_else(|e| panic!("could not look {PORT_NAME} up: {e}"))
-                .unwrap_or_else(|| panic!("{PORT_NAME} is gone"));
-            assert!(
-                link.attributes.iter().any(
-                    |attr| matches!(attr, LinkAttribute::Address(mac) if mac[..] == PORT_MAC.0)
-                ),
-                "the taps were said to be dressed before {PORT_NAME} took its port's MAC"
-            );
-
+                .unwrap_or_else(|_| panic!("the taps were not said to be dressed in 5 seconds"))
+                .unwrap_or_else(|e| {
+                    panic!("the bridge stopped saying if the taps are dressed: {e}")
+                });
             drop(bridge);
         });
     }
