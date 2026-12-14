@@ -370,8 +370,8 @@
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1133931.0239e8531fa8/nixexprs.tar.xz",
-      "hash": "sha256-uQzpsz0bX2OFFM/SyUbvl4N3J5nL1sd1f97MCLuWV3M="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1140914.5845f98838c9/nixexprs.tar.xz",
+      "hash": "sha256-xAEEzGwcA8fmOi+Ru9FYV3NxOk5dY4TaR9F99weRPB4="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "67ce315d15de2574cc60198303adc0156ceff3e0",
-      "url": "https://github.com/linux-rdma/perftest/archive/67ce315d15de2574cc60198303adc0156ceff3e0.tar.gz",
-      "hash": "sha256-YS7Es5KBx6qUbutaFEXkqV51YCFA5/8YBJd5dG969LI="
+      "revision": "8bf320a9568845b76e7a7c1638131d8c6b2dbade",
+      "url": "https://github.com/linux-rdma/perftest/archive/8bf320a9568845b76e7a7c1638131d8c6b2dbade.tar.gz",
+      "hash": "sha256-2Fov+kTQyIRxoIjRwDbfRXdZV0Xna4Q5YtBEeGER+gE="
     },
     "rdma-core": {
       "type": "Git",
@@ -441,9 +441,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "3634862b2b099c01fad1fad1be7896458f22a279",
-      "url": "https://github.com/oxalica/rust-overlay/archive/3634862b2b099c01fad1fad1be7896458f22a279.tar.gz",
-      "hash": "sha256-6bXEjVZ9ZLtXiCQEyTBYIllCpCq3DokJT1bHLCYoWbw="
+      "revision": "620b6d10bec8609fc1978eeab96076a56cbf8221",
+      "url": "https://github.com/oxalica/rust-overlay/archive/620b6d10bec8609fc1978eeab96076a56cbf8221.tar.gz",
+      "hash": "sha256-1UCh4V8vr2l/OrYeVgwVdDHORYG0XsY0PHi1rqJRqpg="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
