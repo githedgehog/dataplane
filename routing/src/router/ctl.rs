@@ -182,9 +182,11 @@ fn handle_lock(rio: &mut Rio, lock: bool, reply_to: Option<RouterCtlReplyTx>) {
     let action = if lock { "lock" } else { "unlock" };
     let interests = if lock {
         rio.frozen = true;
+        rio.deferred_ifevents = Some(Vec::new());
         Interest::WRITABLE
     } else {
         rio.frozen = false;
+        rio.deferred_ifevents = None;
         Interest::WRITABLE | Interest::READABLE
     };
     let result = rio.reregister(CPSOCK, rio.cpi_sock.get_raw_fd(), interests);
@@ -220,6 +222,9 @@ fn handle_configure(
         });
         return;
     }
+
+    /* apply the interface events that the config may have superseded */
+    replay_deferred_ifevents(rio, &config, &mut db.iftw);
 
     /* request application of frr config. This is infallible */
     if let Some(frr_config) = config.get_frr_config() {
@@ -317,6 +322,54 @@ fn handle_bgp_peer_status_change(bgp_ev: BgpNeighEvent) {
     revent!(RouterEvent::BgpNeighStateChange(bgp_ev));
 }
 
+/// Handle an interface event relayed from the interface monitor.
+///
+/// Events are applied to the interfaces in the current router config. Events for other
+/// interfaces are dropped, except while the CPI is locked: the config being built then is based
+/// on a snapshot of the kernel interfaces taken after the lock, and events received since the
+/// lock may report changes that the snapshot missed. Those events are kept so that
+/// [`replay_deferred_ifevents`] can apply them if the new config adds their interface.
+fn handle_ifevent_msg(rio: &mut Rio, db: &mut RoutingDb, ev: EthEvent) {
+    debug!("Got interface event: {ev}");
+    let ifconfig = db
+        .config
+        .as_ref()
+        .and_then(|c| c.get_interface(ev.ifindex()));
+
+    if let Some(config) = &ifconfig {
+        debug!("Ifindex matches configured interface {}", config.name);
+        if let Err(e) = handle_ifevent(&ev, &mut db.iftw) {
+            warn!("Failed to process event {ev}: {e}");
+        }
+    } else if let Some(deferred) = &mut rio.deferred_ifevents {
+        debug!(
+            "No interface is configured with ifindex {} yet: deferring event",
+            ev.ifindex()
+        );
+        deferred.push(ev);
+    } else {
+        debug!("No interface is configured with ifindex {}", ev.ifindex());
+    }
+}
+
+/// Apply, in the order they were received, the deferred interface events for the interfaces
+/// in a config that was just applied. The config seeded those interfaces from a kernel snapshot
+/// that may predate the events. Replaying events that predate the snapshot is harmless: they are
+/// followed by the events for any later change, so the last one applied is the latest.
+fn replay_deferred_ifevents(rio: &mut Rio, config: &RouterConfig, iftw: &mut IfTableWriter) {
+    let Some(deferred) = &mut rio.deferred_ifevents else {
+        return;
+    };
+    for ev in std::mem::take(deferred) {
+        if config.get_interface(ev.ifindex()).is_some() {
+            debug!("Replaying deferred interface event: {ev}");
+            if let Err(e) = handle_ifevent(&ev, iftw) {
+                warn!("Failed to process deferred event {ev}: {e}");
+            }
+        }
+    }
+}
+
 /// Handle requests from the control channel. Since the channel is integrated with the poll loop via a `Waker`
 /// and the `Waker` coalesce multiple readiness events, we drain completely on each call with a loop.
 pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
@@ -333,22 +386,7 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
             }
             Ok(RouterCtlMsg::Config(config)) => handle_config(rio, config),
             Ok(RouterCtlMsg::ConfigHistory(history)) => handle_config_history(rio, history),
-            Ok(RouterCtlMsg::IfEvent(ev)) => {
-                debug!("Got interface event: {ev}");
-                let ifconfig = db
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.get_interface(ev.ifindex()));
-
-                if let Some(config) = &ifconfig {
-                    debug!("Ifindex matches configured interface {}", config.name);
-                    if let Err(e) = handle_ifevent(&ev, &mut db.iftw) {
-                        warn!("Failed to process event {ev}: {e}");
-                    }
-                } else {
-                    debug!("No interface is configured with ifindex {}", ev.ifindex());
-                }
-            }
+            Ok(RouterCtlMsg::IfEvent(ev)) => handle_ifevent_msg(rio, db, ev),
             Ok(RouterCtlMsg::BgpNeighStatus(bgp_ev)) => handle_bgp_peer_status_change(bgp_ev),
             Err(TryRecvError::Empty) => break,
             Err(e) => {

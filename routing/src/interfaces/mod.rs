@@ -532,7 +532,7 @@ mod event_processing {
 
 #[cfg(test)]
 /// Small module to generate netlink messages as the kernel would do
-mod netlink_generator {
+pub(crate) mod netlink_generator {
     use net::eth::mac::Mac;
     use rtnetlink::packet_core::{NetlinkHeader, NetlinkMessage, NetlinkPayload};
     use rtnetlink::packet_route::link::{
@@ -575,7 +575,7 @@ mod netlink_generator {
 
     // build a netlink message with an inner message for an interface with the
     // given ifindex, name, flags and operstate
-    pub(super) fn build_netlink_msg(
+    pub(crate) fn build_netlink_msg(
         ifindex: u32,
         ifname: &str,
         flags: LinkFlags,

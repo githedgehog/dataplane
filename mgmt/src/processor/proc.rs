@@ -743,7 +743,10 @@ impl ConfigProcessor {
             return Ok(());
         }
 
-        /* lock the CPI to prevent updates on the routing db */
+        /* lock the CPI to prevent updates on the routing db. While locked, the router also keeps
+        the interface events for interfaces it does not know yet, and applies them if this config
+        adds those interfaces, since the kernel interfaces read to build the router config below
+        may predate the events. */
         let _guard = router_ctl
             .lock()
             .await
