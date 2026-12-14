@@ -6,6 +6,7 @@
 pub(crate) mod iftable;
 pub(crate) mod iftablerw;
 pub(crate) mod interface;
+pub(crate) mod kernel;
 
 #[cfg(test)]
 pub mod tests {

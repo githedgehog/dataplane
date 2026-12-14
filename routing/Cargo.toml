@@ -48,7 +48,7 @@ linkme = { workspace = true }
 mio = { workspace = true, features = ["os-ext", "net"] }
 netgauze-bgp-pkt = { workspace = true }
 netgauze-bmp-pkt = { workspace = true, features = ["codec"] }
-nix = { workspace = true, features = ["socket"] }
+nix = { workspace = true, features = ["net", "socket"] }
 ordermap = { workspace = true }
 rtnetlink = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -75,6 +75,11 @@ rand = { workspace = true, default-features = false, features = ["thread_rng"] }
 similar-asserts = { workspace = true }
 tokio = { workspace = true, features = ["time", "test-util"] }
 tracing-test = { workspace = true, features = [] }
+
+# The VM tests cannot run under miri, and n-vm brings its container and VM tooling, so keep it
+# out of the miri dependency graph entirely; those tests are gated with #[cfg(not(miri))].
+[target.'cfg(not(miri))'.dev-dependencies]
+n-vm = { workspace = true }
 
 [[bench]]
 name = "fib_lookup"
