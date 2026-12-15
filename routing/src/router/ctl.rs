@@ -309,6 +309,26 @@ pub(crate) fn handle_ifevent(ev: &EthEvent, iftw: &mut IfTableWriter) -> Result<
     Ok(())
 }
 
+/// Handle an interface event relayed from the interface monitor. Events of interfaces that no
+/// applied config names are dropped: the operational state of those is read from the kernel when a
+/// config adds them.
+fn handle_relayed_ifevent(ev: &EthEvent, db: &mut RoutingDb) {
+    debug!("Got interface event: {ev}");
+    let ifconfig = db
+        .config
+        .as_ref()
+        .and_then(|c| c.get_interface(ev.ifindex()));
+
+    if let Some(config) = &ifconfig {
+        debug!("Ifindex matches configured interface {}", config.name);
+        if let Err(e) = handle_ifevent(ev, &mut db.iftw) {
+            warn!("Failed to process event {ev}: {e}");
+        }
+    } else {
+        debug!("No interface is configured with ifindex {}", ev.ifindex());
+    }
+}
+
 fn handle_bgp_peer_status_change(bgp_ev: BgpNeighEvent) {
     info!(
         "BGP session with {} (id:{} ASN:{}) changed {} -> {}",
@@ -333,22 +353,7 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
             }
             Ok(RouterCtlMsg::Config(config)) => handle_config(rio, config),
             Ok(RouterCtlMsg::ConfigHistory(history)) => handle_config_history(rio, history),
-            Ok(RouterCtlMsg::IfEvent(ev)) => {
-                debug!("Got interface event: {ev}");
-                let ifconfig = db
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.get_interface(ev.ifindex()));
-
-                if let Some(config) = &ifconfig {
-                    debug!("Ifindex matches configured interface {}", config.name);
-                    if let Err(e) = handle_ifevent(&ev, &mut db.iftw) {
-                        warn!("Failed to process event {ev}: {e}");
-                    }
-                } else {
-                    debug!("No interface is configured with ifindex {}", ev.ifindex());
-                }
-            }
+            Ok(RouterCtlMsg::IfEvent(ev)) => handle_relayed_ifevent(&ev, db),
             Ok(RouterCtlMsg::BgpNeighStatus(bgp_ev)) => handle_bgp_peer_status_change(bgp_ev),
             Err(TryRecvError::Empty) => break,
             Err(e) => {
