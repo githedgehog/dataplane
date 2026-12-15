@@ -791,13 +791,29 @@ fn is_lldp(frame: &[u8]) -> bool {
     frame.get(12..14) == Some(&net::lldp::ETHTYPE.as_u16().to_be_bytes()[..])
 }
 
+/// What gives a tap the identity of its port.
+///
+/// The kernel, through netlink, but for tests of what [`dress_taps`] promises around it, which need
+/// dressings that are slow, or fail, on demand.
+trait Dresser {
+    /// Give the tap of `identity`'s port the port's MAC and MTU, and bring it up. Returns whether it
+    /// took them, as [`dress_one`] does.
+    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send;
+}
+
+impl Dresser for Arc<rtnetlink::Handle> {
+    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send {
+        dress_one(self, identity)
+    }
+}
+
 /// Give each tap the MAC and MTU of the port it stands for, and bring it up.
 ///
 /// This cannot happen when the tap is created: the ports are not up then, and a port's MAC and MTU
 /// are things the PMD reports rather than things the configuration states. So the datapath reports
 /// each port as it comes up and this applies it.
 async fn dress_taps(
-    netlink: Arc<rtnetlink::Handle>,
+    taps: impl Dresser,
     mut reports: mpsc::Receiver<Report>,
     published: HashMap<InterfaceName, watch::Sender<Option<PortIdentity>>>,
     dressed: watch::Sender<bool>,
@@ -835,7 +851,7 @@ async fn dress_taps(
         // Shutting down wins over a dressing too, which may never end: management hears that the
         // taps will not be dressed without waiting for it. What the dressing already did to the
         // tap stays done.
-        let dressing = dress_one(&netlink, &identity);
+        let dressing = taps.dress(&identity);
         let tap_dressed = tokio::select! {
             biased;
             () = shutdown.cancelled() => break false,
