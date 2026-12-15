@@ -387,7 +387,13 @@ mod event_processing {
             IfState::Down | IfState::Unknown => false,
         };
         let iflowerup = true;
-        EthEvent::new(iface.ifindex, ifup, iflowerup, ifrunning).set_name(Some(iface.name.clone()))
+        EthEvent::new(
+            iface.ifindex,
+            iface.name.clone(),
+            ifup,
+            iflowerup,
+            ifrunning,
+        )
     }
 
     // get interface (clone) from iftable reader

@@ -27,15 +27,24 @@ use tokio_util::sync::CancellationToken;
 #[allow(unused)]
 use tracing::{debug, error, info, warn};
 
+/// Whether an [`EthEvent`] reports a link that was added (or changed) or deleted
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EthEventOp {
+    Add,
+    Del,
+}
+
 /// A type representing an event on an Ethernet interface.
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct EthEvent {
+    op: EthEventOp,
     ifindex: InterfaceIndex,
     ifup: bool,
     iflowerup: bool,
     ifrunning: bool,
-    name: Option<InterfaceName>,
+    loopback: bool,
+    name: InterfaceName,
     oper_state: Option<State>,
     carrier: Option<bool>,
     carrierup: Option<u32>,   // stats
@@ -45,19 +54,27 @@ pub struct EthEvent {
 }
 impl EthEvent {
     #[must_use]
-    pub fn new(ifindex: InterfaceIndex, ifup: bool, iflowerup: bool, ifrunning: bool) -> Self {
+    pub fn new(
+        ifindex: InterfaceIndex,
+        name: InterfaceName,
+        ifup: bool,
+        iflowerup: bool,
+        ifrunning: bool,
+    ) -> Self {
         Self {
             ifindex,
+            name,
             ifup,
             iflowerup,
             ifrunning,
-            name: None,
+            loopback: false,
             oper_state: None,
             carrier: None,
             carrierup: None,
             carrierdown: None,
             mac: None,
             mtu: None,
+            op: EthEventOp::Add,
         }
     }
     #[must_use]
@@ -86,8 +103,13 @@ impl EthEvent {
         self
     }
     #[must_use]
-    pub fn set_name(mut self, name: Option<InterfaceName>) -> Self {
-        self.name = name;
+    pub fn set_loopback(mut self, loopback: bool) -> Self {
+        self.loopback = loopback;
+        self
+    }
+    #[must_use]
+    pub fn set_op(mut self, op: EthEventOp) -> Self {
+        self.op = op;
         self
     }
     #[must_use]
@@ -102,12 +124,20 @@ impl EthEvent {
         self.ifindex
     }
     #[must_use]
-    pub fn name(&self) -> Option<&InterfaceName> {
-        self.name.as_ref()
+    pub fn name(&self) -> &InterfaceName {
+        &self.name
     }
     #[must_use]
     pub fn ifup(&self) -> bool {
         self.ifup
+    }
+    #[must_use]
+    pub fn is_loopback(&self) -> bool {
+        self.loopback
+    }
+    #[must_use]
+    pub fn op(&self) -> EthEventOp {
+        self.op
     }
     #[must_use]
     pub fn iflowerup(&self) -> bool {
@@ -149,9 +179,9 @@ impl Display for EthEvent {
         let ifrun = if self.ifrunning { "yes" } else { "no" };
         let carrier = self.carrier.map_or("--", |v| if v { "yes" } else { "no" });
 
-        write!(f, "ifindex: {}", self.ifindex)?;
-        if let Some(ifname) = self.name.as_ref() {
-            write!(f, " ifname:{ifname}")?;
+        write!(f, "ifindex: {} ifname:{}", self.ifindex, self.name)?;
+        if self.op == EthEventOp::Del {
+            write!(f, " deleted")?;
         }
         write!(
             f,
@@ -233,14 +263,23 @@ impl InterfaceMonitor {
         let _ = self.readiness().wait_for(|is_ready| *is_ready).await;
     }
 
-    /// Convert a netlink message to an `EthEvent` if it is a `NewLink` message
+    /// Convert a netlink message to an `EthEvent` if it is a `NewLink` or `DelLink` message
     /// This is the main function used by the `InterfaceMonitor` to process netlink
     pub fn netlink_to_event(msg: NetlinkMessage<RouteNetlinkMessage>) -> Option<EthEvent> {
         let (_hdr, payload) = msg.into_parts();
 
-        let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = payload else {
-            return None;
+        // get message and type of event
+        let (link_msg, op) = match payload {
+            NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) => {
+                (link_msg, EthEventOp::Add)
+            }
+            NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelLink(link_msg)) => {
+                (link_msg, EthEventOp::Del)
+            }
+            _ => return None,
         };
+
+        // parse header and attributes
         let ifindex = link_msg.header.index;
         let Ok(ifindex) = InterfaceIndex::try_from(ifindex) else {
             error!("Received kernel event with invalid interface index: {ifindex}");
@@ -250,17 +289,22 @@ impl InterfaceMonitor {
         let iflowerup = link_msg.header.flags.contains(LinkFlags::LowerUp);
         let ifrunning = link_msg.header.flags.contains(LinkFlags::Running);
 
-        let ifname = link_msg.attributes.iter().find_map(|a| match a {
-            LinkAttribute::IfName(name) => match InterfaceName::try_from(name.as_str()) {
-                Ok(valid) => Some(valid),
-                Err(e) => {
-                    warn!("Got kernel event for ifindex {ifindex} with invalid name {name}: {e}");
-                    // we continue
-                    None
-                }
-            },
+        // the kernel always reports the name of the interface
+        let Some(name) = link_msg.attributes.iter().find_map(|a| match a {
+            LinkAttribute::IfName(name) => Some(name),
             _ => None,
-        });
+        }) else {
+            error!("Received kernel event without name for ifindex {ifindex}");
+            return None;
+        };
+        let ifname = match InterfaceName::try_from(name.as_str()) {
+            Ok(ifname) => ifname,
+            Err(e) => {
+                error!("Received kernel event for ifindex {ifindex} with invalid name {name}: {e}");
+                return None;
+            }
+        };
+
         let carrier = link_msg.attributes.iter().find_map(|a| match a {
             LinkAttribute::Carrier(value) => Some(*value != 0),
             _ => None,
@@ -277,17 +321,23 @@ impl InterfaceMonitor {
             LinkAttribute::OperState(value) => Some(*value),
             _ => None,
         });
-        let mac = link_msg.attributes.iter().find_map(|a| match a {
-            LinkAttribute::Address(value) => match SourceMac::try_from(value) {
-                Ok(mac) => Some(mac),
-                Err(e) => {
-                    warn!("Got invalid mac {value:?}: {e}");
-                    None
-                }
-            },
-            _ => None,
-        });
-        let mtu = if link_msg.header.flags.contains(LinkFlags::Loopback) {
+        let loopback = link_msg.header.flags.contains(LinkFlags::Loopback);
+        let mac = if loopback {
+            // We ignore the MAC of loopbacks: it is not needed and it is zero, an invalid source MAC
+            None
+        } else {
+            link_msg.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Address(value) => match SourceMac::try_from(value) {
+                    Ok(mac) => Some(mac),
+                    Err(e) => {
+                        warn!("Got invalid mac {value:?}: {e}");
+                        None
+                    }
+                },
+                _ => None,
+            })
+        };
+        let mtu = if loopback {
             // We ignore MTU of loopback interfaces: it is not needed and it could exceed Mtu::MAX
             None
         } else {
@@ -304,22 +354,24 @@ impl InterfaceMonitor {
         };
 
         // build `EthEvent` object
-        let event = EthEvent::new(ifindex, ifup, iflowerup, ifrunning)
-            .set_name(ifname)
+        let event = EthEvent::new(ifindex, ifname, ifup, iflowerup, ifrunning)
             .set_oper_state(oper_state)
             .set_carrier(carrier)
             .set_carrierdown(carrierdown)
             .set_carrierup(carrierup)
             .set_mac(mac)
-            .set_mtu(mtu);
+            .set_mtu(mtu)
+            .set_loopback(loopback)
+            .set_op(op);
 
-        debug!("Got event for {event}");
         Some(event)
     }
 
     /// Tell if a netlink message corresponds to a tap or loopback device
     fn is_tap_or_loopback(msg: &NetlinkMessage<RouteNetlinkMessage>) -> bool {
-        let NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link_msg)) = &msg.payload
+        let NetlinkPayload::InnerMessage(
+            RouteNetlinkMessage::NewLink(link_msg) | RouteNetlinkMessage::DelLink(link_msg),
+        ) = &msg.payload
         else {
             return false;
         };
@@ -389,7 +441,7 @@ impl InterfaceMonitor {
 
 #[cfg(test)]
 mod test {
-    use super::InterfaceMonitor;
+    use super::{EthEventOp, InterfaceMonitor};
     use crate::interface::TapDevice;
     use concurrency::sync::Arc;
     use net::interface::InterfaceName;
@@ -444,26 +496,34 @@ mod test {
         tokio::spawn(connection);
 
         // create tap (generates event)
-        let tap = TapDevice::open(&name).unwrap();
+        let mut tap = Some(TapDevice::open(&name).unwrap());
+        let ifindex = tap.as_ref().unwrap().index();
 
         // listen for events
         timeout(Duration::from_secs(5), async {
             let mut events_seen = 0;
             loop {
                 let event = events.recv().await.unwrap();
-                if event.name() == Some(&name) {
-                    assert_eq!(event.ifindex(), tap.index());
+                if *event.name() == name {
+                    assert_eq!(event.ifindex(), ifindex);
                     match events_seen {
                         0 => {
                             assert!(!event.ifup());
-                            bring_up_tap(&handle, &tap).await;
+                            assert_eq!(event.op(), EthEventOp::Add);
+                            bring_up_tap(&handle, tap.as_ref().unwrap()).await;
                         }
                         1 => {
                             assert!(event.ifup());
-                            bring_down_tap(&handle, &tap).await;
+                            bring_down_tap(&handle, tap.as_ref().unwrap()).await;
                         }
                         2 => {
                             assert!(!event.ifup());
+                            assert_eq!(event.op(), EthEventOp::Add);
+                            // the tap is not persistent: dropping it deletes it
+                            tap = None;
+                        }
+                        3 => {
+                            assert_eq!(event.op(), EthEventOp::Del);
                             return;
                         }
                         _ => {}
@@ -508,7 +568,7 @@ mod test {
             let mut events_seen = 0;
             loop {
                 let event = events.recv().await.unwrap();
-                if event.name() == Some(&name) {
+                if *event.name() == name {
                     assert_eq!(event.ifindex(), tap.index());
                     match events_seen {
                         0 => {

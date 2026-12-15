@@ -809,12 +809,14 @@ mod tests_cli_handling {
     // ctl: send events to router
     async fn send_if_event_ifup(ctl: &RouterCtlSender) {
         let ifindex = InterfaceIndex::try_from(IFINDEX).expect("Bad ifindex");
-        let ev = EthEvent::new(ifindex, true, true, true);
+        let name = InterfaceName::try_from(IFNAME).expect("Bad ifname");
+        let ev = EthEvent::new(ifindex, name, true, true, true);
         ctl.send_ifevent(ev).await.unwrap();
     }
     async fn send_if_event_mac_change(ctl: &RouterCtlSender) {
         let ifindex = InterfaceIndex::try_from(IFINDEX).expect("Bad ifindex");
-        let ev = EthEvent::new(ifindex, true, true, true)
+        let name = InterfaceName::try_from(IFNAME).expect("Bad ifname");
+        let ev = EthEvent::new(ifindex, name, true, true, true)
             .set_mac(Some(SourceMac::try_from(IF_NEW_MAC).expect("Bad mac")));
         ctl.send_ifevent(ev).await.unwrap();
     }
