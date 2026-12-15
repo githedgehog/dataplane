@@ -292,11 +292,9 @@ pub(crate) fn handle_ifevent(ev: &EthEvent, iftw: &mut IfTableWriter) -> Result<
     }
 
     // did interface name change?
-    if let Some(ifname) = ev.name() {
-        let update = iftw.update_name(ifindex, ifname)?;
-        if let Some(name) = update.name_change {
-            revent!(RouterEvent::IfNameChange(update.ifname, name));
-        }
+    let update = iftw.update_name(ifindex, ev.name())?;
+    if let Some(name) = update.name_change {
+        revent!(RouterEvent::IfNameChange(update.ifname, name));
     }
 
     // did mtu change?
@@ -433,7 +431,7 @@ mod oper_state_properties {
         } else {
             State::LowerLayerDown
         };
-        EthEvent::new(ifindex(iface), true, carrier, carrier)
+        EthEvent::new(ifindex(iface), name(iface), true, carrier, carrier)
             .set_carrier(Some(carrier))
             .set_oper_state(reports_state.then_some(state))
     }
