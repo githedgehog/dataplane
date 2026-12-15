@@ -363,3 +363,183 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
         }
     }
 }
+
+/// The operational state the router has for an interface converges on the one the kernel has,
+/// however carrier changes, the delivery of their events, and configs interleave.
+///
+/// The kernel stands in as the carrier of each interface, and the relay as a queue of the events
+/// the kernel sent and the router has not handled yet. Events are delivered in order and none is
+/// lost: a relay that lags loses events, and the router is not expected to recover from that until
+/// the next carrier change.
+#[cfg(test)]
+mod oper_state_properties {
+    use super::handle_relayed_ifevent;
+    use crate::config::RouterConfig;
+    use crate::fib::fibtable::FibTableWriter;
+    use crate::interfaces::iftablerw::IfTableWriter;
+    use crate::interfaces::interface::{IfDataEthernet, IfState, IfType, RouterInterfaceConfig};
+    use crate::routingdb::RoutingDb;
+    use bolero::{Driver, ValueGenerator};
+    use interface_manager::monitor::EthEvent;
+    use net::eth::mac::{Mac, SourceMac};
+    use net::interface::{InterfaceIndex, InterfaceName};
+    use rtnetlink::packet_route::link::State;
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
+    use std::ops::Bound::Included;
+
+    const NUM_IFACES: u8 = 3;
+    const MAX_STEPS: u8 = 24;
+
+    thread_local! {
+        /// The carrier of each interface, as the kernel has it.
+        static KERNEL: RefCell<[bool; NUM_IFACES as usize]> =
+            const { RefCell::new([false; NUM_IFACES as usize]) };
+    }
+
+    fn name(iface: usize) -> InterfaceName {
+        InterfaceName::try_from(format!("dp{iface}")).unwrap()
+    }
+
+    fn ifindex(iface: usize) -> InterfaceIndex {
+        InterfaceIndex::try_new(u32::try_from(iface).unwrap() + 1).unwrap()
+    }
+
+    /// What the router reads from the kernel when it applies a config.
+    fn kernel_oper_states() -> HashMap<InterfaceName, IfState> {
+        KERNEL.with_borrow(|carriers| {
+            carriers
+                .iter()
+                .enumerate()
+                .map(|(iface, carrier)| (name(iface), IfState::from(*carrier)))
+                .collect()
+        })
+    }
+
+    /// The event the kernel sends when the carrier of `iface` becomes `carrier`. Some events report
+    /// no operational state, and the router falls back to `IFF_RUNNING` for them.
+    fn event(iface: usize, carrier: bool, reports_state: bool) -> EthEvent {
+        let state = if carrier {
+            State::Up
+        } else {
+            State::LowerLayerDown
+        };
+        EthEvent::new(ifindex(iface), true, carrier, carrier)
+            .set_carrier(Some(carrier))
+            .set_oper_state(reports_state.then_some(state))
+    }
+
+    /// A config naming the interfaces in `ifaces`, a bit each.
+    fn config(genid: i64, ifaces: u8) -> RouterConfig {
+        let mut config = RouterConfig::new(genid);
+        for iface in (0..usize::from(NUM_IFACES)).filter(|i| ifaces & (1 << i) != 0) {
+            let mut ifconfig = RouterInterfaceConfig::new(name(iface), ifindex(iface));
+            let mac = Mac([0x02, 0, 0, 0, 0, u8::try_from(iface).unwrap() + 1]);
+            ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
+                SourceMac::new(mac).unwrap(),
+            )));
+            config.add_interface(ifconfig);
+        }
+        config
+    }
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        /// The carrier of an interface changes, and the kernel sends an event saying so.
+        FlipCarrier { iface: usize, reports_state: bool },
+        /// The relay hands the router the oldest event it holds.
+        Deliver,
+        /// The router applies a config naming some of the interfaces.
+        Configure { ifaces: u8 },
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Steps;
+
+    impl ValueGenerator for Steps {
+        type Output = Vec<Step>;
+
+        fn generate<D: Driver>(&self, driver: &mut D) -> Option<Vec<Step>> {
+            let len = driver.gen_u8(Included(&0), Included(&MAX_STEPS))?;
+            let all = (1u8 << NUM_IFACES) - 1;
+            (0..len)
+                .map(|_| {
+                    Some(match driver.gen_u8(Included(&0), Included(&2))? {
+                        0 => Step::FlipCarrier {
+                            iface: usize::from(
+                                driver.gen_u8(Included(&0), Included(&(NUM_IFACES - 1)))?,
+                            ),
+                            reports_state: driver.produce::<bool>()?,
+                        },
+                        1 => Step::Deliver,
+                        _ => Step::Configure {
+                            ifaces: driver.gen_u8(Included(&0), Included(&all))?,
+                        },
+                    })
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn the_router_oper_state_converges_on_the_kernel_one() {
+        bolero::check!()
+            .with_generator(Steps)
+            .cloned()
+            .for_each(|steps: Vec<Step>| {
+                KERNEL.set([false; NUM_IFACES as usize]);
+                let (iftw, _iftr) = IfTableWriter::new();
+                let (fibtw, _fibtr) = FibTableWriter::new();
+                let mut db = RoutingDb::new(fibtw, iftw);
+                db.oper_states = kernel_oper_states;
+                let mut relay: VecDeque<EthEvent> = VecDeque::new();
+                let mut genid = 0;
+
+                let mut step = |step: &Step, db: &mut RoutingDb, relay: &mut VecDeque<EthEvent>| {
+                    match *step {
+                        Step::FlipCarrier {
+                            iface,
+                            reports_state,
+                        } => {
+                            let carrier = KERNEL.with_borrow_mut(|carriers| {
+                                carriers[iface] = !carriers[iface];
+                                carriers[iface]
+                            });
+                            relay.push_back(event(iface, carrier, reports_state));
+                        }
+                        Step::Deliver => {
+                            if let Some(ev) = relay.pop_front() {
+                                handle_relayed_ifevent(&ev, db);
+                            }
+                        }
+                        Step::Configure { ifaces } => {
+                            genid += 1;
+                            // as `handle_configure` does
+                            let config = config(genid, ifaces);
+                            config.apply(db).unwrap_or_else(|e| {
+                                panic!("config {genid} did not apply: {e}");
+                            });
+                            db.set_config(config);
+                        }
+                    }
+                };
+                for s in &steps {
+                    step(s, &mut db, &mut relay);
+                }
+                // the relay catches up
+                while !relay.is_empty() {
+                    step(&Step::Deliver, &mut db, &mut relay);
+                }
+
+                let kernel = kernel_oper_states();
+                let iftable = db.iftw.enter().unwrap();
+                for iface in iftable.values() {
+                    assert_eq!(
+                        iface.oper_state, kernel[&iface.name],
+                        "the router and the kernel disagree on {} after {steps:#?}",
+                        iface.name
+                    );
+                }
+            });
+    }
+}
