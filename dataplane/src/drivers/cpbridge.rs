@@ -971,6 +971,426 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool
     }
 }
 
+/// What [`dress_taps`] promises management, whatever the datapath reports, however long dressing
+/// takes, and whenever the dataplane shuts down: the taps are said to be dressed only once the
+/// datapath has finished reporting and every tap it reported has been dressed or failed to be, never
+/// once shutdown has begun, and the question is always settled one way or the other: by shutdown, if
+/// a dressing never ends.
+#[cfg(test)]
+mod dress_taps_properties {
+    use super::{DatapathEnds, Dresser, PortIdentity, Report, Reporting, dress_taps};
+    use bolero::{Driver, ValueGenerator};
+    use concurrency::sync::{Arc, Mutex};
+    use lifecycle::CancellationToken;
+    use net::eth::mac::{Mac, SourceMac};
+    use net::interface::InterfaceName;
+    use std::collections::HashMap;
+    use std::ops::Bound::Included;
+    use std::time::Duration;
+    use tokio::sync::{mpsc, watch};
+
+    const NUM_PORTS: u8 = 3;
+    const MAX_STEPS: u8 = 16;
+    /// The longest a dressing or a pause of the datapath takes, in milliseconds of paused time.
+    const MAX_DELAY_MS: u8 = 20;
+
+    fn name(port: usize) -> InterfaceName {
+        InterfaceName::try_from(format!("dp{port}")).unwrap()
+    }
+
+    fn port_of(name: &InterfaceName) -> usize {
+        name.as_ref()
+            .strip_prefix("dp")
+            .and_then(|n| n.parse().ok())
+            .unwrap()
+    }
+
+    fn identity(port: usize) -> PortIdentity {
+        PortIdentity {
+            name: name(port),
+            mac: SourceMac::new(Mac([0x02, 0, 0, 0, 0, u8::try_from(port).unwrap() + 1])).unwrap(),
+            mtu: Some(1500),
+            hardware: None,
+            datapath_index: None,
+            pci_address: None,
+        }
+    }
+
+    /// How the dressing of a port goes.
+    #[derive(Debug, Clone, Copy)]
+    struct Dressing {
+        delay_ms: u8,
+        succeeds: bool,
+        /// The dressing never ends, as a netlink request with no answer would not.
+        hangs: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Logged {
+        Started(usize),
+        Ended(usize),
+    }
+
+    /// Taps that take their time, and may fail, as the schedule says. They check, as they are
+    /// dressed, that nobody has been told they already are.
+    struct FakeTaps {
+        dressings: [Dressing; NUM_PORTS as usize],
+        dressed: watch::Receiver<bool>,
+        log: Arc<Mutex<Vec<Logged>>>,
+    }
+
+    impl Dresser for FakeTaps {
+        fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send {
+            let port = port_of(&identity.name);
+            let Dressing {
+                delay_ms,
+                succeeds,
+                hangs,
+            } = self.dressings[port];
+            let dressed = self.dressed.clone();
+            let log = self.log.clone();
+            async move {
+                assert!(
+                    !*dressed.borrow(),
+                    "the taps were said to be dressed before dp{port} was"
+                );
+                log.lock().push(Logged::Started(port));
+                tokio::time::sleep(Duration::from_millis(u64::from(delay_ms))).await;
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+                assert!(
+                    !*dressed.borrow(),
+                    "the taps were said to be dressed while dp{port} was being dressed"
+                );
+                log.lock().push(Logged::Ended(port));
+                succeeds
+            }
+        }
+    }
+
+    /// What the datapath, and the dataplane around it, do.
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Report(usize),
+        Pause {
+            ms: u8,
+        },
+        FinishReporting,
+        /// The driver fails, and its ends go.
+        DropEnds,
+        /// Shutdown begins: at the root, as a signal or a fatal error starts it, or with the
+        /// bridge's own token, as when management is drained or the bridge dropped.
+        Shutdown {
+            through_root: bool,
+        },
+    }
+
+    #[derive(Debug, Clone)]
+    struct Schedule {
+        dressings: [Dressing; NUM_PORTS as usize],
+        steps: Vec<Step>,
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Schedules;
+
+    impl ValueGenerator for Schedules {
+        type Output = Schedule;
+
+        fn generate<D: Driver>(&self, driver: &mut D) -> Option<Schedule> {
+            let mut dressings = [Dressing {
+                delay_ms: 0,
+                succeeds: true,
+                hangs: false,
+            }; NUM_PORTS as usize];
+            for dressing in &mut dressings {
+                *dressing = Dressing {
+                    delay_ms: driver.gen_u8(Included(&0), Included(&MAX_DELAY_MS))?,
+                    succeeds: driver.produce::<bool>()?,
+                    // rarely, so most schedules still see the taps dressed
+                    hangs: driver.gen_u8(Included(&0), Included(&7))? == 0,
+                };
+            }
+            let len = driver.gen_u8(Included(&0), Included(&MAX_STEPS))?;
+            let steps = (0..len)
+                .map(|_| {
+                    Some(match driver.gen_u8(Included(&0), Included(&5))? {
+                        // reports come most often, as they do
+                        0 | 1 => Step::Report(usize::from(
+                            driver.gen_u8(Included(&0), Included(&(NUM_PORTS - 1)))?,
+                        )),
+                        2 => Step::Pause {
+                            ms: driver.gen_u8(Included(&0), Included(&MAX_DELAY_MS))?,
+                        },
+                        3 => Step::FinishReporting,
+                        4 => Step::DropEnds,
+                        _ => Step::Shutdown {
+                            through_root: driver.produce::<bool>()?,
+                        },
+                    })
+                })
+                .collect::<Option<_>>()?;
+            Some(Schedule { dressings, steps })
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ending {
+        /// The datapath said it had finished, after shutdown began or not.
+        Finished { after_shutdown: bool },
+        /// The driver's ends went without saying so.
+        Dropped,
+    }
+
+    /// What happened, as the datapath and management saw it.
+    #[derive(Debug, Default)]
+    struct Outcome {
+        /// The ports reported, in order, each once, before reporting finished or the ends went.
+        reported: Vec<usize>,
+        /// How reporting ended, if it did before the driver returned.
+        ending: Option<Ending>,
+        shut_down: bool,
+        /// Whether management was told, before shutdown, that the taps were dressed (`Some(true)`)
+        /// or that they will not be (`Some(false)`).
+        settled: Option<bool>,
+        /// Whether management heard how it ended once shutdown had begun, if it had, however long
+        /// the dressings take.
+        settled_on_shutdown: Option<bool>,
+        /// Whether the taps were ever said to be dressed.
+        said_dressed: bool,
+        /// Whether the identities reported were still published until the bridge's own token
+        /// was cancelled.
+        identities_held: bool,
+        log: Vec<Logged>,
+        published: Vec<bool>,
+    }
+
+    /// The datapath's ends, as the bridge makes them, with only what reporting needs.
+    fn datapath_ends() -> (DatapathEnds, mpsc::Receiver<Report>) {
+        let (ports, reports) = mpsc::channel(usize::from(NUM_PORTS) + 1);
+        let finished = ports.clone().try_reserve_owned().unwrap();
+        let ends = DatapathEnds {
+            ports: HashMap::new(),
+            reporting: Some(Reporting { ports, finished }),
+            links: HashMap::new(),
+        };
+        (ends, reports)
+    }
+
+    /// Whether a dressing that never ends was reached, or may yet be.
+    fn hangs(schedule: &Schedule, reported: &[usize]) -> bool {
+        reported.iter().any(|port| schedule.dressings[*port].hangs)
+    }
+
+    /// Wait, as management does, to hear how dressing the taps went.
+    async fn hear(dressed: &mut watch::Receiver<bool>, hung: bool, outcome: &mut Outcome) {
+        if outcome.shut_down {
+            // the watch closes, whether or not it turned true first
+            outcome.settled_on_shutdown = Some(
+                tokio::time::timeout(Duration::from_secs(3600), dressed.wait_for(|_| false))
+                    .await
+                    .is_ok(),
+            );
+        } else if !hung {
+            // however long the dressings take, management hears how it ended
+            let settled = tokio::time::timeout(
+                Duration::from_secs(3600),
+                dressed.wait_for(|dressed| *dressed),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("management never heard whether the taps are dressed"))
+            .map(|dressed| *dressed);
+            outcome.settled = Some(settled.is_ok());
+        }
+    }
+
+    fn run(schedule: &Schedule) -> Outcome {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (ends, reports) = datapath_ends();
+            let mut ends = Some(ends);
+            let (published_tx, published_rx): (HashMap<_, _>, Vec<_>) = (0..usize::from(NUM_PORTS))
+                .map(|port| {
+                    let (tx, rx) = watch::channel(None);
+                    ((name(port), tx), rx)
+                })
+                .unzip();
+            let (dressed_tx, mut dressed) = watch::channel(false);
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let taps = FakeTaps {
+                dressings: schedule.dressings,
+                dressed: dressed.clone(),
+                log: log.clone(),
+            };
+            let root = CancellationToken::new();
+            let cancel = CancellationToken::new();
+            let bridge = tokio::spawn(dress_taps(
+                taps,
+                reports,
+                published_tx,
+                dressed_tx,
+                root.clone(),
+                cancel.clone(),
+            ));
+
+            let mut outcome = Outcome::default();
+            for step in &schedule.steps {
+                match *step {
+                    Step::Report(port) => {
+                        // each port is reported once, and only while the ends are there to say so
+                        if let Some(ends) = &ends
+                            && ends.reporting.is_some()
+                            && !outcome.reported.contains(&port)
+                        {
+                            ends.report(identity(port));
+                            outcome.reported.push(port);
+                        }
+                    }
+                    Step::Pause { ms } => {
+                        tokio::time::sleep(Duration::from_millis(u64::from(ms))).await;
+                    }
+                    Step::FinishReporting => {
+                        if let Some(ends) = &mut ends
+                            && ends.reporting.is_some()
+                        {
+                            ends.finish_reporting();
+                            outcome.ending = Some(Ending::Finished {
+                                after_shutdown: outcome.shut_down,
+                            });
+                        }
+                    }
+                    Step::DropEnds => {
+                        if ends.take().is_some() && outcome.ending.is_none() {
+                            outcome.ending = Some(Ending::Dropped);
+                        }
+                    }
+                    Step::Shutdown { through_root } => {
+                        if through_root {
+                            root.cancel();
+                        } else {
+                            cancel.cancel();
+                        }
+                        outcome.shut_down = true;
+                    }
+                }
+            }
+            // the driver returns
+            if ends.take().is_some() && outcome.ending.is_none() {
+                outcome.ending = Some(Ending::Dropped);
+            }
+            hear(
+                &mut dressed,
+                hangs(schedule, &outcome.reported),
+                &mut outcome,
+            )
+            .await;
+            // Whatever happened, what was reported stays published until the bridge goes: LLDP
+            // keeps advertising through the drain.
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            outcome.identities_held =
+                cancel.is_cancelled() || published_rx.iter().all(|rx| rx.has_changed().is_ok());
+            cancel.cancel();
+            tokio::time::timeout(Duration::from_secs(3600), bridge)
+                .await
+                .unwrap_or_else(|_| panic!("the bridge did not stop once its token was cancelled"))
+                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+            outcome.said_dressed = *dressed.borrow();
+            outcome.log = log.lock().clone();
+            outcome.published = published_rx
+                .iter()
+                .map(|rx| rx.borrow().is_some())
+                .collect();
+            outcome
+        })
+    }
+
+    #[test]
+    fn the_taps_are_said_to_be_dressed_only_when_they_are() {
+        bolero::check!()
+            .with_generator(Schedules)
+            .cloned()
+            .for_each(|schedule: Schedule| {
+                let outcome = run(&schedule);
+                let context = || format!("{schedule:#?}\n{outcome:#?}");
+
+                // one tap at a time, in the order their ports were reported, each to the end
+                let mut expected = Vec::new();
+                for port in &outcome.reported {
+                    expected.extend([Logged::Started(*port), Logged::Ended(*port)]);
+                }
+                assert!(
+                    expected.starts_with(&outcome.log),
+                    "the taps were not dressed one at a time in report order\n{}",
+                    context()
+                );
+                for (port, published) in outcome.published.iter().enumerate() {
+                    if outcome.log.contains(&Logged::Started(port)) {
+                        assert!(
+                            *published,
+                            "dp{port} was dressed but not published\n{}",
+                            context()
+                        );
+                    }
+                }
+                assert!(
+                    outcome.identities_held,
+                    "the reported identities were withdrawn before the bridge went\n{}",
+                    context()
+                );
+
+                let finished = outcome.ending
+                    == Some(Ending::Finished {
+                        after_shutdown: false,
+                    });
+                if !finished {
+                    assert!(
+                        !outcome.said_dressed,
+                        "the taps were said to be dressed although {}\n{}",
+                        if outcome.ending == Some(Ending::Dropped) {
+                            "reporting never finished"
+                        } else {
+                            "the dataplane was shutting down"
+                        },
+                        context()
+                    );
+                }
+                if outcome.shut_down {
+                    assert_eq!(
+                        outcome.settled_on_shutdown,
+                        Some(true),
+                        "management was left waiting after shutdown began\n{}",
+                        context()
+                    );
+                    return;
+                }
+                if hangs(&schedule, &outcome.reported) {
+                    // a dressing that never ends holds the answer back until shutdown, as it must
+                    return;
+                }
+                // with no shutdown, every reported tap is dressed, and management hears the end
+                assert_eq!(
+                    outcome.settled,
+                    Some(finished),
+                    "management heard the wrong thing\n{}",
+                    context()
+                );
+                if finished {
+                    assert_eq!(
+                        outcome.log,
+                        expected,
+                        "the taps were said to be dressed before all of them were\n{}",
+                        context()
+                    );
+                }
+            });
+    }
+}
+
 #[cfg(test)]
 mod test {
     // The bridge itself, against a real kernel.
