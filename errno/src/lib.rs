@@ -19,6 +19,9 @@
     unsafe_code
 )]
 
+#[doc(hidden)]
+pub mod coverage_scratch;
+
 /// No error, operation succeeded
 pub const SUCCESS: i32 = 0;
 ///  Not super-user
