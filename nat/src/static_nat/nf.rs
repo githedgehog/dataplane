@@ -521,8 +521,8 @@ pub(crate) fn translate_flow_key(
     if !nat_src && !nat_dst {
         return Some(*key);
     }
-    let VpcDiscriminant::VNI(src_vni) = key.src_vpcd()?;
-    let VpcDiscriminant::VNI(dst_vni) = dst_vpcd;
+    let src_vni = Vni::try_from(key.src_vpcd()?).ok()?;
+    let dst_vni = Vni::try_from(dst_vpcd).ok()?;
     let table = nat_tables.get_table(src_vni)?;
     let plan = StaticNatPlan::new(
         table,

@@ -709,6 +709,7 @@ impl Display for FibKey {
         match self {
             FibKey::Id(vrfid) => write!(f, "vrfid: {vrfid}")?,
             FibKey::Secondary(VpcDiscriminant::VNI(vni)) => write!(f, "vni: {vni:?}")?,
+            FibKey::Secondary(VpcDiscriminant::LoadBalancer(id)) => write!(f, "lb: {id}")?,
         }
         Ok(())
     }

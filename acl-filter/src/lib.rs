@@ -8,7 +8,7 @@ use net::flows::FlowInfo;
 use net::flows::FlowStatus;
 use net::headers::{Headers, Net, NetExt, Transport, TryHeaders, TryIp, UpperLayerProto};
 use net::ip::NextHeader;
-use net::packet::{DoneReason, Packet, PacketMeta, VpcDiscriminant};
+use net::packet::{DoneReason, Packet, PacketMeta};
 use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use pipeline::{NetworkFunction, PipelineData};
@@ -198,8 +198,10 @@ impl<Buf: PacketBufferMut> TryFrom<&Packet<Buf>> for PacketSummary {
             debug!("Missing source or destination VPC discriminant, dropping packet");
             return Err(DoneReason::Unroutable);
         };
-        let VpcDiscriminant::VNI(src_vni) = src_vpcd;
-        let VpcDiscriminant::VNI(dst_vni) = dst_vpcd;
+        let (Ok(src_vni), Ok(dst_vni)) = (Vni::try_from(src_vpcd), Vni::try_from(dst_vpcd)) else {
+            debug!("A load balancer as source or destination has no ACLs yet, dropping packet");
+            return Err(DoneReason::Unroutable);
+        };
 
         let Some((_eth, net, transport)) = packet
             .headers()

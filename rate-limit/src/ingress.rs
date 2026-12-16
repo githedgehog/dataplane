@@ -11,7 +11,7 @@ use lpm::prefix::with_ports::KeyPort;
 use match_action::{Erased, ExactSpec, MatchKey};
 use net::buffer::PacketBufferMut;
 use net::ip::NextHeader;
-use net::packet::{Packet, VpcDiscriminant};
+use net::packet::Packet;
 use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -109,7 +109,7 @@ impl Classify for IngressRules {
     const BILLING: Billing = Billing::OuterIp;
 
     fn classify<Buf: PacketBufferMut>(&self, packet: &Packet<Buf>) -> Option<RuleIndex> {
-        let VpcDiscriminant::VNI(src_vni) = packet.meta().src_vpcd?;
+        let src_vni = Vni::try_from(packet.meta().src_vpcd?).ok()?;
         let Fields {
             proto,
             source,

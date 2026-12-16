@@ -896,7 +896,10 @@ mod contract {
 
     impl TypeGenerator for FlowKey {
         fn generate<D: bolero::Driver>(driver: &mut D) -> Option<Self> {
-            let src_vpcd = driver.produce();
+            // sources are always VNIs: a load balancer is never one
+            let src_vpcd = driver
+                .produce::<crate::vxlan::Vni>()
+                .map(crate::packet::VpcDiscriminant::from_vni);
             let addrs = FlowAddrs::generate(driver)?;
             let proto_key_info = super::IpProtoKey::generate(driver)?;
             Some(FlowKey::new(src_vpcd, addrs, proto_key_info))

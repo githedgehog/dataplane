@@ -67,9 +67,11 @@ impl CookieInput {
         let (src_port, dst_port) = conn
             .ports()
             .map_or((0, 0), |(src, dst)| (src.get(), dst.get()));
-        // The VNI takes 24 bits: bit 32 tells a VPC from no VPC
+        // The VNI takes 24 bits, a load-balancer id 31: bit 32 tells a VPC from no VPC, and bit 33
+        // a load balancer from a VPC
         let vpc = match conn.src_vpcd() {
             Some(VpcDiscriminant::VNI(vni)) => 1 << 32 | u64::from(vni.as_u32()),
+            Some(VpcDiscriminant::LoadBalancer(id)) => 1 << 33 | u64::from(id.as_u32()),
             None => 0,
         };
         let mut words = [

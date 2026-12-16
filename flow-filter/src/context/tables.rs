@@ -122,11 +122,9 @@ fn proto_mask(proto: L4Protocol) -> MaskSpec<NextHeader> {
     }
 }
 
-/// The VNI that keys the tables.
-fn key_vni(vpcd: VpcDiscriminant) -> Vni {
-    match vpcd {
-        VpcDiscriminant::VNI(vni) => vni,
-    }
+/// The VNI that keys the tables, `None` for a load balancer: the tables hold no rules for one
+fn key_vni(vpcd: VpcDiscriminant) -> Option<Vni> {
+    Vni::try_from(vpcd).ok()
 }
 
 /// The destination VPC a stage-1 rule is gated on, or `None` for a rule an ungated lookup reaches.
@@ -739,25 +737,25 @@ impl FlowFilterContext {
         fn route<I: FixedSize>(
             row: &RuleRow<RemoteKey<I>, Verdict>,
             prefix: impl Fn(&PrefixSpec<I>) -> Prefix,
-        ) -> Destination {
-            Destination {
+        ) -> Option<Destination> {
+            Some(Destination {
                 src_vni: row.rule.src_vni.value,
-                dst_vni: key_vni(row.action.dst_vpcd),
+                dst_vni: key_vni(row.action.dst_vpcd)?,
                 prefix: prefix(&row.rule.dst_ip),
                 gated: row.rule.dst_vni.value.0.is_some(),
                 partial: row.rule.proto != proto_mask(L4Protocol::Any)
                     || row.rule.dst_port != PORT_RANGE_WILDCARD,
-            }
+            })
         }
         self.remote_v4
             .rules()
             .iter()
-            .map(|row| route(row, |p| whole(IpAddr::V4(p.value), p.len)))
+            .filter_map(|row| route(row, |p| whole(IpAddr::V4(p.value), p.len)))
             .chain(
                 self.remote_v6
                     .rules()
                     .iter()
-                    .map(|row| route(row, |p| whole(IpAddr::V6(p.value), p.len))),
+                    .filter_map(|row| route(row, |p| whole(IpAddr::V6(p.value), p.len))),
             )
             .collect()
     }
@@ -841,8 +839,10 @@ impl FlowFilterContext {
         src_vpcd: VpcDiscriminant,
         dst_vpcd: VpcDiscriminant,
     ) -> bool {
-        self.tracked_peerings
-            .contains(&(key_vni(src_vpcd), key_vni(dst_vpcd)))
+        match (key_vni(src_vpcd), key_vni(dst_vpcd)) {
+            (Some(src_vni), Some(dst_vni)) => self.tracked_peerings.contains(&(src_vni, dst_vni)),
+            _ => false,
+        }
     }
 
     // Single-key lookup: the readable per-packet oracle used by tests; production runs
@@ -859,8 +859,10 @@ impl FlowFilterContext {
         ports: Option<(NonZero<u16>, NonZero<u16>)>,
         gate: SourceGate,
     ) -> LookupResult {
-        let src_vni = key_vni(src_vpcd);
-        let dst_vni = GateVni::from(dst_vpcd.map(key_vni));
+        let Some(src_vni) = key_vni(src_vpcd) else {
+            return LookupResult::DestinationMiss;
+        };
+        let dst_vni = GateVni::from(dst_vpcd.and_then(key_vni));
         let (src_port, dst_port) = ports.unzip();
         let (src_port, dst_port) = (KeyPort::new(src_port), KeyPort::new(dst_port));
 
@@ -875,10 +877,13 @@ impl FlowFilterContext {
                 }) else {
                     return LookupResult::DestinationMiss;
                 };
+                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
+                    return LookupResult::SourceMiss(verdict.dst_vpcd);
+                };
                 match self.local_v4.lookup(&LocalKey {
                     proto,
                     src_vni,
-                    dst_vni: key_vni(verdict.dst_vpcd),
+                    dst_vni: verdict_vni,
                     src_ip,
                     src_port,
                     gate,
@@ -899,10 +904,13 @@ impl FlowFilterContext {
                 }) else {
                     return LookupResult::DestinationMiss;
                 };
+                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
+                    return LookupResult::SourceMiss(verdict.dst_vpcd);
+                };
                 match self.local_v6.lookup(&LocalKey {
                     proto,
                     src_vni,
-                    dst_vni: key_vni(verdict.dst_vpcd),
+                    dst_vni: verdict_vni,
                     src_ip,
                     src_port,
                     gate,
@@ -938,8 +946,10 @@ impl FlowFilterContext {
         for (i, input) in inputs.iter().enumerate() {
             out[i] = LookupResult::DestinationMiss;
             let proto = input.proto;
-            let src_vni = key_vni(input.src_vpcd);
-            let dst_vni = GateVni::from(input.dst_vpcd.map(key_vni));
+            let Some(src_vni) = key_vni(input.src_vpcd) else {
+                continue; // a load balancer is never a source: leave the DestinationMiss
+            };
+            let dst_vni = GateVni::from(input.dst_vpcd.and_then(key_vni));
             let (src_port, dst_port) = input.ports.unzip();
             let (src_port, dst_port) = (KeyPort::new(src_port), KeyPort::new(dst_port));
             let gate = input.gate;
@@ -1015,10 +1025,14 @@ fn lookup_versioned<I: FixedSize + Copy>(
         for (pos, verdict) in verdicts.iter().enumerate() {
             if let Some(verdict) = verdict {
                 let q = &q_chunk[pos];
+                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
+                    out[i_chunk[pos]] = LookupResult::SourceMiss(verdict.dst_vpcd);
+                    continue;
+                };
                 local_keys.push(LocalKey {
                     proto: q.proto,
                     src_vni: q.src_vni,
-                    dst_vni: key_vni(verdict.dst_vpcd),
+                    dst_vni: verdict_vni,
                     src_ip: q.src_ip,
                     src_port: q.src_port,
                     gate: q.gate,

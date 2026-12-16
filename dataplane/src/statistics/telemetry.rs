@@ -150,8 +150,11 @@ impl Telemetry {
         let labels: Vec<(String, String)> = usage
             .iter()
             .map(|u| {
-                let VpcDiscriminant::VNI(vni) = u.dst_vpcd;
-                (u.protocol.to_string(), vni.as_u32().to_string())
+                let dst_vpc = match u.dst_vpcd {
+                    VpcDiscriminant::VNI(vni) => vni.as_u32().to_string(),
+                    VpcDiscriminant::LoadBalancer(id) => format!("lb-{id}"),
+                };
+                (u.protocol.to_string(), dst_vpc)
             })
             .collect();
         let regions: Vec<MasqueradeRegion<'_>> = usage

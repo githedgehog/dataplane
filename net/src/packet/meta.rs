@@ -17,6 +17,7 @@ use concurrency::sync::Arc;
 use serde::Serialize;
 use std::fmt::Display;
 use std::net::IpAddr;
+use std::num::NonZero;
 use strum_macros::{EnumCount, EnumIter, FromRepr, IntoStaticStr};
 use tracing::error;
 
@@ -38,11 +39,49 @@ impl BridgeDomain {
     }
 }
 
+/// The identifier of a load balancer, unique on this gateway only
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, Ord, PartialOrd, Serialize)]
+pub struct LbId(NonZero<u32>);
+
+impl LbId {
+    /// The largest id: the top bit stays free to tell ids from VNIs in table keys
+    pub const MAX: u32 = (1 << 31) - 1;
+
+    /// Build an id, `None` if `id` is 0 or above [`LbId::MAX`]
+    #[must_use]
+    pub fn new(id: u32) -> Option<Self> {
+        if id > Self::MAX {
+            return None;
+        }
+        NonZero::new(id).map(Self)
+    }
+
+    #[must_use]
+    pub fn as_u32(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl Display for LbId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(any(test, feature = "bolero"))]
+impl bolero::TypeGenerator for LbId {
+    fn generate<D: bolero::Driver>(driver: &mut D) -> Option<Self> {
+        Self::new(driver.produce::<u32>()? % Self::MAX + 1)
+    }
+}
+
 /// A dataplane-level discriminant to identify (traffic pertaining to) a Vpc
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, Ord, PartialOrd, Serialize)]
 #[cfg_attr(any(test, feature = "bolero"), derive(bolero::TypeGenerator))]
 pub enum VpcDiscriminant {
     VNI(Vni),
+    /// A load balancer, which has no network of its own: never a source, and not routable
+    LoadBalancer(LbId),
 }
 
 impl VpcDiscriminant {
@@ -69,6 +108,7 @@ impl TryFrom<VpcDiscriminant> for Vni {
     fn try_from(value: VpcDiscriminant) -> Result<Self, Self::Error> {
         match value {
             VpcDiscriminant::VNI(vni) => Ok(vni),
+            VpcDiscriminant::LoadBalancer(_) => Err(()),
         }
     }
 }
@@ -77,6 +117,7 @@ impl Display for VpcDiscriminant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             VpcDiscriminant::VNI(vni) => write!(f, "VNI({vni})"),
+            VpcDiscriminant::LoadBalancer(id) => write!(f, "LB({id})"),
         }
     }
 }
@@ -339,5 +380,30 @@ impl Drop for PacketMeta {
         if self.done.is_none() {
             error!("Attempted to drop packet with unspecified verdict!");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LbId, VpcDiscriminant};
+    use crate::vxlan::Vni;
+
+    #[test]
+    fn a_load_balancer_id_keeps_the_top_bit_free() {
+        assert_eq!(LbId::new(0), None);
+        assert_eq!(LbId::new(1).map(LbId::as_u32), Some(1));
+        assert_eq!(LbId::new(LbId::MAX).map(LbId::as_u32), Some(LbId::MAX));
+        assert_eq!(LbId::new(LbId::MAX + 1), None);
+    }
+
+    #[test]
+    fn a_load_balancer_has_no_vni() {
+        let lb = VpcDiscriminant::LoadBalancer(LbId::new(7).unwrap());
+        assert_eq!(Vni::try_from(lb), Err(()));
+        assert_eq!(lb.to_string(), "LB(7)");
+
+        let vni = Vni::new_checked(7).unwrap();
+        assert_eq!(Vni::try_from(VpcDiscriminant::from_vni(vni)), Ok(vni));
+        assert_ne!(lb, VpcDiscriminant::from_vni(vni));
     }
 }

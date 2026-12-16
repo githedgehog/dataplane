@@ -203,9 +203,7 @@ impl Display for Annotation<'_> {
             oif = interface(record.oif),
         )?;
         for (side, vpcd) in [("src", record.src_vpcd), ("dst", record.dst_vpcd)] {
-            let vni = vpcd.map(|vpcd| match vpcd {
-                VpcDiscriminant::VNI(vni) => vni,
-            });
+            let vni = vpcd.and_then(|vpcd| Vni::try_from(vpcd).ok());
             let vpc = vpcd.and_then(|vpcd| names.vpc(vpcd));
             write!(f, " {side}_vni={} {side}_vpc={}", OrDash(vni), OrDash(vpc))?;
         }

@@ -320,10 +320,10 @@ impl ConfigProcessor {
         let mut vni_of: HashMap<VpcDiscriminant, u32> = HashMap::new();
         for disc in &all_vpcs {
             id_of.insert(*disc, format!("{disc:?}"));
-            let vni = match disc {
-                vpcmap::VpcDiscriminant::VNI(v) => v.as_u32(),
-            };
-            vni_of.insert(*disc, vni);
+            // a load balancer has no VNI, and is reported with 0 below
+            if let vpcmap::VpcDiscriminant::VNI(v) = disc {
+                vni_of.insert(*disc, v.as_u32());
+            }
         }
 
         // Emit all VPCs

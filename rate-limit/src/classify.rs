@@ -13,7 +13,7 @@ use match_action::{Erased, ExactSpec, MatchKey, PrefixSpec, RangeSpec};
 use net::buffer::PacketBufferMut;
 use net::headers::{Net, Transport, TryHeaders, TryIp, UpperLayerProto};
 use net::ip::{IpAddress, NextHeader};
-use net::packet::{Packet, VpcDiscriminant};
+use net::packet::Packet;
 use net::parse::DeParse;
 use net::tcp::TcpFlags;
 use net::vxlan::Vni;
@@ -232,8 +232,8 @@ impl Classify for PeeringRules {
     const BILLING: Billing = Billing::Ip;
 
     fn classify<Buf: PacketBufferMut>(&self, packet: &Packet<Buf>) -> Option<RuleIndex> {
-        let VpcDiscriminant::VNI(src_vni) = packet.meta().src_vpcd?;
-        let VpcDiscriminant::VNI(dst_vni) = packet.meta().dst_vpcd?;
+        let src_vni = Vni::try_from(packet.meta().src_vpcd?).ok()?;
+        let dst_vni = Vni::try_from(packet.meta().dst_vpcd?).ok()?;
         let Fields {
             proto,
             source,
