@@ -43,6 +43,7 @@ use jiff::tz::TimeZone;
 
 use lpm::prefix::IpPrefix;
 use lpm::trie::{PrefixMapTrie, TrieMap};
+use net::eth::mac::SourceMac;
 use net::interface::InterfaceIndex;
 use net::vxlan::Vni;
 use std::borrow::Cow;
@@ -545,8 +546,14 @@ impl Display for Interface {
             "---".to_string()
         };
         let mtu = self.mtu.map_or_else(|| "--".to_string(), |m| m.to_string());
+        let undressed = if self.mac.is_some_and(SourceMac::is_tap_undressed) {
+            " (temporary)"
+        } else {
+            ""
+        };
+
         let iftype = match self.mac {
-            Some(mac) => format!("{:<16} mac:{mac}", self.iftype.to_string()),
+            Some(mac) => format!("{:<16} mac:{mac}{undressed}", self.iftype.to_string()),
             None => self.iftype.to_string(),
         };
         write!(
