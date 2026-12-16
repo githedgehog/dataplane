@@ -324,7 +324,14 @@ let
   # Smaller LLVM modules reduce peak ThinLTO memory use. Cargo appends
   # RUSTFLAGS after its own flags, so this overrides the release profile
   # for tests and their dependencies.
-  codegen.tests.RUSTFLAGS = [ "-Ccodegen-units=16" ];
+  #
+  # Import fewer functions to reduce repeated ThinLTO work in release tests.
+  # A limit of 25 retains more inlining than zero. Production builds and
+  # benchmarks keep the default.
+  codegen.tests.RUSTFLAGS = [
+    "-Ccodegen-units=16"
+    "-Clink-arg=-Wl,-mllvm,-import-instr-limit=25"
+  ];
   combine-profiles =
     features:
     builtins.foldl' (
