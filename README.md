@@ -127,19 +127,11 @@ Or, if you wish to build in release mode
 just profile=release build-container dataplane
 ```
 
-You can build the FRR container as well
-
-```bash
-just build-container frr.dataplane
-```
-
 Sanitizers work with the container builds too
 
 ```bash
 just sanitize=address,leak profile=checked build-container dataplane
-just sanitize=address,leak profile=checked build-container frr.dataplane
 just sanitize=thread profile=checked build-container dataplane
-just sanitize=thread profile=checked build-container frr.dataplane
 ```
 
 ### Step 5. Push container images
@@ -148,7 +140,6 @@ To build and push a container image to the configured OCI registry
 
 ```bash
 just push-container dataplane
-just push-container frr.dataplane
 ```
 
 By default, images are pushed to `127.0.0.1:30000`.
