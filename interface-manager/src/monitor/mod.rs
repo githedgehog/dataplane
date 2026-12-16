@@ -267,22 +267,11 @@ impl InterfaceMonitor {
         Self { ct, ready }
     }
 
-    /// Whether the monitor is subscribed to link events yet. Before turning true, the monitor
-    /// reports the links that exist as if they had just been added. The kernel reports every link
-    /// change made after it turns true to the monitor, which sends it to its sink.
-    ///
-    /// Closes without turning true once the monitor is dropped before subscribing. [`Self::run`]
-    /// holds the monitor until it returns, so it closes then if `run` was given the only
-    /// reference.
-    #[must_use]
-    pub fn readiness(&self) -> watch::Receiver<bool> {
-        self.ready.subscribe()
-    }
-
-    /// Wait until the monitor is subscribed to link events.
+    /// Wait until the monitor has reported the existing links and is subscribed to link events.
+    /// Tests use it to tell which links will be reported by events rather than by the dump.
     #[cfg(test)]
     pub async fn wait_ready(&self) {
-        let _ = self.readiness().wait_for(|is_ready| *is_ready).await;
+        let _ = self.ready.subscribe().wait_for(|is_ready| *is_ready).await;
     }
 
     /// Convert a netlink message to an `EthEvent` if it is a `NewLink` or `DelLink` message
@@ -707,23 +696,23 @@ mod test {
         let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()));
         let (sink, mut events) = mpsc::channel(100);
         let _monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor.clone(), sink));
-        timeout(Duration::from_secs(5), ifmonitor.wait_ready())
-            .await
-            .expect("monitor not ready in 5 secs");
 
-        // the existing links are reported before the monitor is ready
+        // the existing links are reported, although they don't change
         let mut tap_seen = false;
         let mut lo_seen = false;
-        while let Ok(event) = events.try_recv() {
-            assert_eq!(event.op(), EthEventOp::Add);
-            if *event.name() == name {
-                assert_eq!(event.ifindex(), tap.index());
-                tap_seen = true;
+        timeout(Duration::from_secs(5), async {
+            while !(tap_seen && lo_seen) {
+                let event = events.recv().await.unwrap();
+                assert_eq!(event.op(), EthEventOp::Add);
+                if *event.name() == name {
+                    assert_eq!(event.ifindex(), tap.index());
+                    tap_seen = true;
+                }
+                lo_seen |= event.is_loopback();
             }
-            lo_seen |= event.is_loopback();
-        }
-        assert!(tap_seen, "the existing tap was not reported");
-        assert!(lo_seen, "the loopback was not reported");
+        })
+        .await
+        .unwrap_or_else(|_| panic!("tap reported: {tap_seen}, loopback reported: {lo_seen}"));
 
         ct.cancel();
     }
