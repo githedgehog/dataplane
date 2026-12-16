@@ -75,6 +75,7 @@ jobs:
       miri: "${{ steps.miri.outputs.value }}"
       sanitize: "${{ steps.sanitize.outputs.value }}"
       check_each: "${{ steps.check-each.outputs.value }}"
+      test: "${{ steps.test.outputs.value }}"
       wasm: "${{ steps.wasm.outputs.value }}"
       bolero_test_time_ms: "${{ steps.bolero-test-time.outputs.value }}"
     steps:
@@ -133,6 +134,13 @@ jobs:
         uses: *gate
         with:
           labels: "check-each"
+
+      # Coverage runs most debug tests. Keep the gateway VM tests in the
+      # uninstrumented runs because they require the full gateway image.
+      - id: "test"
+        uses: *gate
+        with:
+          labels: "test/all-profiles"
 
       - id: "profiles"
         uses: *gate
@@ -193,12 +201,15 @@ jobs:
           echo "version=v0-${commit_sha::9}" >> "$GITHUB_OUTPUT"
           echo "ref=${commit_sha}" >> "$GITHUB_OUTPUT"
 
-  check:
-    name: "check/${{ matrix.profile }}"
+  # lint/rust handles debug checks. Release builds still need their own
+  # Clippy, doctest and API documentation checks.
+  test:
+    if: "${{ needs.plan.outputs.test == 'true' }}"
+    name: "test/${{ matrix.profile }}"
     runs-on: "lab"
     needs:
       - plan
-    permissions: &check-perms
+    permissions: &test-perms
       contents: "read"
     env: &ci-env
       USER: "runner"
@@ -240,13 +251,9 @@ jobs:
           cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
-      - name: "fmt"
-        uses: &just "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        with:
-          recipe: "ci::check-fmt"
-
       - name: "clippy"
-        uses: *just
+        if: "${{ matrix.profile != 'debug' }}"
+        uses: &just "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::check-clippy"
           recipe_args: "${{ matrix.profile }}"
@@ -258,6 +265,7 @@ jobs:
           recipe_args: "${{ matrix.profile }}"
 
       - name: "doctest"
+        if: "${{ matrix.profile != 'debug' }}"
         uses: *just
         with:
           recipe: "ci::check-doctest"
@@ -265,6 +273,7 @@ jobs:
 
       # Build API docs so links and cfg declarations cannot rot unnoticed.
       - name: "docs"
+        if: "${{ matrix.profile != 'debug' }}"
         uses: *just
         with:
           recipe: "ci::check-docs"
@@ -293,8 +302,9 @@ jobs:
         with:
           limit-access-to-actor: true
 
-  lint:
-    name: "lint"
+  # Gate image builds on repository policy so they can start while Rust checks run.
+  lint-repo:
+    name: "lint/repo"
     runs-on: "lab"
     permissions:
       contents: "read"
@@ -476,20 +486,86 @@ jobs:
 
       - *tmate
 
-  # Flag the advisories already on the base, for which the lint job only emits warnings. Neither
-  # "build" nor "summary" (the required check) depends on this job, so that these advisories do
-  # not block unrelated changes.
+  # Optional jobs need a prerequisite that runs even when the test matrix is skipped.
+  lint-rust:
+    name: "lint/rust"
+    runs-on: "lab"
+    permissions:
+      contents: "read"
+    env:
+      USER: "runner"
+      JUST_VARS: "" # The just action reads this under `set -u`.
+    steps:
+      - *checkout
+      - *nix-setup
+
+      # Run every check, then fail the job if any check failed.
+      - name: "fmt"
+        id: "fmt"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "ci::check-fmt"
+
+      - name: "clippy"
+        id: "clippy"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "ci::check-clippy"
+          recipe_args: "debug"
+
+      - name: "doctest"
+        id: "doctest"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "ci::check-doctest"
+          recipe_args: "debug"
+
+      - name: "docs"
+        id: "docs"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "ci::check-docs"
+          recipe_args: "debug"
+
+      - name: "Flag any lint failures"
+        if: always()
+        env:
+          OUTCOMES: |-
+            fmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            doctest=${{ steps.doctest.outcome }}
+            docs=${{ steps.docs.outcome }}
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS='=' read -r name outcome; do
+            [ -z "${name}" ] && continue
+            if [ "${outcome}" != "success" ] && [ "${outcome}" != "skipped" ]; then
+              echo "::error::${name} failed (outcome=${outcome})"
+              status=1
+            fi
+          done <<<"${OUTCOMES}"
+          exit "${status}"
+
+      - *verify-clean-tree
+      - *tmate
+
+  # Report existing advisories separately so they cannot block unrelated PRs.
   advisories:
     name: "advisories"
     runs-on: "ubuntu-latest"
     needs:
-      - lint
-    if: "${{ !cancelled() && needs.lint.outputs.known-advisories != '' }}"
+      - lint-repo
+    if: "${{ !cancelled() && needs.lint-repo.outputs.known-advisories != '' }}"
     permissions: {}
     steps:
       - name: "Flag advisories from the base"
         env:
-          KNOWN: "${{ needs.lint.outputs.known-advisories }}"
+          KNOWN: "${{ needs.lint-repo.outputs.known-advisories }}"
         run: |
           set -euo pipefail
           while read -r id crate; do
@@ -503,7 +579,7 @@ jobs:
     needs:
       - plan
       - version
-      - lint
+      - lint-repo
     permissions:
       contents: "read"
       packages: "write" # nix-setup logs into ghcr.io; this job pushes images via `just push-container`
@@ -538,8 +614,8 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - check
-    permissions: *check-perms
+      - lint-rust
+    permissions: *test-perms
     env: *ci-env
     strategy:
       fail-fast: false
@@ -564,8 +640,8 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - check
-    permissions: *check-perms
+      - lint-rust
+    permissions: *test-perms
     env: *ci-env
     steps:
       - *checkout
@@ -579,7 +655,7 @@ jobs:
   coverage:
     name: "coverage/${{ matrix.profile }}"
     runs-on: "lab"
-    # Start baseline coverage immediately; deep jobs wait for cheap checks first.
+    # Coverage depends only on the plan and can run alongside both lint jobs.
     needs:
       - plan
     permissions:
@@ -689,12 +765,12 @@ jobs:
 
   miri:
     if: "${{ needs.plan.outputs.miri == 'true' }}"
-    name: "check/miri/${{ matrix.cpu }}"
+    name: "test/miri/${{ matrix.cpu }}"
     runs-on: "lab"
     needs:
       - plan
-      - check
-    permissions: *check-perms
+      - lint-rust
+    permissions: *test-perms
     env:
       USER: "runner"
     strategy:
@@ -760,8 +836,8 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - check
-    permissions: *check-perms
+      - lint-rust
+    permissions: *test-perms
     env: *ci-env
     steps:
       - *checkout
@@ -778,9 +854,9 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - check
+      - lint-rust
       - wasm
-    permissions: *check-perms
+    permissions: *test-perms
     # The anchor, not a copy of it: `cross-test` starts n-vm containers, so it
     # needs `N_VM_HOST_SHARE_DIR` like every other job that runs tests. A
     # literal copy here is how it went missing -- unset, the bind sources stay
@@ -839,8 +915,8 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - check
-    permissions: *check-perms
+      - lint-rust
+    permissions: *test-perms
     env: *ci-env
     steps:
       - *checkout
@@ -926,16 +1002,17 @@ jobs:
     runs-on: "ubuntu-latest"
     needs:
       - build
-      - check
       - concurrency
       - coverage
       - cross
-      - lint
+      - lint-repo
+      - lint-rust
       - miri
       # Include prerequisites so dependent skips cannot hide their failures.
       - plan
       - check_each
       - sanitize
+      - test
       - version
       - vlab
       - wasm

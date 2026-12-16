@@ -1077,14 +1077,20 @@ check-lint-wiring:
         failures=$(( failures + 1 ))
     done < <(just --dump --dump-format json | jq -r '.recipes.lint.dependencies[].recipe')
 
-    # Every lint step is `continue-on-error`, so a step the aggregator does not
-    # read cannot fail the run.
+    # With continue-on-error, the job must check each lint step's outcome.
+    # Require at least one step ID so a renamed job prefix cannot bypass this check.
     declare id
+    declare -i ids=0
     while read -r id; do
+        ids=$(( ids + 1 ))
         grep -qF "steps.${id}.outcome" "${wf}" && continue
         >&2 echo "::error::${wf} runs ${id} but never reads its outcome"
         failures=$(( failures + 1 ))
-    done < <(yq -r '.jobs.lint.steps[] | select(.id) | .id' "${wf}")
+    done < <(yq -r '.jobs | to_entries[] | select(.key | startswith("lint-")) | .value.steps[] | select(.id) | .id' "${wf}")
+    if [ "${ids}" -eq 0 ]; then
+        >&2 echo "::error::found no steps in ${wf}'s lint-* jobs"
+        failures=$(( failures + 1 ))
+    fi
 
     if [ "${failures}" -ne 0 ]; then
         exit 1
