@@ -36,8 +36,8 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 ### Main steps
 
 1. Plan jobs from the event and `ci:+` labels
-2. Run lint, debug checks, and debug coverage on pull requests
-3. Run expensive profiles and specialized jobs on labeled or deep runs
+2. Run `lint/repo`, `lint/rust` and debug coverage on pull requests
+3. Run additional tests and specialized jobs according to the plan
 4. Build and push containers required by VLAB/HLAB
 5. Aggregate required results in the `Summary` job
 6. Publish release artifacts and bump fabricator on tag pushes
@@ -57,7 +57,7 @@ Production artifacts are produced via nix builds in a separate CI workflow.
   not run it either.  It tests this branch's head while the queue tests the
   result of merging it, so a green run here can still fail in the queue if
   `main` moved underneath it
-- `ci:+test/all-profiles` - Add release and fuzz checks plus fuzz coverage
+- `ci:+test/all-profiles` - Add `test/debug`, `test/release` and `coverage/checked`
 - `ci:+sanitize` - Run address and thread sanitizer tests
 - `ci:+check-each` - Check each workspace package independently (all targets)
 - `ci:+miri` - Run Miri checks
@@ -101,8 +101,12 @@ If those queue failures stop being rare, the phasing is worth revisiting.
 
 ### Job matrix
 
-- Checks: `debug` by default; `release` and `fuzz` on deep runs
-- Coverage: `debug` by default; `fuzz` on deep runs
+- `lint/repo` checks repository policy and workflows on every run. Image builds wait for it.
+- `lint/rust` runs formatting, Clippy, doctests and API docs on every run.
+  Sanitizers, Miri, cross builds, concurrency tests, check-each and WASM wait for it.
+- `coverage/debug` runs on every PR and skips the gateway VM tests.
+- Pushes, the merge queue, manual runs and PRs labeled `ci:+merge-ready` or
+  `ci:+test/all-profiles` also run `coverage/checked`, `test/debug` and `test/release`.
 - Miri: required on deep runs; opt-in on pull requests with `ci:+miri`
 - Containers: debug/release for dataplane (FRR included); release for validator
 - VLAB configurations: spine-leaf fabric mode, L2VNI/L3VNI VPC modes,

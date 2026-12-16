@@ -20,35 +20,10 @@ cores := "10"
 # Export this limit to nested `just` invocations.
 export NEXTEST_TEST_THREADS := cores
 
-# What a ThinLTO profile may use, which is not the same question as how many cores there are.
-#
-# `cores` becomes `NIX_BUILD_CORES`, which crane turns into `CARGO_BUILD_JOBS`, so it also sets
-# how many `rustc` link steps may be in flight -- and in a profile carrying `lto = "thin"` plus
-# `-Clinker-plugin-lto`, every one of those spawns an `ld.lld` that ThinLTOs the whole program,
-# Rust and DPDK together. `tests.all` archives 65 binaries, so the peak is set by how many of
-# those links overlap, not by how much work there is in total.
-#
-# Measured building `tests.all` at `profile=release`, summing the resident size of every
-# compiler and linker process once every two seconds:
-#
-#     cores=10   25.93 GiB   28 procs   367s      <- over budget
-#     cores=6    19.75 GiB   16 procs   472s      <- 99% of budget
-#     cores=4    14.29 GiB   12 procs   585s
-#     cores=2     9.34 GiB    6 procs   924s
-#
-# The runner gets 20 GiB in its own cgroup. `cores=10` is what killed `check/release`: the
-# runner stopped answering inside the `test` step twice, at 21 and 32 minutes, the second time
-# with no other job on the lab, and no log survived either time. At the peak seven `ld.lld`
-# processes were resident at once, the largest 3.68 GiB.
-#
-# `cores=4` is the largest value with real headroom, and it costs about 60% more wall time on
-# that derivation than `cores=10` did.
-#
-# Changing this forks nothing: `--cores` is deliberately outside the derivation hash, and
-# `nix path-info --derivation` returns the same `.drv` at 10, 4 and 1. It is a scheduling knob,
-# not a build input.
-#
-# Those numbers predate the test archive bounding its own links; see `release_test_cores`.
+# Without a link limit, each Cargo job can launch a memory-intensive
+# ThinLTO link. Four jobs peaked at 14 GiB in local tests, below CI's 20 GiB limit.
+# Release tests cap links separately (see release_test_cores).
+# Changing --cores leaves the Nix derivation hash unchanged.
 lto_cores := "4"
 
 # Release test archives cap ThinLTO at two links with five threads each
