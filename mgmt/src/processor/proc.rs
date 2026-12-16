@@ -137,11 +137,6 @@ pub struct ConfigProcessorParams {
 
     /// The state of the ports and their pluggable modules, as the dataplane last gathered it.
     pub ports: tokio::sync::watch::Receiver<PortsSnapshot>,
-
-    /// Whether the taps of the ports have been dressed with their port's MAC and MTU, or failed to
-    /// be. The router config is built from the taps as the kernel has them, so configs other than
-    /// the blank one are only applied once this is true, and are refused if it closes before.
-    pub taps_dressed: tokio::sync::watch::Receiver<bool>,
 }
 
 impl ConfigProcessor {
@@ -689,47 +684,6 @@ fn apply_device_config(device: &DeviceConfig) -> ConfigResult {
     Ok(())
 }
 
-/// Wait until the taps are dressed: see [`ConfigProcessorParams::taps_dressed`].
-///
-/// # Errors
-///
-/// Fails if the taps will not be dressed: the datapath stopped before reporting all its ports, or
-/// the dataplane is shutting down.
-async fn wait_for_taps_dressed(
-    taps_dressed: &mut tokio::sync::watch::Receiver<bool>,
-    genid: GenId,
-) -> ConfigResult {
-    /// How often to say that a config is still waiting, so that a datapath that never brings
-    /// its ports up is visible.
-    const NAG_INTERVAL: clock::Duration = clock::Duration::from_secs(10);
-
-    if *taps_dressed.borrow() {
-        return Ok(());
-    }
-    info!("Waiting for the taps to be dressed before applying config {genid}...");
-    let started = clock::now();
-    loop {
-        match tokio::time::timeout(NAG_INTERVAL, taps_dressed.wait_for(|dressed| *dressed)).await {
-            Ok(Ok(_)) => break,
-            Ok(Err(_)) => {
-                let msg = format!(
-                    "the taps will not be dressed, so config {genid} cannot be applied: the \
-                         datapath stopped before reporting all its ports, or the dataplane is \
-                         shutting down"
-                );
-                error!("{msg}");
-                return Err(ConfigError::InternalFailure(msg));
-            }
-            Err(_) => warn!(
-                "Config {genid} has been waiting for the taps to be dressed for {}s",
-                clock::elapsed(started).as_secs()
-            ),
-        }
-    }
-    info!("The taps are dressed: applying config {genid}");
-    Ok(())
-}
-
 impl ConfigProcessor {
     /// Main method to apply a config
     async fn apply_gw_config(&mut self, config: Arc<ValidatedGwConfig>) -> Result<(), ConfigError> {
@@ -768,11 +722,6 @@ impl ConfigProcessor {
             info!("Successfully applied config for genid {genid}");
             return Ok(());
         }
-
-        /* The router config is built from the taps as the kernel has them. Wait until they are
-        dressed with their port's MAC and MTU, so that dressing cannot change them while, or after,
-        the config is built from them. */
-        wait_for_taps_dressed(&mut self.proc_params.taps_dressed, genid).await?;
 
         /* lock the CPI to prevent updates on the routing db */
         let _guard = router_ctl
