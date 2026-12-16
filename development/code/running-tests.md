@@ -82,6 +82,11 @@ For a fast inner loop, skip the recipe and use the dev shell directly:
 cargo clippy --all-targets
 ```
 
+Every PR runs `lint/rust` and `coverage/debug`. Coverage skips the gateway
+VM tests. To run them before entering the merge queue, add
+`ci:+test/all-profiles` or `ci:+merge-ready` to your PR. Both labels enable
+`test/debug` and `test/release`.
+
 ## Code Coverage (llvm-cov)
 
 The nix-shell also ships with [cargo llvm-cov] for collecting
