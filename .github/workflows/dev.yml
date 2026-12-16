@@ -513,7 +513,6 @@ jobs:
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
         nix-target:
-          - frr.dataplane
           - dataplane
           - validator
         # TODO: enable cfi and safe-stack on release when possible
@@ -800,15 +799,11 @@ jobs:
           - "musl"
         target:
           - "dataplane"
-          - "frr.dataplane"
-        exclude:
-         - target: "frr.dataplane"
-           libc: "gnu"
 
     steps:
       - *checkout
       - *nix-setup
-      # Emulate the two aarch64 musl dataplane builds before merge.
+      # Run the BlueField-3 musl tests under qemu-user.
       - name: "test"
         if: >-
           ${{
@@ -984,7 +979,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # used to run go fmt after patching dp/frr versions in the fabricator
+      # Format Fabricator's versions.go after updating DataplaneVersion.
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
