@@ -87,16 +87,14 @@ impl Udp {
         }
     }
 
-    /// The length of the packet (including the 8-byte udp header).
+    /// The declared UDP datagram length in bytes, including the 8-byte header.
     ///
-    /// No attempt is made to ensure this value is correct (you can't always trust the packet).
+    /// The parser enforces [`Udp::MIN_LENGTH`] but does not check whether the
+    /// declared length matches the available data.
     #[must_use]
     pub fn length(&self) -> NonZero<u16> {
-        // safety: safety ensured by constructors
-        #[allow(unsafe_code)]
-        unsafe {
-            NonZero::new_unchecked(self.0.length)
-        }
+        debug_assert!(self.0.length >= Udp::MIN_LENGTH.get());
+        NonZero::new(self.0.length).unwrap_or_else(|| unreachable!())
     }
 
     /// Set the source port.
@@ -111,12 +109,11 @@ impl Udp {
         self
     }
 
-    /// Set the length of the udp packet (includes the udp header length of eight bytes).
+    /// Set the UDP datagram length in bytes, including the header.
     ///
     /// # Safety
     ///
-    /// If you set the length to zero (or anything less than [`Udp::MIN_LENGTH`]) then this is sure
-    /// to be unsound.
+    /// The caller must pass a length of at least [`Udp::MIN_LENGTH`].
     #[allow(unsafe_code)]
     pub unsafe fn set_length(&mut self, length: NonZero<u16>) -> &mut Self {
         debug_assert!(
@@ -179,6 +176,9 @@ pub enum UdpParseError {
     /// Zero is not a legal udp port
     #[error("zero destination port")]
     ZeroDestinationPort,
+    /// The declared UDP length is shorter than the header.
+    #[error("udp length {0} is shorter than the {min} byte udp header", min = Udp::MIN_LENGTH)]
+    LengthTooShort(u16),
 }
 
 impl Parse for Udp {
@@ -209,6 +209,11 @@ impl Parse for Udp {
         }
         if inner.destination_port == 0 {
             return Err(ParseError::Invalid(UdpParseError::ZeroDestinationPort));
+        }
+        if inner.length < Udp::MIN_LENGTH.get() {
+            return Err(ParseError::Invalid(UdpParseError::LengthTooShort(
+                inner.length,
+            )));
         }
         Ok((Self(inner), consumed))
     }
@@ -316,6 +321,11 @@ mod test {
                         assert_eq!(slice[2..=3], [0, 0]);
                         return;
                     }
+                    Err(ParseError::Invalid(UdpParseError::LengthTooShort(length))) => {
+                        assert!(length < Udp::MIN_LENGTH.get());
+                        assert_eq!(slice[4..=5], length.to_be_bytes());
+                        return;
+                    }
                     Err(ParseError::BufferTooLong(_)) => unreachable!(),
                 };
                 let mut slice2 = [0u8; 8];
@@ -360,6 +370,11 @@ mod test {
                         }
                         Err(ParseError::Invalid(UdpParseError::ZeroDestinationPort)) => {
                             assert_eq!(slice[2..=3], [0, 0]);
+                            return;
+                        }
+                        Err(ParseError::Invalid(UdpParseError::LengthTooShort(length))) => {
+                            assert!(length < Udp::MIN_LENGTH.get());
+                            assert_eq!(slice[4..=5], length.to_be_bytes());
                             return;
                         }
                         Err(ParseError::BufferTooLong(_)) => unreachable!(),
@@ -409,5 +424,21 @@ mod test {
                     .unwrap_or_else(|e| unreachable!("{e:?}", e = e));
                 assert_eq!(source_bytes, target_bytes);
             });
+    }
+
+    #[test]
+    fn length_shorter_than_the_header_is_rejected() {
+        for length in 0..Udp::MIN_LENGTH.get() {
+            let mut bytes = [0u8; MIN_LENGTH_USIZE];
+            bytes[0..2].copy_from_slice(&1234u16.to_be_bytes());
+            bytes[2..4].copy_from_slice(&5678u16.to_be_bytes());
+            bytes[4..6].copy_from_slice(&length.to_be_bytes());
+            match Udp::parse(&bytes) {
+                Err(ParseError::Invalid(UdpParseError::LengthTooShort(got))) => {
+                    assert_eq!(got, length);
+                }
+                other => unreachable!("length {length}: {other:?}"),
+            }
+        }
     }
 }
