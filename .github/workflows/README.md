@@ -10,6 +10,7 @@ management, and validate changes before they are merged.
 - [Linting and Validation Workflows](#linting-and-validation-workflows-for-pull-requests)
 - [Dependency Management](#dependency-management)
 - [Version Management](#version-management)
+- [Fuzzing](#fuzzing)
 - [License and Security Scanning](#license-and-security-scanning)
 - [Merge Control](#merge-control)
 
@@ -64,7 +65,7 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 - `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
 - `ci:+fuzz` - Set a four-second Bolero time cap; iteration limits still apply
-- `ci:+fuzz/campaign` - Run a coverage-guided fuzz campaign
+- `ci:+fuzz/campaign` - Run a [coverage-guided fuzz campaign](#fuzzing)
   on this PR. A failure also fails `Summary`. Pushes, the merge queue and
   `ci:+merge-ready` alone do not trigger this job.
 - `ci:+cross` - Build all cross-platform containers
@@ -211,6 +212,28 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 
 - `new_version` - Explicit version string (e.g. `0.15.0`). If not provided,
   the minor version is bumped automatically.
+
+---
+
+## Fuzzing
+
+### Fuzz Campaign (`fuzz.yml`)
+
+#### Purpose
+
+Grow the shared corpus on `main` so labeled PRs can reuse it. A PR
+saves its own inputs in a separate cache. Before saving, `just ci::fuzz-prune`
+drops inputs for tests missing from the archive. The workflow uploads
+crash inputs and the JUnit report as `fuzz-findings`.
+
+#### Triggers
+
+- Saturdays at 09:00 UTC
+- Manual dispatch (`workflow_dispatch`)
+
+#### Manual dispatch options
+
+- `time` - libFuzzer budget for each property (default `60s`)
 
 ---
 

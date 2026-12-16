@@ -254,7 +254,9 @@ guests to keep libtest's 60-second warning out of the counts.
 #### CI campaigns
 
 Add `ci:+fuzz/campaign` to a PR to run the `fuzz` job. It uploads crash inputs
-and the JUnit report as `fuzz-findings`.
+and the JUnit report as `fuzz-findings`. The weekly campaign on `main` seeds
+the shared corpus. Each PR saves its own inputs in a separate cache.
+See the [workflow guide](../../.github/workflows/README.md#fuzzing).
 
 ### Sanitizers
 

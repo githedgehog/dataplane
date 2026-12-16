@@ -854,6 +854,16 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
     trap 'rm -f "${tool_config}"' EXIT
     printf '[profile.fuzz]\nslow-timeout = { period = "%ds", terminate-after = 1 }\n' "${deadline}" > "${tool_config}"
 
+    # List tests before running them so ci::fuzz-prune keeps inputs for
+    # tests skipped by an interrupted run. Match the wrapper's slug function.
+    cargo nextest list \
+        --profile fuzz \
+        --archive-file "${archive}" \
+        --workspace-remap "${root}" \
+        --message-format oneline \
+        | LC_ALL=C awk '{ b = $1; t = $2; gsub(/[^A-Za-z0-9_.-]/, "_", b); gsub(/[^A-Za-z0-9_.-]/, "_", t); print b "/" t }' \
+        > "${campaign_root}/.tests"
+
     declare -i status=0
     cargo nextest run \
         --profile fuzz \
