@@ -8,6 +8,7 @@
 //! the taps remains a driver task.
 
 use concurrency::sync::Arc;
+use futures::TryStreamExt;
 use net::eth::mac::SourceMac;
 use net::interface::{InterfaceIndex, InterfaceName, Mtu};
 
@@ -20,6 +21,7 @@ use rtnetlink::packet_route::link::{
 };
 use rtnetlink::sys::{AsyncSocket, Socket};
 
+use std::collections::HashMap;
 use std::fmt::Display;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
@@ -53,6 +55,8 @@ pub struct EthEvent {
     mtu: Option<Mtu>,
 }
 impl EthEvent {
+    /// Create an event object. Operation defaults to [`EthEventOp::Add`],
+    /// but it can be changed calling [`Self::set_op()`] on the returned object.
     #[must_use]
     pub fn new(
         ifindex: InterfaceIndex,
@@ -77,6 +81,13 @@ impl EthEvent {
             op: EthEventOp::Add,
         }
     }
+
+    /// Create an event that reports the deletion of a link
+    #[must_use]
+    pub fn del(ifindex: InterfaceIndex, name: InterfaceName) -> Self {
+        EthEvent::new(ifindex, name, false, false, false).set_op(EthEventOp::Del)
+    }
+
     #[must_use]
     pub fn set_carrier(mut self, carrier: Option<bool>) -> Self {
         self.carrier = carrier;
@@ -225,12 +236,16 @@ fn set_socket_rcvbuf(socket: &Socket) {
     }
 }
 
+/// The links known by the monitor indexed by ifindex. This is needed to be able to
+/// remove interfaces in case their corresponding netlink messages were lost.
+type KnownLinks = HashMap<InterfaceIndex, InterfaceName>;
+
 /// Interface monitor
 pub struct InterfaceMonitor {
     tx: broadcast::Sender<EthEvent>,
     ct: CancellationToken,
-    /// Whether the monitor is subscribed to link events: the kernel reports every change made after
-    /// to it.
+    /// Whether the monitor has reported the existing links and is subscribed to link events: the
+    /// kernel reports every change made after to it.
     ready: watch::Sender<bool>,
 }
 impl InterfaceMonitor {
@@ -245,8 +260,9 @@ impl InterfaceMonitor {
         self.tx.subscribe()
     }
 
-    /// Whether the monitor is subscribed to link events yet. The kernel reports every link change
-    /// made after it turns true to the monitor, which forwards it to its subscribers; a subscriber
+    /// Whether the monitor is subscribed to link events yet. Before turning true, the monitor
+    /// reports the links that exist as if they had just been added. The kernel reports every link
+    /// change made after it turns true to the monitor, which forwards it to its subscribers; a subscriber
     /// that falls too far behind still loses the oldest events (see [`broadcast`]).
     ///
     /// Closes without turning true once the monitor is dropped before subscribing. [`Self::run`]
@@ -338,7 +354,7 @@ impl InterfaceMonitor {
             })
         };
         let mtu = if loopback {
-            // We ignore MTU of loopback interfaces: it is not needed and it could exceed Mtu::MAX
+            // We ignore the MTU of loopbacks: it is not needed and it could exceed Mtu::MAX
             None
         } else {
             link_msg.attributes.iter().find_map(|a| match a {
@@ -391,7 +407,89 @@ impl InterfaceMonitor {
         })
     }
 
-    /// Start an interface monitor to track the tap devices.
+    /// Generate an `EthEvent` from the netlink message if it reports a tap or loopback
+    fn tap_or_loopback_event(msg: NetlinkMessage<RouteNetlinkMessage>) -> Option<EthEvent> {
+        if !Self::is_tap_or_loopback(&msg) {
+            return None;
+        }
+        Self::netlink_to_event(msg)
+    }
+
+    /// Generate an `EthEvent` from the netlink message if it reports a tap or loopback, record
+    /// the link in `known` and send it.
+    fn send_event(
+        msg: NetlinkMessage<RouteNetlinkMessage>,
+        tx: &broadcast::Sender<EthEvent>,
+        known: &mut KnownLinks,
+    ) {
+        if let Some(event) = Self::tap_or_loopback_event(msg) {
+            Self::report_event(event, tx, known);
+        }
+    }
+
+    /// Record the link of an event in `known` and send the event.
+    fn report_event(event: EthEvent, tx: &broadcast::Sender<EthEvent>, known: &mut KnownLinks) {
+        // update the local set of known links. Deletions of links that were not reported are not
+        // reported either: e.g. a link deleted before the dump or a deletion already synthesized.
+        match event.op() {
+            EthEventOp::Add => {
+                known.insert(event.ifindex(), event.name().clone());
+            }
+            EthEventOp::Del => {
+                if known.remove(&event.ifindex()).is_none() {
+                    debug!("Ignoring deletion of unknown link {event}");
+                    return;
+                }
+            }
+        }
+        if tx.send(event).is_err() {
+            warn!("Warning, there are no link event readers!");
+        }
+    }
+
+    /// Report the links that exist, as if they had just been added, and the links in `known`
+    /// that no longer exist, as deleted. This is done when the monitor starts and whenever
+    /// events were lost because the netlink socket overflowed.
+    async fn report_current_links(
+        pull_handle: &rtnetlink::Handle,
+        tx: &broadcast::Sender<EthEvent>,
+        known: &mut KnownLinks,
+    ) -> Result<(), rtnetlink::Error> {
+        debug!("Taking kernel interface snapshot");
+        let previous = std::mem::take(known);
+
+        // pull all of the links
+        let mut current = Vec::new();
+        let mut links = pull_handle.link().get().execute();
+        while let Some(link) = links.try_next().await? {
+            // wrap the link in a new_link message so that we use exactly the same logic as if it came as an event
+            let msg = NetlinkMessage::from(RouteNetlinkMessage::NewLink(link));
+
+            // store the event if it would be sent (is for tap or loopback)
+            if let Some(event) = Self::tap_or_loopback_event(msg) {
+                current.push(event);
+            }
+        }
+
+        // Report first the links that we knew prior to the snapshot and that are no longer there
+        // These are links that got removed.
+        for (ifindex, name) in previous {
+            if !current.iter().any(|event| event.ifindex() == ifindex) {
+                let event = EthEvent::del(ifindex, name);
+                if tx.send(event).is_err() {
+                    warn!("Warning, there are no link event readers!");
+                }
+            }
+        }
+
+        // then report the links from the current snapshot and store them in the snapshot (known)
+        for event in current {
+            Self::report_event(event, tx, known);
+        }
+        Ok(())
+    }
+
+    /// Start an interface monitor to track the tap and loopback devices.
     /// Events about other links are ignored.
     ///
     /// # Errors
@@ -399,27 +497,57 @@ impl InterfaceMonitor {
     /// This method fails if a netlink connection cannot be created.
     pub async fn run(monitor: Arc<Self>) -> std::io::Result<()> {
         info!("Starting interface monitor");
+        // connection to receive events from the groups subscribed
         let (mut conn, _, mut messages) =
             rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
                 .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
 
         set_socket_rcvbuf(conn.socket_mut().socket_mut());
 
+        // connection to pull links: the kernel refuses to start a dump on a socket whose rx buffer
+        // is full (as could happen with the one with the events when it overflows). So we use a
+        // separate connection to pull link data
+        let (pull_conn, pull_handle, _) = rtnetlink::new_connection()
+            .inspect_err(|e| error!("Failed to open netlink connection for dumps: {e}"))?;
+
         tokio::spawn(conn);
+        tokio::spawn(pull_conn);
+
+        // the set of links known by this interface manager. Initially empty.
+        // These are kept in case an event was lost
+        let mut known = KnownLinks::new();
+
+        // sender of events
+        let tx = &monitor.tx;
+
+        // Check what interfaces are in the kernel. This is needed because links that exist and never
+        // change (like the loopback) won't be reported otherwise. We've subscribed to changes, so any
+        // change made after the dump is also reported as an event. Those are queued until the dump is
+        // over, so the last report of every link is always the most recent. Any event queued before
+        // the dump may report an older state than the dump, but the event of the change the dump saw
+        // comes after it and restores the latest state.
+        Self::report_current_links(&pull_handle, tx, &mut known)
+            .await
+            .inspect_err(|e| error!("Failed to dump the existing links: {e}"))
+            .map_err(std::io::Error::other)?;
+
         monitor.ready.send_replace(true);
 
-        let tx = monitor.tx.clone();
         let ct = monitor.ct.clone();
         loop {
             tokio::select! {
                 nlmsg = messages.recv() => {
                     match nlmsg {
                         Ok((msg, _)) => {
-                            if !Self::is_tap_or_loopback(&msg) {
-                                continue;
-                            }
-                            if let Some(event) = Self::netlink_to_event(msg) && tx.send(event).is_err() {
-                                warn!("Warning, there are no link event readers!");
+                            if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
+                                // the socket overflowed and events were lost: report the links again
+                                warn!("Netlink socket overflowed: reporting the existing links again");
+                                Self::report_current_links(&pull_handle, tx, &mut known)
+                                    .await
+                                    .inspect_err(|e| error!("Failed to dump the existing links: {e}"))
+                                    .map_err(std::io::Error::other)?;
+                            } else {
+                                Self::send_event(msg, tx, &mut known);
                             }
                         }
                         Err(e) => {
@@ -441,12 +569,13 @@ impl InterfaceMonitor {
 
 #[cfg(test)]
 mod test {
-    use super::{EthEventOp, InterfaceMonitor};
+    use super::{EthEventOp, InterfaceMonitor, KnownLinks};
     use crate::interface::TapDevice;
     use concurrency::sync::Arc;
-    use net::interface::InterfaceName;
+    use net::interface::{InterfaceIndex, InterfaceName};
     use rtnetlink::Handle;
     use rtnetlink::{LinkUnspec, new_connection};
+    use tokio::sync::broadcast;
     use tokio::time::{Duration, timeout};
     use tokio_util::sync::CancellationToken;
     use tracing_test::traced_test;
@@ -543,6 +672,81 @@ mod test {
             .expect("monitor did not stop after cancellation")
             .expect("monitor task failed")
             .expect("monitor returned an error");
+    }
+
+    /// Test that the monitor reports the taps and loopback that exist when it starts
+    #[n_vm::test]
+    async fn test_existing_links_are_reported() {
+        let name = InterfaceName::try_from("test-tap-3").unwrap();
+        let tap = TapDevice::open(&name).unwrap();
+
+        let ct = CancellationToken::new();
+        let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()));
+        let mut events = ifmonitor.subscribe();
+        let _monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor.clone()));
+        timeout(Duration::from_secs(5), ifmonitor.wait_ready())
+            .await
+            .expect("monitor not ready in 5 secs");
+
+        // the existing links are reported before the monitor is ready
+        let mut tap_seen = false;
+        let mut lo_seen = false;
+        while let Ok(event) = events.try_recv() {
+            assert_eq!(event.op(), EthEventOp::Add);
+            if *event.name() == name {
+                assert_eq!(event.ifindex(), tap.index());
+                tap_seen = true;
+            }
+            lo_seen |= event.is_loopback();
+        }
+        assert!(tap_seen, "the existing tap was not reported");
+        assert!(lo_seen, "the loopback was not reported");
+
+        ct.cancel();
+    }
+
+    /// Test that reporting the existing links again reports the known links that are gone as
+    /// deleted, before the existing ones
+    #[n_vm::test]
+    async fn test_report_links_again_reports_deleted() {
+        let name = InterfaceName::try_from("test-tap-4").unwrap();
+        let tap = TapDevice::open(&name).unwrap();
+        let gone_name = InterfaceName::try_from("test-gone").unwrap();
+        let gone = InterfaceIndex::try_new(9999).unwrap();
+
+        let (connection, handle, _) = new_connection().unwrap();
+        tokio::spawn(connection);
+        let (tx, mut events) = broadcast::channel(100);
+
+        // the monitor knew of a link that is gone (its deletion was lost) and of the tap
+        let mut known = KnownLinks::from([(gone, gone_name.clone()), (tap.index(), name.clone())]);
+        InterfaceMonitor::report_current_links(&handle, &tx, &mut known)
+            .await
+            .unwrap();
+
+        let mut tap_added = false;
+        let mut gone_deleted = false;
+        while let Ok(event) = events.try_recv() {
+            if event.ifindex() == gone {
+                assert_eq!(event.op(), EthEventOp::Del);
+                assert_eq!(*event.name(), gone_name);
+                gone_deleted = true;
+            } else if event.ifindex() == tap.index() {
+                assert_eq!(event.op(), EthEventOp::Add);
+                assert!(
+                    gone_deleted,
+                    "an existing link was reported before a deleted one"
+                );
+                tap_added = true;
+            }
+        }
+        assert!(tap_added, "the existing tap was not reported");
+        assert!(
+            gone_deleted,
+            "the link that is gone was not reported as deleted"
+        );
+        assert!(!known.contains_key(&gone));
+        assert!(known.contains_key(&tap.index()));
     }
 
     /// Test that changing the carrier in a tap produces netlink events that are propagated
