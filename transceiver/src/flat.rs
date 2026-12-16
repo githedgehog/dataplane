@@ -189,8 +189,7 @@ mod tests {
     /// A flat SFF-8636 image reads like the paged one it was cut from.
     #[test]
     fn a_flat_qsfp_image_decodes() {
-        // Read the crate's location at run time, as in tests/fixtures.rs: test archives built in
-        // the nix sandbox run on the host, where the build path does not exist.
+        // Prefer the runtime path because the Nix build directory is absent on the host.
         let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(
             || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             std::path::PathBuf::from,
