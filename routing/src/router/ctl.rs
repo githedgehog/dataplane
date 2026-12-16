@@ -5,7 +5,7 @@
 
 use concurrency::sync::Arc;
 use config::{GwConfigMeta, ValidatedGwConfig};
-use interface_manager::monitor::{EthEvent, EthEventOp};
+use interface_manager::monitor::{EthEvent, EthEventOp, EthEventSink, SinkClosed};
 use mio::{Interest, Waker};
 use net::interface::{InterfaceIndex, InterfaceName};
 use rtnetlink::packet_route::link::State;
@@ -175,6 +175,13 @@ impl RouterCtlSender {
     pub async fn send_bgp_neigh_change(&self, ev: BgpNeighEvent) -> Result<(), RouterError> {
         let msg = RouterCtlMsg::BgpNeighStatus(ev);
         self.send_and_wake(msg).await
+    }
+}
+
+/// The router receives the events of the interface monitor
+impl EthEventSink for RouterCtlSender {
+    async fn send(&self, event: EthEvent) -> Result<(), SinkClosed> {
+        self.send_ifevent(event).await.map_err(|_| SinkClosed)
     }
 }
 

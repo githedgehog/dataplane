@@ -20,6 +20,7 @@ use std::marker::PhantomData;
 
 pub mod interface;
 pub mod monitor;
+mod netlink;
 pub mod tc;
 
 use rtnetlink::Handle;
