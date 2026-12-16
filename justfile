@@ -144,7 +144,6 @@ oci_frr_prefix := "githedgehog/dataplane/frr"
 oci_image_dataplane := oci_repo + "/" + oci_name + ":" + version
 oci_image_dataplane_debugger := oci_repo + "/" + oci_name + "/debugger:" + version
 oci_image_dataplane_validator := oci_repo + "/" + oci_name + "/validator:" + version
-oci_image_frr_dataplane := oci_repo + "/" + oci_frr_prefix + ":" + version
 oci_image_frr_host := oci_repo + "/" + oci_frr_prefix + "-host:" + version
 
 [private]
@@ -696,11 +695,6 @@ build-container target="dataplane" *args: _refuse-instrumented-artifact (build (
             docker load < ./results/containers.debug-tools
             echo "imported debug-tools:dev"
             ;;
-        "frr.dataplane")
-            docker load < ./results/containers.frr.dataplane
-            docker tag "ghcr.io/githedgehog/dataplane/frr:{{version}}" "{{oci_image_frr_dataplane}}"
-            echo "imported {{oci_image_frr_dataplane}}"
-            ;;
         "frr.host")
             docker load < ./results/containers.frr.host
             docker tag "ghcr.io/githedgehog/dataplane/frr-host:{{version}}" "{{oci_image_frr_host}}"
@@ -797,9 +791,6 @@ push-container target="dataplane" *args: (build-container target args) && versio
         "debug-tools")
             >&2 echo "do not push the debug tools!"
             exit 1
-            ;;
-        "frr.dataplane")
-            push_image "{{oci_image_frr_dataplane}}"
             ;;
         "frr.host")
             push_image "{{oci_image_frr_host}}"
