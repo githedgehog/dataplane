@@ -1060,6 +1060,31 @@ nixfmt *args="--check":
     {{ _just_debuggable_ }}
     nixfmt {{ args }} default.nix
 
+# Cargo skips unit tests in targets with `test = false`. Scan their source
+# directories for common test attributes and Bolero checks.
+[script]
+check-test-targets:
+    {{ _just_debuggable_ }}
+    declare -i failures=0
+    declare package name src
+    while IFS=$'\t' read -r package name src; do
+        declare -a found
+        mapfile -t found < <(grep -rlE --include='*.rs' \
+            '#\[(cfg\(test\)|test|[A-Za-z_]+::test)\]|bolero::check!' "$(dirname "${src}")")
+        if [ "${#found[@]}" -ne 0 ]; then
+            >&2 echo "::error::${package}'s ${name} has \`test = false\` but holds tests: ${found[*]}"
+            >&2 echo "  drop \`test = false\` from its Cargo.toml so they build and run"
+            failures=$(( failures + 1 ))
+        fi
+    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[]
+        | .name as $package | .targets[]
+        | select(.test == false and any(.kind[]; . == "lib" or . == "bin" or . == "proc-macro"))
+        | [$package, .name, .src_path] | @tsv')
+    if [ "${failures}" -ne 0 ]; then
+        exit 1
+    fi
+    echo "no test hides behind test = false"
+
 # Keep the lint recipe, workflow steps, and outcome aggregation aligned; drift
 # in any of the three silently disables a check.
 [script]
@@ -1232,6 +1257,7 @@ lint: \
     (markdownlint) \
     (nixfmt) \
     (check-lint-wiring) \
+    (check-test-targets) \
     (check-push-filter) \
     (license-headers) \
     (duvet-check)

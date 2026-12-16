@@ -6,8 +6,10 @@ license.workspace = true
 publish.workspace = true
 version.workspace = true
 
+# Remove `test = false` when adding unit tests to this target.
 [lib]
 doc = false
+test = false
 
 [build-dependencies]
 bindgen = { workspace = true, features = ["runtime", "experimental"]}

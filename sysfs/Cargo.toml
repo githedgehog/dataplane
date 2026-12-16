@@ -5,6 +5,10 @@ license.workspace = true
 publish.workspace = true
 version.workspace = true
 
+# Remove `test = false` when adding unit tests to this target.
+[lib]
+test = false
+
 [dependencies]
 # internal
 concurrency = { workspace = true }
