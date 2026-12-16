@@ -433,6 +433,13 @@ jobs:
         with:
           recipe: "check-deps-reuse"
 
+      - name: "check-test-targets"
+        id: "check-test-targets"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "check-test-targets"
+
       - name: "license-headers"
         id: "license-headers"
         continue-on-error: true
@@ -470,6 +477,7 @@ jobs:
             check-lint-wiring=${{ steps.check-lint-wiring.outcome }}
             check-push-filter=${{ steps.check-push-filter.outcome }}
             check-deps-reuse=${{ steps.check-deps-reuse.outcome }}
+            check-test-targets=${{ steps.check-test-targets.outcome }}
             license-headers=${{ steps.license-headers.outcome }}
             duvet-check=${{ steps.duvet-check.outcome }}
         run: |

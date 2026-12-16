@@ -5,6 +5,11 @@ license.workspace = true
 publish.workspace = true
 version.workspace = true
 
+# Remove `test = false` when adding unit tests to this target.
+[[bin]]
+name = "dataplane-n-preinit"
+test = false
+
 [dependencies]
 
 # internal
