@@ -287,31 +287,11 @@ in
         "--disable-shared"
       ];
     });
-    # FRR needs `libatomic.so.1` at runtime: it is a `DT_NEEDED` of `libfrr.so`
-    # and of every daemon, and it must be exactly one dynamic library in the
-    # process (see the LDFLAGS note in `frr-build` above).
+    # Where FRR needs libatomic, each process must load a single shared copy
+    # (see LDFLAGS in frr-build). Extracting just libatomic from libgccjit
+    # reduced FRR's runtime closure from 272.6 MB to 118.4 MB.
     #
-    # On glibc the only build in this tree carrying a glibc-targeted libatomic
-    # is `libgccjit`, so that is where FRR's `-L` used to point -- and an RPATH
-    # into `${libgccjit}/lib` put its entire closure in the FRR container image
-    # to reach one 20 KB file.  The rest is `libgccjit.so` (25 MB) and a gcc
-    # lib tree (7.2 MB) plus their closure, none of which any FRR symbol
-    # resolves against.
-    #
-    # So re-export just that file.  This copies the *same bytes* out of the
-    # same build rather than sourcing libatomic from somewhere else, so there
-    # is no ABI question to answer: what FRR links against and loads is
-    # unchanged, only its neighbours are gone.  `libatomic.so.1.2.0` needs
-    # nothing but glibc, which is in the image regardless.
-    #
-    # Measured: this package's closure went from 272.6 MB over 22 paths to
-    # 118.4 MB over 14, and the shipped `containers.frr.dataplane` image
-    # tarball from 116.8 MiB to 62.7 MiB.
-    #
-    # Cross-compiling for glibc, the gcc behind the cross stdenv already carries a target libatomic
-    # in its runtime libs, built (and cached) as part of the toolchain.  Taking it from libgccjit
-    # instead would mean building gcc for the target from source, which buys nothing and does not
-    # currently succeed.
+    # Cross builds already have the target library in the toolchain.
     libatomic =
       let
         cross = final.stdenv.hostPlatform.config != final.stdenv.buildPlatform.config;

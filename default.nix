@@ -1690,20 +1690,9 @@ let
       dontPatchElf = true;
       buildPhase =
         let
-          # FRR, and the pieces that carry configuration into it, composed once so that the
-          # collisions between busybox's applets, coreutils and FRR's own binaries are
-          # `buildEnv`'s problem rather than this build phase's.
-          #
-          # This has to be laid down as a *tree*, not merely reached through the store, because
-          # FRR is configured with absolute image paths and nothing else will do:
-          # `--bindir=/bin`, `--libdir=/lib`, `--sbindir=/libexec/frr`, `--sysconfdir=/etc`,
-          # `--localstatedir=/run/frr` and `--with-moduledir=/lib/frr/modules`
-          # (nix/pkgs/frr/default.nix).  zebra looks for `hh_dplane` at `/lib/frr/modules` and
-          # will not look anywhere else.
-          #
-          # The same set as `containers.frr.dataplane` less `tini`: `dataplane-init` is pid 1 in
-          # this image and reaps its own orphans, which is the whole reason the two images
-          # became one.
+          # FRR requires absolute paths in the image. For example, zebra loads
+          # hh_dplane from /lib/frr/modules (see nix/pkgs/frr/default.nix).
+          # dataplane-init runs as PID 1 and reaps orphans, so we can omit tini.
           frr-env = pkgs.buildEnv {
             name = "dataplane-gateway-frr-env";
             # No `/share`: the only things in it are locale, man pages and bash completions, and
@@ -1900,76 +1889,6 @@ let
     }).overrideAttrs
       source-volatile;
 
-  # The FRR image's contents, which closure-check reads: the image itself is
-  # compressed, so nix finds no store references in it.
-  frr-dataplane-contents = pkgs.buildEnv {
-    name = "dataplane-frr-env";
-    pathsToLink = [
-      "/bin"
-      "/etc"
-      "/lib"
-      "/libexec"
-      "/share"
-      "/usr"
-      "/var"
-    ];
-    paths = with pkgs; [
-      bash
-      coreutils
-      dockerTools.usrBinEnv
-      fancy.dplane-plugin
-      fancy.dplane-rpc
-      fancy.frr-agent
-      fancy.frr-config
-      fancy.frr.dataplane
-      findutils
-      gnugrep
-      iproute2
-      jq
-      prometheus-frr-exporter
-      python3Minimal
-      tini
-    ];
-  };
-
-  containers.frr.dataplane =
-    (pkgs.dockerTools.buildLayeredImage {
-      name = "ghcr.io/githedgehog/dataplane/frr";
-      inherit tag;
-      contents = frr-dataplane-contents;
-
-      fakeRootCommands = ''
-        #!${pkgs.bash}/bin/bash
-        set -euxo pipefail
-        mkdir /tmp
-        mkdir -p /run/frr/hh
-        chown -R frr:frr /run/frr
-        mkdir -p /var
-        ln -s /run /var/run
-        chown -R frr:frr /var/run/frr
-        rm /etc/passwd /etc/group
-        cp ${pkgs.fancy.frr-config}/etc/passwd /etc/passwd
-        cp ${pkgs.fancy.frr-config}/etc/group /etc/group
-      '';
-
-      enableFakechroot = true;
-
-      config.Entrypoint = [
-        "/bin/tini"
-        "--"
-      ];
-      config.Cmd = [ "/libexec/frr/docker-start" ];
-    }).overrideAttrs
-      (
-        orig:
-        source-volatile orig
-        // {
-          passthru = (orig.passthru or { }) // {
-            contents = frr-dataplane-contents;
-          };
-        }
-      );
-
   containers.frr.host =
     (pkgs.dockerTools.buildLayeredImage {
       name = "ghcr.io/githedgehog/dataplane/frr-host";
@@ -2052,8 +1971,7 @@ let
   # anticipated, and naming the routes we already know about would only catch
   # the ones we have already fixed.
   #
-  # One check per published image, named like the image's `just build-container`
-  # target: `closure-check.dataplane` and `closure-check.frr.dataplane`.
+  # Check the unpacked gateway root. Nix cannot scan the compressed image.
   closure-check =
     let
       # Extended regexes, matched against the name half of each store path.
@@ -2123,7 +2041,7 @@ let
       exempt = [
         {
           pattern = "^python3-minimal-";
-          why = "FRR's `frr-reload.py` is how any configuration reaches FRR at all, and its `#!` line names this interpreter; both images ship FRR";
+          why = "FRR requires Python to run frr-reload.py";
         }
       ];
 
@@ -2266,9 +2184,6 @@ let
     in
     {
       dataplane = check "dataplane" "gateway-rootfs" gateway-rootfs;
-      frr.dataplane =
-        check "frr-dataplane" "containers.frr.dataplane.contents"
-          containers.frr.dataplane.contents;
     };
 
 in
