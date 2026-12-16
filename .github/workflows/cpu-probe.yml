@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Open Network Fabric Authors
+
+# Throwaway experiment: how many CPUs does a `lab` job actually get?  Runs only on pushes to its
+# own branch; never meant to merge.
+
+name: "cpu-probe"
+
+on:
+  push:
+    branches:
+      - "wip/daniel-noland/ci-cpu-probe"
+
+permissions:
+  contents: "read"
+
+jobs:
+  probe:
+    name: "cpu-probe/${{ matrix.n }}"
+    runs-on: "lab"
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        with:
+          sparse-checkout: "scripts/cpu-probe.sh"
+          sparse-checkout-cone-mode: false
+      - name: "probe"
+        run: "bash scripts/cpu-probe.sh"
