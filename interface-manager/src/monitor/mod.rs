@@ -558,6 +558,7 @@ mod test {
     use super::{EthEvent, EthEventOp, EthEventSink, InterfaceMonitor, KnownLinks, SinkClosed};
     use crate::interface::TapDevice;
     use concurrency::sync::Arc;
+    use net::eth::mac::SourceMac;
     use net::interface::{InterfaceIndex, InterfaceName};
     use rtnetlink::Handle;
     use rtnetlink::{LinkUnspec, new_connection};
@@ -634,6 +635,10 @@ mod test {
                         0 => {
                             assert!(!event.ifup());
                             assert_eq!(event.op(), EthEventOp::Add);
+                            // the tap is created and then given its initial mac
+                            if event.mac() != Some(SourceMac::TAP_UNDRESSED) {
+                                continue;
+                            }
                             bring_up_tap(&handle, tap.as_ref().unwrap()).await;
                         }
                         1 => {
@@ -772,6 +777,10 @@ mod test {
                     match events_seen {
                         0 => {
                             assert!(!event.ifup());
+                            // the tap is created and then given its initial mac
+                            if event.mac() != Some(SourceMac::TAP_UNDRESSED) {
+                                continue;
+                            }
                             bring_up_tap(&handle, &tap).await;
                         }
                         1 => {
