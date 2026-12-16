@@ -5,9 +5,11 @@ license.workspace = true
 publish.workspace = true
 version.workspace = true
 
+# Remove `test = false` when adding unit tests to this target.
 [[bin]]
 name = "validator"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 config = { workspace = true }

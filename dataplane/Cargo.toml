@@ -13,6 +13,11 @@ loom = ["capture/loom", "concurrency/loom", "nat/loom"]
 shuttle = ["capture/shuttle", "concurrency/shuttle", "nat/shuttle", "flow-entry/shuttle", "routing/shuttle"]
 shuttle_dfs = ["concurrency/shuttle_dfs", "shuttle"]
 
+# Without Loom, this target would link an empty test binary.
+[[test]]
+name = "doorbell_model"
+required-features = ["loom"]
+
 [dependencies]
 acl-filter = { workspace = true }
 arp = { workspace = true }
