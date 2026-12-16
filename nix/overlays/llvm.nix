@@ -18,7 +18,11 @@ let
   adapt = final.stdenvAdapters;
   bintools = final.pkgsBuildHost.llvmPackages'.bintools;
   lld = final.pkgsBuildHost.llvmPackages'.lld;
-  added-to-env = helpers.addToEnv platform.override.stdenv.env profile;
+  # Nix hashes even unused environment variables. Keep Rust flags out of
+  # C and C++ derivations so Rust-only changes can reuse the sysroot.
+  added-to-env = helpers.addToEnv platform.override.stdenv.env (
+    final.lib.filterAttrs (name: _: final.lib.hasPrefix "NIX_" name) profile
+  );
   stdenv' = adapt.addAttrsToDerivation (orig: {
     doCheck = false;
     # separateDebugInfo = true;
