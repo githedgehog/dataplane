@@ -37,7 +37,8 @@ let
   #   tables are enough to symbolize their reports. The hardening sanitizers (cfi, safe-stack,
   #   shadow-stack) are meant to ship, so their builds keep full debug info.
   #
-  # Everything that ships keeps full debug info.
+  # Production builds keep full debug info. Tests share the production
+  # C sysroot, so the line-table setting applies only to Rust.
   line-tables-only =
     (for-tests && profile == "release")
     || builtins.any (
@@ -49,7 +50,7 @@ let
       ]
     ) sanitizers;
   common.NIX_CFLAGS_COMPILE = [
-    "-g3"
+    "-g"
     "-gdwarf-5"
     # odr or strict-aliasing violations are indicative of LTO incompatibility, so check for that
     "-Werror=odr"
