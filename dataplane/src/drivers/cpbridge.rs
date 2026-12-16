@@ -281,7 +281,7 @@ impl DatapathEnds {
         if self.identities.try_send(identity).is_err() {
             warn!(
                 "could not report the identity of port {name} to the control plane; its tap will \
-                 keep the MAC the kernel gave it, and ARP for this port will not resolve"
+                 not be dressed and will have no carrier"
             );
         }
     }
@@ -354,8 +354,9 @@ impl CpBridge {
     /// Must be called from the control namespace, before the datapath thread jumps into the
     /// datapath namespace: see the module documentation for why the calling thread matters.
     ///
-    /// The taps are created **down** and without a MAC. Both are set later, from
-    /// [`DatapathEnds::report`], because both come from the port and the ports are not up yet.
+    /// The taps are created **down**, without carrier and without their port's MAC. These are set
+    /// later, from [`DatapathEnds::report`], because they come from the port and the ports are not
+    /// up yet.
     ///
     /// # Errors
     ///
@@ -382,12 +383,23 @@ impl CpBridge {
         let mut ports = HashMap::with_capacity(names.len());
         let mut links = HashMap::with_capacity(names.len());
         let mut identities = HashMap::with_capacity(names.len());
+        let mut naked_taps = HashMap::with_capacity(names.len());
         let mut bridge_ports = Vec::with_capacity(names.len());
         let (heard_tx, heard_rx) = mpsc::channel(HEARD_QUEUE_DEPTH);
+
+        // iterate over all interfaces in the cmd line
         for name in &names {
             // Created here, on this runtime, in this namespace. Everything downstream is just
             // descriptors, which travel anywhere.
             let tap = taps.open(name).map_err(|source| BridgeError::Tap {
+                name: name.clone(),
+                source,
+            })?;
+
+            // set no carrier until the tap is dressed. Otherwise it would be usable and we don't
+            // want it to be so until it has been dressed with the MAC of the corresponding port
+            // (see also `sync_tap`).
+            tap.set_carrier(false).map_err(|source| BridgeError::Tap {
                 name: name.clone(),
                 source,
             })?;
@@ -401,6 +413,7 @@ impl CpBridge {
             let (control_tx, control_rx) = mpsc::channel(QUEUE_DEPTH);
             let (inject_tx, inject_rx) =
                 inject_channel(QUEUE_DEPTH).map_err(BridgeError::Doorbell)?;
+
             // Down until the driver says otherwise: nothing should be sent on a port nobody has
             // seen come up.
             let (link_tx, link_rx) = watch::channel(Link::Down);
@@ -416,8 +429,8 @@ impl CpBridge {
                 counters: counters.clone(),
             });
 
-            // start task to sync tap carrier to the port's link state
-            handle.spawn(sync_tap(tap.clone(), link_rx, cancel.clone()));
+            // set of undressed (naked) taps and a receiver for the corresponding port link to set its carrier
+            naked_taps.insert(name.clone(), (tap.clone(), link_rx));
 
             handle.spawn(pump(
                 tap,
@@ -450,6 +463,7 @@ impl CpBridge {
             netlink,
             identity_rx,
             identities,
+            naked_taps,
             mgmt.root_token(),
             cancel.clone(),
         ));
@@ -567,9 +581,18 @@ impl TapCounters {
     }
 }
 
-/// Set the carrier of a tap equal to the port.
-/// Otherwise a tap has always carrier since the bridge keeps its fd open.
+/// Monitor the link state of a port and set the carrier of the corresponding tap accordingly.
+/// Taps start with carrier on since the bridge keeps their fd open. Therefore, they appear
+/// operational and the kernel may use them. To avoid that, the bridge turns their carrier off
+/// right after creating them.
+///
+/// This task monitors the state of the link and sets the carrier of the tap accordingly.
+/// However, this task is only started by [`dress_taps`] once a tap has taken the port's MAC.
+/// This is to prevent the use of the tap device until dressed: the kernel
+/// does not use a link without carrier, even if brought up (zebra does when adding interfaces).
+/// The kernel won't send frames from the tap's MAC nor derive an IPv6 link-local address from it either.
 async fn sync_tap(tap: Arc<TapDevice>, mut link: watch::Receiver<Link>, cancel: CancellationToken) {
+    // loop setting the carrier of the tap according to the link watched.
     loop {
         let up = *link.borrow_and_update() == Link::Up;
         let carrier = if up { "on" } else { "off" };
@@ -728,25 +751,28 @@ fn is_lldp(frame: &[u8]) -> bool {
 /// dressings that are slow, or never end, on demand.
 trait Dresser {
     /// Give the tap of `identity`'s port the port's MAC and MTU, and bring it up, as [`dress_one`]
-    /// does.
-    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = ()> + Send;
+    /// does. Returns whether the tap took the MAC and is up.
+    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send;
 }
 
 impl Dresser for Arc<rtnetlink::Handle> {
-    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = ()> + Send {
-        dress_one(self, identity)
+    async fn dress(&self, identity: &PortIdentity) -> bool {
+        dress_one(self, identity).await
     }
 }
 
-/// Give each tap the MAC and MTU of the port it stands for, and bring it up.
+/// Give each tap the MAC and MTU of the port it stands for, and bring it up. Then let its carrier
+/// follow its port's link (see [`sync_tap`]).
 ///
 /// This cannot happen when the tap is created: the ports are not up then, and a port's MAC and MTU
 /// are things the PMD reports rather than things the configuration states. So the datapath reports
 /// each port as it comes up and this applies it.
 async fn dress_taps(
-    taps: impl Dresser,
+    dresser: impl Dresser,
     mut identities: mpsc::Receiver<PortIdentity>,
     published: HashMap<InterfaceName, watch::Sender<Option<PortIdentity>>>,
+    // The taps not dressed yet, with the link state of their port.
+    mut naked_taps: HashMap<InterfaceName, (Arc<TapDevice>, watch::Receiver<Link>)>,
     // Cancelled when shutdown begins, long before management is drained.
     shutdown: CancellationToken,
     // Cancelled when the bridge goes, with management or before.
@@ -771,16 +797,23 @@ async fn dress_taps(
                 "the datapath reported an identity for {}, a port the bridge does not hold",
                 identity.name
             );
+            continue;
         }
 
-        // Shutting down wins over a dressing too, which may never end. What the dressing already
-        // did to the tap stays done.
-        let dressing = taps.dress(&identity);
-        tokio::select! {
+        // Shutting down wins over a dressing too, which may never end
+        let dress_tap = dresser.dress(&identity);
+        let took_mac = tokio::select! {
             biased;
             () = shutdown.cancelled() => break,
             () = cancel.cancelled() => break,
-            () = dressing => {}
+            took_mac = dress_tap => took_mac,
+        };
+
+        // Let the tap's carrier follow the port's link if dressing was successful,
+        // (i.e. if the tap was given the port's MAC). If setting the MAC on the tap
+        // fails, the tap will stay with no carrier and won't be used, unless reported again.
+        if took_mac && let Some((tap, link)) = naked_taps.remove(&identity.name) {
+            tokio::spawn(sync_tap(tap, link, cancel.clone()));
         }
     }
     // The datapath reports each port once, but what it reported stays true. LLDP watches these
@@ -795,7 +828,8 @@ async fn dress_taps(
 ///
 /// The MAC and the MTU are separate requests. A tap that would not take the MTU still needs the MAC
 /// and to be up: without those, ARP for the port fails, and a mismatched MTU only limits frame size.
-async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) {
+/// Returns whether the tap took the MAC and is up.
+async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool {
     use futures::TryStreamExt;
     use rtnetlink::LinkUnspec;
 
@@ -814,11 +848,11 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) {
         Ok(Some(link)) => link.header.index,
         Ok(None) => {
             error!("tap {name} is gone, so it cannot take its port's identity");
-            return;
+            return false;
         }
         Err(e) => {
             error!("could not look up tap {name} to give it its port's identity: {e}");
-            return;
+            return false;
         }
     };
 
@@ -835,16 +869,16 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) {
     {
         error!(
             "could not give tap {name} its port's MAC {} and bring it up: {e}. ARP for this port \
-             will not resolve and no adjacency will form.",
+             will not resolve, no adjacency will form and this port won't be usable until a restart.",
             identity.mac
         );
-        return;
+        return false;
     }
     info!("tap {name} is up with its port's MAC {}", identity.mac);
 
     let Some(mtu) = identity.mtu else {
         warn!("the MTU of the port behind tap {name} is unknown; the tap keeps its own");
-        return;
+        return true;
     };
     match netlink
         .link()
@@ -862,6 +896,7 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) {
              than the port allows will be dropped."
         ),
     }
+    true
 }
 
 /// What [`dress_taps`] promises, whatever the datapath reports, however long dressing takes, and
@@ -929,7 +964,7 @@ mod dress_taps_properties {
     }
 
     impl Dresser for FakeTaps {
-        fn dress(&self, identity: &PortIdentity) -> impl Future<Output = ()> + Send {
+        fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send {
             let port = port_of(&identity.name);
             let Dressing { delay_ms, hangs } = self.dressings[port];
             let log = self.log.clone();
@@ -940,6 +975,7 @@ mod dress_taps_properties {
                     std::future::pending::<()>().await;
                 }
                 log.lock().push(Logged::Ended(port));
+                true
             }
         }
     }
@@ -1061,6 +1097,7 @@ mod dress_taps_properties {
                 taps,
                 reports,
                 published_tx,
+                HashMap::new(),
                 root.clone(),
                 cancel.clone(),
             ));
@@ -1583,6 +1620,81 @@ mod test {
                 .unwrap_or_else(|_| panic!("{name} was not dressed in 5 seconds"));
             }
 
+            drop(bridge);
+        });
+    }
+
+    /// A tap has no carrier until it is dressed, even if its port is up: the kernel must not use it
+    /// with a MAC that is not its port's. Once dressed, its carrier follows its port.
+    #[n_vm::test]
+    #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
+    fn a_tap_has_no_carrier_until_it_is_dressed() {
+        use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
+
+        const MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]);
+
+        /// The carrier of the tap, and whether it wears `MAC`.
+        fn carrier_and_mac(link: &LinkMessage) -> (Option<u8>, bool) {
+            let carrier = link.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
+            let dressed = link
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0));
+            (carrier, dressed)
+        }
+
+        in_private_netns(|| async {
+            let handle = tokio::runtime::Handle::current();
+            let shutdown = Shutdown::new();
+            let name = InterfaceName::try_from("dp0").unwrap();
+            let (bridge, mut ends) =
+                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name.clone()))
+                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
+            let index = bridge.taps().get(&name).unwrap().index().to_u32();
+
+            let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
+            tokio::spawn(connection);
+            let get_link = async || -> LinkMessage {
+                netlink
+                    .link()
+                    .get()
+                    .match_index(index)
+                    .execute()
+                    .try_next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+
+            // the port is up, but the tap is not dressed
+            let link = ends.take_link(&name).unwrap();
+            link.send_replace(lldp::Link::Up);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                carrier_and_mac(&get_link().await),
+                (Some(0), false),
+                "{name} has carrier before it is dressed"
+            );
+
+            // once dressed, the carrier follows the port
+            ends.report(PortIdentity {
+                name: name.clone(),
+                mac: SourceMac::new(MAC).unwrap(),
+                mtu: None,
+                hardware: None,
+                datapath_index: None,
+                pci_address: None,
+            });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while carrier_and_mac(&get_link().await) != (Some(1), true) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{name} got no carrier once dressed"));
             drop(bridge);
         });
     }
