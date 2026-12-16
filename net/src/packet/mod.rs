@@ -1914,6 +1914,20 @@ mod padding_tests {
                     .expect("inner trailing octets leaked into the tcp checksum");
             });
     }
+
+    /// Checksum updates must still work when parsing stops at the IP header.
+    #[test]
+    fn udp_length_shorter_than_its_header_leaves_the_packet_ip_only() {
+        for length in 0..crate::udp::Udp::MIN_LENGTH.get() {
+            let mut l4 = udp(&[1, 2, 3, 4]);
+            l4[4..6].copy_from_slice(&length.to_be_bytes());
+            let mut packet = parse(&frame(17, &l4));
+            assert!(packet.headers().try_ip().is_some(), "length {length}");
+            assert!(packet.headers().try_udp().is_none(), "length {length}");
+            assert!(packet.headers().transport().is_none(), "length {length}");
+            packet.update_checksums();
+        }
+    }
 }
 
 #[cfg(test)]
