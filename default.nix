@@ -216,6 +216,7 @@ let
       oras
       pinact
       pkg-config
+      python3Packages.lcov-cobertura # LCOV -> Cobertura for GitHub code coverage
       python3Packages.pyflakes
       qemu-user
       rust-toolchain

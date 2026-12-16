@@ -1454,6 +1454,10 @@ coverage-archive package="tests.all" *args: (setup-roots)
         exit 1
     fi
 
+    # GitHub code coverage only accepts Cobertura, and llvm-cov cannot emit it.
+    # Converting the LCOV keeps both reports on the same data and paths.
+    lcov_cobertura "${out}/lcov.info" --base-dir . --output "${out}/cobertura.xml"
+
     llvm-cov show \
         --format=html \
         --output-dir="${out}/html" \

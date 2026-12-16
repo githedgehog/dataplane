@@ -7,3 +7,5 @@ paths:
     ignore:
       - 'property "features" is not defined'
       - 'property "mesh" is not defined'
+      # Remove once actionlint knows the scope: rhysd/actionlint#672
+      - 'unknown permission scope "code-quality"'
