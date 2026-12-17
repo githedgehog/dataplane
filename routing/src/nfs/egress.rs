@@ -174,6 +174,7 @@ impl<Buf: PacketBufferMut> NetworkFunction<Buf> for Egress {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::rib::vrf::VrfId;
     use crate::testing::RouterTables;
     use arp::testing::NeighTable;
     use net::buffer::TestBuffer;
@@ -186,21 +187,28 @@ mod test {
     const PORT_MAC: Mac = Mac([0x02, 0, 0, 0, 0, 0x01]);
     const NEIGH_MAC: Mac = Mac([0x02, 0, 0, 0, 0, 0x02]);
     const NHOP_MAC: Mac = Mac([0x02, 0, 0, 0, 0, 0x03]);
+    const VRFID: VrfId = 1;
 
     // An outgoing interface index
     fn oif() -> InterfaceIndex {
         InterfaceIndex::try_new(1).unwrap()
     }
 
-    /// Router tables with one ethernet interface `oif()`, with `PORT_MAC`.
-    /// The tables must outlive the stage, which only holds a reader.
-    fn tables() -> RouterTables {
+    /// Router tables with one ethernet interface `oif()`, with `PORT_MAC`, not attached to any vrf
+    fn detached_tables() -> RouterTables {
         let mut tables = RouterTables::new();
         tables.interface(
             oif(),
             InterfaceName::try_from("eth0").unwrap(),
             SourceMac::new(PORT_MAC).unwrap(),
         );
+        tables
+    }
+
+    /// Router tables with one ethernet interface `oif()`, with `PORT_MAC`, attached to `VRFID`
+    fn tables() -> RouterTables {
+        let mut tables = detached_tables();
+        tables.vrf(VRFID, None).attach(oif(), VRFID);
         tables
     }
 
@@ -211,8 +219,13 @@ mod test {
         packet
     }
 
-    fn egress(neighbors: &NeighTable, packet: Packet<TestBuffer>) -> Packet<TestBuffer> {
-        let tables = tables();
+    /// Run `packet` through an egress stage. The tables must outlive the stage, which only holds
+    /// a reader.
+    fn egress(
+        tables: &RouterTables,
+        neighbors: &NeighTable,
+        packet: Packet<TestBuffer>,
+    ) -> Packet<TestBuffer> {
         let mut stage = Egress::new("egress", tables.interfaces(), neighbors.factory().handle());
         let mut burst = vec![packet];
         stage.process_burst(&mut burst);
@@ -227,7 +240,7 @@ mod test {
         let mut neighbors = NeighTable::new();
         neighbors.neighbor(target, oif(), NEIGH_MAC);
 
-        let packet = egress(&neighbors, packet);
+        let packet = egress(&tables(), &neighbors, packet);
         assert_eq!(packet.get_done(), Some(DoneReason::Delivered));
         assert!(!packet.meta().need_arp_nd());
         let eth = packet.try_eth().unwrap();
@@ -245,7 +258,7 @@ mod test {
         let mut neighbors = NeighTable::new();
         neighbors.neighbor(nhop, oif(), NHOP_MAC);
 
-        let packet = egress(&neighbors, packet);
+        let packet = egress(&tables(), &neighbors, packet);
         assert_eq!(packet.get_done(), Some(DoneReason::Delivered));
         let eth = packet.try_eth().unwrap();
         assert_eq!(eth.destination(), DestinationMac::new(NHOP_MAC).unwrap());
@@ -255,7 +268,7 @@ mod test {
     /// but the source mac gets set from the interface
     #[test]
     fn test_egress_arpnd_annotation() {
-        let mut packet = egress(&NeighTable::new(), routed_packet());
+        let mut packet = egress(&tables(), &NeighTable::new(), routed_packet());
         assert_eq!(packet.get_done(), None);
         assert!(packet.meta().need_arp_nd());
         let eth = packet.try_eth().unwrap();
@@ -274,7 +287,7 @@ mod test {
         let mut neighbors = NeighTable::new();
         neighbors.neighbor(target, InterfaceIndex::try_new(2).unwrap(), NEIGH_MAC);
 
-        let mut packet = egress(&neighbors, packet);
+        let mut packet = egress(&tables(), &neighbors, packet);
         assert!(packet.meta().need_arp_nd());
 
         // not part of test
@@ -286,8 +299,21 @@ mod test {
     fn test_egress_noop_for_done_packets() {
         let mut packet = routed_packet();
         packet.done(DoneReason::AclDropped);
-        let packet = egress(&NeighTable::new(), packet);
+        let packet = egress(&tables(), &NeighTable::new(), packet);
         assert_eq!(packet.get_done(), Some(DoneReason::AclDropped));
+        assert!(!packet.meta().need_arp_nd());
+    }
+
+    /// Test that packets are not sent over an interface that is not attached to any vrf
+    #[test]
+    fn test_egress_drops_over_detached_interface() {
+        let packet = routed_packet();
+        let target = packet.ip_destination().unwrap();
+        let mut neighbors = NeighTable::new();
+        neighbors.neighbor(target, oif(), NEIGH_MAC);
+
+        let packet = egress(&detached_tables(), &neighbors, packet);
+        assert_eq!(packet.get_done(), Some(DoneReason::InterfaceDetached));
         assert!(!packet.meta().need_arp_nd());
     }
 }
