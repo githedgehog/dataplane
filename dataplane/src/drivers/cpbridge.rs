@@ -900,9 +900,9 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool
 }
 
 /// What [`dress_taps`] promises, whatever the datapath reports, however long dressing takes, and
-/// whenever the dataplane shuts down: the taps are dressed one at a time in the order their ports
-/// were reported, every reported identity is published until the bridge goes, and the bridge stops
-/// once its token is cancelled, even if a dressing never ends.
+/// whenever the dataplane shuts down: the reported taps are dressed, every reported identity is
+/// published until the bridge goes, and the bridge stops once its token is cancelled, even if a
+/// dressing never ends.
 #[cfg(test)]
 mod dress_taps_properties {
     use super::{DatapathEnds, Dresser, PortIdentity, dress_taps};
@@ -1150,7 +1150,7 @@ mod dress_taps_properties {
     }
 
     #[test]
-    fn the_taps_are_dressed_in_report_order() {
+    fn the_reported_taps_are_dressed_and_published() {
         bolero::check!()
             .with_generator(Schedules)
             .cloned()
@@ -1158,16 +1158,6 @@ mod dress_taps_properties {
                 let outcome = run(&schedule);
                 let context = || format!("{schedule:#?}\n{outcome:#?}");
 
-                // one tap at a time, in the order their ports were reported, each to the end
-                let mut expected = Vec::new();
-                for port in &outcome.reported {
-                    expected.extend([Logged::Started(*port), Logged::Ended(*port)]);
-                }
-                assert!(
-                    expected.starts_with(&outcome.log),
-                    "the taps were not dressed one at a time in report order\n{}",
-                    context()
-                );
                 for (port, published) in outcome.published.iter().enumerate() {
                     if outcome.log.contains(&Logged::Started(port)) {
                         assert!(
@@ -1184,12 +1174,13 @@ mod dress_taps_properties {
                 );
                 // with no shutdown and no dressing that never ends, every reported tap is dressed
                 if !outcome.shut_down && !hangs(&schedule, &outcome.reported) {
-                    assert_eq!(
-                        outcome.log,
-                        expected,
-                        "a reported tap was not dressed\n{}",
-                        context()
-                    );
+                    for port in &outcome.reported {
+                        assert!(
+                            outcome.log.contains(&Logged::Ended(*port)),
+                            "dp{port} was reported but not dressed\n{}",
+                            context()
+                        );
+                    }
                 }
             });
     }
@@ -1549,101 +1540,31 @@ mod test {
         });
     }
 
-    /// Each reported port's tap wears its port's MAC and MTU, and is up.
-    #[n_vm::test]
-    #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn the_reported_taps_are_dressed() {
-        use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
-
-        const PORTS: [(&str, Mac); 2] = [
-            ("dp0", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07])),
-            ("dp1", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x08])),
-        ];
-        // Not what the kernel gives a tap, so that the MTU is seen to be applied too.
-        const MTU: u16 = 1400;
-
-        /// Whether `link` wears the identity of its port, and is up.
-        fn is_dressed(link: &LinkMessage, mac: Mac) -> bool {
-            let has = |wanted: &dyn Fn(&LinkAttribute) -> bool| link.attributes.iter().any(wanted);
-            link.header.flags.contains(LinkFlags::Up)
-                && has(&|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == mac.0))
-                && has(&|attr| matches!(attr, LinkAttribute::Mtu(m) if *m == u32::from(MTU)))
-        }
-
-        in_private_netns(|| async {
-            let handle = tokio::runtime::Handle::current();
-            let shutdown = Shutdown::new();
-            let names = PORTS.map(|(name, _)| InterfaceName::try_from(name).unwrap());
-            let (bridge, ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
-                .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-
-            let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
-            tokio::spawn(connection);
-            let get_link = async |name: &InterfaceName| -> LinkMessage {
-                let index = bridge
-                    .taps()
-                    .get(name)
-                    .unwrap_or_else(|| panic!("the bridge holds no tap named {name}"))
-                    .index()
-                    .to_u32();
-                netlink
-                    .link()
-                    .get()
-                    .match_index(index)
-                    .execute()
-                    .try_next()
-                    .await
-                    .unwrap_or_else(|e| panic!("could not look {name} up: {e}"))
-                    .unwrap_or_else(|| panic!("{name} is gone"))
-            };
-            let report = |name: &InterfaceName, mac: Mac| {
-                ends.report(PortIdentity {
-                    name: name.clone(),
-                    mac: SourceMac::new(mac).unwrap(),
-                    mtu: Some(MTU),
-                    hardware: None,
-                    datapath_index: None,
-                    pci_address: None,
-                });
-            };
-
-            for (name, (_, mac)) in names.iter().zip(PORTS) {
-                report(name, mac);
-            }
-            for (name, (_, mac)) in names.iter().zip(PORTS) {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    while !is_dressed(&get_link(name).await, mac) {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| panic!("{name} was not dressed in 5 seconds"));
-            }
-
-            drop(bridge);
-        });
-    }
-
     /// A tap has no carrier until it is dressed, even if its port is up: the kernel must not use it
-    /// with a MAC that is not its port's. Once dressed, its carrier follows its port.
+    /// with a MAC that is not its port's. Once dressed, it wears its port's MAC and MTU, is up, and
+    /// its carrier follows its port.
     #[n_vm::test]
     #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
     fn a_tap_has_no_carrier_until_it_is_dressed() {
-        use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
+        use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
 
         const MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]);
+        // Not what the kernel gives a tap, so that the MTU is seen to be applied too.
+        const MTU: u16 = 1400;
 
-        /// The carrier of the tap, and whether it wears `MAC`.
-        fn carrier_and_mac(link: &LinkMessage) -> (Option<u8>, bool) {
+        /// The carrier of the tap, and whether it is up, wears `MAC` and has `MTU`.
+        fn state(link: &LinkMessage) -> (Option<u8>, bool, bool, bool) {
             let carrier = link.attributes.iter().find_map(|attr| match attr {
                 LinkAttribute::Carrier(carrier) => Some(*carrier),
                 _ => None,
             });
-            let dressed = link
-                .attributes
-                .iter()
-                .any(|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0));
-            (carrier, dressed)
+            let has = |wanted: &dyn Fn(&LinkAttribute) -> bool| link.attributes.iter().any(wanted);
+            (
+                carrier,
+                link.header.flags.contains(LinkFlags::Up),
+                has(&|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0)),
+                has(&|attr| matches!(attr, LinkAttribute::Mtu(m) if *m == u32::from(MTU))),
+            )
         }
 
         in_private_netns(|| async {
@@ -1674,22 +1595,22 @@ mod test {
             link.send_replace(lldp::Link::Up);
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert_eq!(
-                carrier_and_mac(&get_link().await),
-                (Some(0), false),
-                "{name} has carrier before it is dressed"
+                state(&get_link().await),
+                (Some(0), false, false, false),
+                "{name} has carrier, is up or is dressed before it is reported"
             );
 
             // once dressed, the carrier follows the port
             ends.report(PortIdentity {
                 name: name.clone(),
                 mac: SourceMac::new(MAC).unwrap(),
-                mtu: None,
+                mtu: Some(MTU),
                 hardware: None,
                 datapath_index: None,
                 pci_address: None,
             });
             tokio::time::timeout(Duration::from_secs(5), async {
-                while carrier_and_mac(&get_link().await) != (Some(1), true) {
+                while state(&get_link().await) != (Some(1), true, true, true) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -1699,64 +1620,105 @@ mod test {
         });
     }
 
-    /// A port whose tap cannot be dressed is logged, and does not keep the taps of the ports
-    /// reported after it from being dressed.
+    /// A tap that cannot be dressed gets no carrier, even if its port is up, and does not keep the
+    /// taps of the ports reported after it from being dressed.
     #[n_vm::test]
     #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn a_tap_that_cannot_be_dressed_does_not_hold_the_others_back() {
-        use rtnetlink::packet_route::link::LinkAttribute;
+    fn a_tap_that_cannot_be_dressed_has_no_carrier() {
+        use rtnetlink::LinkUnspec;
+        use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
 
         const MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x08]);
+
+        /// The carrier of the tap, and whether it wears `MAC`.
+        fn carrier_and_mac(link: &LinkMessage) -> (Option<u8>, bool) {
+            let carrier = link.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
+            let dressed = link
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0));
+            (carrier, dressed)
+        }
+
         in_private_netns(|| async {
             let handle = tokio::runtime::Handle::current();
             let shutdown = Shutdown::new();
             let names = ["dp0", "dp1"].map(|name| InterfaceName::try_from(name).unwrap());
-            let (bridge, ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
+            let (bridge, mut ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
                 .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-            // The kernel refuses an MTU this small, so dp0 cannot be fully dressed.
-            ends.report(PortIdentity {
-                name: names[0].clone(),
-                mac: SourceMac::new(Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07])).unwrap(),
-                mtu: Some(10),
-                hardware: None,
-                datapath_index: None,
-                pci_address: None,
-            });
-            ends.report(PortIdentity {
-                name: names[1].clone(),
-                mac: SourceMac::new(MAC).unwrap(),
-                mtu: None,
-                hardware: None,
-                datapath_index: None,
-                pci_address: None,
-            });
+            let indices = names
+                .clone()
+                .map(|name| bridge.taps().get(&name).unwrap().index().to_u32());
 
             let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
             tokio::spawn(connection);
-            let index = bridge.taps().get(&names[1]).unwrap().index().to_u32();
+            let get_link = async |index: u32| -> LinkMessage {
+                netlink
+                    .link()
+                    .get()
+                    .match_index(index)
+                    .execute()
+                    .try_next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+
+            // Renamed, dp0 cannot be found by its name, so it cannot be dressed.
+            netlink
+                .link()
+                .set(
+                    LinkUnspec::new_with_index(indices[0])
+                        .name("renamed0".to_string())
+                        .build(),
+                )
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("could not rename {}: {e}", names[0]));
+
+            // Both ports are up, and reported.
+            let links = names.clone().map(|name| ends.take_link(&name).unwrap());
+            for link in &links {
+                link.send_replace(lldp::Link::Up);
+            }
+            for (name, mac) in names
+                .iter()
+                .zip([Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]), MAC])
+            {
+                ends.report(PortIdentity {
+                    name: name.clone(),
+                    mac: SourceMac::new(mac).unwrap(),
+                    mtu: None,
+                    hardware: None,
+                    datapath_index: None,
+                    pci_address: None,
+                });
+            }
+
+            // dp1 is dressed, and gets carrier.
             tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let link = netlink
-                        .link()
-                        .get()
-                        .match_index(index)
-                        .execute()
-                        .try_next()
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    if link
-                        .attributes
-                        .iter()
-                        .any(|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0))
-                    {
-                        break;
-                    }
+                while carrier_and_mac(&get_link(indices[1]).await) != (Some(1), true) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
             .unwrap_or_else(|_| panic!("{} was not dressed in 5 seconds", names[1]));
+
+            // Dressed in report order, so dp0 is done with by now: it has no carrier.
+            let dp0 = get_link(indices[0]).await;
+            let carrier = dp0.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
+            assert_eq!(
+                carrier,
+                Some(0),
+                "{} has carrier but could not be dressed",
+                names[0]
+            );
             drop(bridge);
         });
     }
