@@ -328,7 +328,7 @@ pub mod test {
         /* configure loopback interface */
         let ospf =
             OspfInterface::new(Ipv4Addr::from_str("0.0.0.0").expect("Bad area")).set_passive(true);
-        let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback, false)
+        let lo = InterfaceConfig::new(ifname("lo"), InterfaceType::Loopback)
             .set_description("Main loopback interface")
             .add_address(loopback, 32)
             .set_ospf(ospf);
@@ -346,7 +346,6 @@ pub mod test {
                 ttl: None,
                 vni: None,
             }),
-            false,
         );
         vrf_cfg.add_interface_config(vtep);
 
@@ -357,7 +356,6 @@ pub mod test {
         let eth0 = InterfaceConfig::new(
             ifname("eth0"),
             InterfaceType::Ethernet(IfEthConfig { mac: None }),
-            false,
         )
         .set_description("Link to spine")
         .add_address(IpAddr::from_str("10.0.0.14").expect("Bad address"), 30)
@@ -368,7 +366,6 @@ pub mod test {
         let eth1 = InterfaceConfig::new(
             ifname("eth1"),
             InterfaceType::Ethernet(IfEthConfig { mac: None }),
-            false,
         )
         .set_description("Link to external device ext-1")
         .add_address(IpAddr::from_str("172.16.0.1").expect("Bad address"), 24)
@@ -382,7 +379,6 @@ pub mod test {
         let eth2 = InterfaceConfig::new(
             ifname("eth2"),
             InterfaceType::Ethernet(IfEthConfig { mac: None }),
-            false,
         )
         .set_description("Link to spine")
         .add_address(IpAddr::from_str("10.0.1.14").expect("Bad address"), 30)
@@ -505,14 +501,12 @@ pub mod test {
     /// What a test drives and observes of a config processor.
     struct SampleProcessor {
         processor: ConfigProcessor,
-        /// Says whether the taps are dressed. They are not yet.
-        dress_taps: tokio::sync::watch::Sender<bool>,
         enforced: rate_limit::RateLimitWriter<rate_limit::PeeringRules>,
         ingress_enforced: rate_limit::RateLimitWriter<rate_limit::IngressRules>,
         router: Router,
     }
 
-    /// A config processor, with a router, for taps that are not dressed yet.
+    /// A config processor, with a router.
     fn sample_processor() -> SampleProcessor {
         let dp_status_r: Arc<RwLock<DataplaneStatus>> =
             Arc::new(RwLock::new(DataplaneStatus::new()));
@@ -578,8 +572,6 @@ pub mod test {
 
         /* build configuration of mgmt config processor */
         let (control_plane, _) = tokio::sync::watch::channel(ControlPlane::default());
-        /* the taps are not dressed yet: configs must wait for them */
-        let (dress_taps, taps_dressed) = tokio::sync::watch::channel(false);
         let processor_config = ConfigProcessorParams {
             router_ctl,
             pipeline_data,
@@ -599,7 +591,6 @@ pub mod test {
             gwname: GatewayName::new("test-gw").unwrap(),
             control_plane,
             ports: tokio::sync::watch::channel(Default::default()).1,
-            taps_dressed,
         };
 
         let rth = tokio::runtime::Handle::current();
@@ -610,7 +601,6 @@ pub mod test {
 
         SampleProcessor {
             processor,
-            dress_taps,
             enforced,
             ingress_enforced,
             router,
@@ -633,27 +623,13 @@ pub mod test {
 
         let SampleProcessor {
             mut processor,
-            dress_taps,
             enforced,
             ingress_enforced,
             mut router,
         } = sample_processor();
 
-        /* let the processor process the config. It must not apply it until the taps are dressed,
-        since it builds the router config from the taps as the kernel has them */
-        let mut processing = std::pin::pin!(processor.process_incoming_config(external));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(500), &mut processing)
-                .await
-                .is_err(),
-            "the config was processed before the taps were dressed"
-        );
-        assert!(
-            enforced.load().meters().is_empty(),
-            "the config was applied before the taps were dressed"
-        );
-        dress_taps.send_replace(true);
-        match processing.await {
+        /* let the processor process the config */
+        match processor.process_incoming_config(external).await {
             Ok(()) => {}
             Err(e) => {
                 error!("{e}");
@@ -682,38 +658,6 @@ pub mod test {
 
         /* stop the router */
         debug!("Stopping the router...");
-        router.stop();
-    }
-
-    /// A datapath that stops before reporting all its ports leaves taps that will never be
-    /// dressed: a config is refused rather than applied to them.
-    #[n_vm::test]
-    async fn a_config_is_refused_when_the_taps_will_not_be_dressed() {
-        let _eal = dpdk::test_support::start_eal();
-        let SampleProcessor {
-            mut processor,
-            dress_taps,
-            enforced,
-            ingress_enforced: _,
-            mut router,
-        } = sample_processor();
-
-        drop(dress_taps);
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            processor.process_incoming_config(sample_external_config()),
-        )
-        .await
-        .expect("the config was still waiting for the taps 5 seconds after they could not be");
-        assert!(
-            matches!(result, Err(config::ConfigError::InternalFailure(_))),
-            "a config was not refused for want of dressed taps: {result:?}"
-        );
-
-        assert!(
-            enforced.load().meters().is_empty(),
-            "a config was applied although the taps will not be dressed"
-        );
         router.stop();
     }
 }

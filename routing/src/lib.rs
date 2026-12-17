@@ -39,7 +39,7 @@ pub use frr::frrmi::FrrAppliedConfig;
 pub use frr::renderer::builder::Render;
 pub use interfaces::iftablerw::IfTableReaderFactory;
 pub use interfaces::interface::{AttachConfig, RouterInterfaceConfig};
-pub use interfaces::interface::{IfDataEthernet, IfState, IfType};
+pub use interfaces::interface::{IfState, IfType};
 pub use rib::encapsulation::{Encapsulation, VxlanEncapsulation};
 
 // re-expors: NFs for pipeline

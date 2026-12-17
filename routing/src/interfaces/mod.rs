@@ -6,7 +6,6 @@
 pub(crate) mod iftable;
 pub(crate) mod iftablerw;
 pub(crate) mod interface;
-pub(crate) mod kernel;
 
 #[cfg(test)]
 pub mod tests {
@@ -18,7 +17,7 @@ pub mod tests {
     use crate::interfaces::iftable::IfTable;
     use crate::interfaces::iftablerw::{IfTableReader, IfTableWriter};
     use crate::interfaces::interface::{
-        IfDataDot1q, IfDataEthernet, IfState, IfType, RouterInterfaceConfig,
+        AttachConfig, IfDataDot1q, IfState, IfType, RouterInterfaceConfig, RouterInterfaceSpec,
     };
     use crate::rib::VrfTable;
     use net::eth::mac::SourceMac;
@@ -29,88 +28,50 @@ pub mod tests {
     use std::net::IpAddr;
     use std::str::FromStr;
 
-    // build a sample interface config
-    pub(crate) fn build_test_interface_cfg(ifname: &str, ifindex: u32) -> RouterInterfaceConfig {
-        let ifindex = InterfaceIndex::try_new(ifindex).expect("bad ifindex");
-        let ifname = InterfaceName::try_from(ifname).expect("Illegal ifname");
-        RouterInterfaceConfig::new(ifname, ifindex)
-    }
-
-    // build sample interface configs to build a sample iftable
-    pub(crate) fn build_interface_configs() -> Vec<RouterInterfaceConfig> {
-        let mut configs = vec![];
-
-        /* create loopback */
-        let mut ifconfig = build_test_interface_cfg("Loopback", 1);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("Main loopback interface");
-        ifconfig.set_iftype(IfType::Loopback);
-        configs.push(ifconfig);
-
-        /* create Eth0 */
-        let mut ifconfig = build_test_interface_cfg("eth0", 2);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("Uplink to the Moon");
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:aa:00:00:00:01").unwrap(),
-        )));
-        configs.push(ifconfig);
-
-        /* create Eth1 */
-        let mut ifconfig = build_test_interface_cfg("eth1", 3);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("Downlink from Mars");
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:bb:00:00:00:02").unwrap(),
-        )));
-        configs.push(ifconfig);
-
-        /* create Eth2 */
-        let mut ifconfig = build_test_interface_cfg("eth2", 4);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("Downlink from Sun");
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:cc:00:00:00:03").unwrap(),
-        )));
-        configs.push(ifconfig);
-
-        /* create vlan.100 */
-        let mut ifconfig = build_test_interface_cfg("eth1.100", 5);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("External customer 1");
-        ifconfig.set_iftype(IfType::Dot1q(IfDataDot1q::new(
-            SourceMac::try_from("00:bb:00:00:00:02").unwrap(),
-            Vid::new(100).unwrap(),
-        )));
-        configs.push(ifconfig);
-
-        /* create vlan.200 */
-        let mut ifconfig = build_test_interface_cfg("eth1.200", 6);
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_description("External customer 2");
-        ifconfig.set_iftype(IfType::Dot1q(IfDataDot1q::new(
-            SourceMac::try_from("00:bb:00:00:00:02").unwrap(),
-            Vid::new(200).unwrap(),
-        )));
-        configs.push(ifconfig);
-
-        configs
-    }
-
-    // build a sample iftable fomr the given configs
-    pub(crate) fn sample_iftable(configs: &Vec<RouterInterfaceConfig>) -> IfTable {
-        let mut iftable = IfTable::new();
-        for ifconfig in configs {
-            iftable.add_interface(ifconfig).expect("Should not fail");
+    // build the spec of a sample interface
+    pub(crate) fn build_test_spec(
+        ifname: &str,
+        ifindex: u32,
+        iftype: IfType,
+        mac: Option<&str>,
+    ) -> RouterInterfaceSpec {
+        RouterInterfaceSpec {
+            ifindex: InterfaceIndex::try_new(ifindex).expect("bad ifindex"),
+            name: InterfaceName::try_from(ifname).expect("Illegal ifname"),
+            iftype,
+            mac: mac.map(|mac| SourceMac::try_from(mac).expect("Bad mac")),
+            admin_state: IfState::Up,
+            oper_state: IfState::Unknown,
+            mtu: None,
         }
-        assert_eq!(iftable.len(), configs.len());
+    }
+
+    // build the specs of sample interfaces to build a sample iftable
+    pub(crate) fn build_interface_specs() -> Vec<RouterInterfaceSpec> {
+        let dot1q = |vid| IfType::Dot1q(IfDataDot1q::new(Vid::new(vid).unwrap()));
+        vec![
+            build_test_spec("Loopback", 1, IfType::Loopback, None),
+            build_test_spec("eth0", 2, IfType::Ethernet, Some("00:aa:00:00:00:01")),
+            build_test_spec("eth1", 3, IfType::Ethernet, Some("00:bb:00:00:00:02")),
+            build_test_spec("eth2", 4, IfType::Ethernet, Some("00:cc:00:00:00:03")),
+            build_test_spec("eth1.100", 5, dot1q(100), Some("00:bb:00:00:00:02")),
+            build_test_spec("eth1.200", 6, dot1q(200), Some("00:bb:00:00:00:02")),
+        ]
+    }
+
+    // build a sample iftable from the given specs
+    pub(crate) fn sample_iftable(specs: &[RouterInterfaceSpec]) -> IfTable {
+        let mut iftable = IfTable::new();
+        for spec in specs {
+            iftable.add_interface(spec);
+        }
+        assert_eq!(iftable.len(), specs.len());
         iftable
     }
 
     // create a test interface table and display it
     pub fn build_test_iftable() -> IfTable {
-        let configs = build_interface_configs();
-        let iftable = sample_iftable(&configs);
+        let iftable = sample_iftable(&build_interface_specs());
         println!("{iftable}");
         iftable
     }
@@ -131,20 +92,17 @@ pub mod tests {
 
         let mut iftable = IfTable::new();
 
-        // create interface config
-        let ifindex = 1;
-        let mut config = build_test_interface_cfg(IF_NAME, ifindex);
-        let ifindex = config.ifindex;
-        config.set_description(IF_DESC);
-        config.set_mtu(Some(Mtu::MIN));
-        config.set_admin_state(IfState::Up);
-        config.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from(IF_MAC).unwrap(),
-        )));
-
-        // add interface to table
-        iftable.add_interface(&config).unwrap();
+        // learn interface
+        let mut spec = build_test_spec(IF_NAME, 1, IfType::Ethernet, Some(IF_MAC));
+        spec.mtu = Some(Mtu::MIN);
+        let ifindex = spec.ifindex;
+        iftable.add_interface(&spec);
         assert_eq!(iftable.len(), 1);
+
+        // configure description
+        iftable
+            .set_description(ifindex, Some(IF_DESC.to_string()))
+            .unwrap();
         assert!(
             !iftable
                 .get_interface(ifindex)
@@ -166,7 +124,7 @@ pub mod tests {
         iftable.add_ifaddr(ifindex, ifaddr).unwrap();
 
         // get interface from the table and check
-        let interface = iftable.get_interface(config.ifindex).unwrap();
+        let interface = iftable.get_interface(ifindex).unwrap();
         assert_eq!(interface.ifindex, ifindex);
         assert_eq!(interface.name.to_string().as_str(), IF_NAME);
         assert_eq!(interface.admin_state, IfState::Down);
@@ -191,15 +149,11 @@ pub mod tests {
         iftable.set_oper_state(ifindex, IfState::Down).unwrap();
 
         // check
-        let interface = iftable.get_interface_mut(config.ifindex).unwrap();
+        let interface = iftable.get_interface_mut(ifindex).unwrap();
         assert_eq!(interface.admin_state, IfState::Up);
         assert_eq!(interface.oper_state, IfState::Down);
         assert!(!interface.is_attached_to_vrf(VRFID));
         assert!(!interface.has_address(ifaddr.address()));
-
-        // attempt add interface with same ifindex
-        let r = iftable.add_interface(&config);
-        assert!(r.is_err_and(|e| matches!(e, RouterError::InterfaceExists(_))));
 
         // remove interface
         iftable.del_interface(ifindex).unwrap();
@@ -217,6 +171,7 @@ pub mod tests {
 
     #[test]
     /// Test that an iftable writer behaves like an iftable
+    #[allow(clippy::too_many_lines)]
     fn test_iftable_writer() {
         const VRFID: VrfId = 123;
         const IF_NAME: &str = "ethernet-1";
@@ -236,39 +191,49 @@ pub mod tests {
         let (mut iftw, iftr) = IfTableWriter::new();
 
         // one interface
-        let ifindex = 1;
-        let mut config = build_test_interface_cfg(IF_NAME, ifindex);
-        let ifindex = config.ifindex;
-        config.set_description(IF_DESC);
-        config.set_mtu(Some(Mtu::MIN));
-        config.set_admin_state(IfState::Up);
-        config.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from(IF_MAC).unwrap(),
-        )));
+        let mut spec = build_test_spec(IF_NAME, 1, IfType::Ethernet, Some(IF_MAC));
+        spec.mtu = Some(Mtu::MIN);
+        let ifindex = spec.ifindex;
 
         // test interface additions
-        iftable.add_interface(&config).unwrap();
-        iftw.add_interface(config.clone()).unwrap();
+        iftable.add_interface(&spec);
+        assert!(iftw.add_interface(spec.clone()).created);
         compare(&iftable, &iftr);
 
-        // test addition reject: both reject
-        assert!(iftable.add_interface(&config).is_err());
-        assert!(iftw.add_interface(config.clone()).is_err());
+        // test configuration: description and attachment to vrf
+        let mut config = RouterInterfaceConfig::new(spec.name.clone());
+        config.set_description(IF_DESC);
+        config.set_attach_cfg(Some(AttachConfig::Vrf(VRFID)));
+        iftable
+            .set_description(ifindex, Some(IF_DESC.to_string()))
+            .unwrap();
+        iftable.attach_iface_to_vrf(ifindex, VRFID).unwrap();
+        iftw.configure_interface(ifindex, &config, &vrftable)
+            .unwrap();
+        compare(&iftable, &iftr);
+        assert_eq!(iftable.get_interface(ifindex).unwrap().as_config(), config);
 
-        // test attach to vrf
+        // test modify interface properties
+        spec.mtu = Some(Mtu::MAX);
+        spec.mac = Some(SourceMac::try_from(IF_MAC_MOD).unwrap());
+        iftable.add_interface(&spec);
+        assert!(!iftw.add_interface(spec.clone()).unchanged());
+        compare(&iftable, &iftr);
+
+        // test unconfiguration: the interface is kept
+        iftable.set_description(ifindex, None).unwrap();
+        iftable.detach_from_vrf(ifindex).unwrap();
+        iftw.unconfigure_interface(ifindex).unwrap();
+        compare(&iftable, &iftr);
+        assert_eq!(
+            iftable.get_interface(ifindex).unwrap().as_config(),
+            RouterInterfaceConfig::new(spec.name.clone())
+        );
+
+        // re-attach to vrf
         iftable.attach_iface_to_vrf(ifindex, VRFID).unwrap();
         iftw.attach_interface_to_vrf(ifindex, VRFID, &vrftable)
             .unwrap();
-        compare(&iftable, &iftr);
-
-        // test modify interface config or properties
-        config.set_description("modified config");
-        config.set_mtu(Some(Mtu::MAX));
-        config.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from(IF_MAC_MOD).unwrap(),
-        )));
-        iftable.mod_interface(&config).unwrap();
-        iftw.mod_interface(config.clone()).unwrap();
         compare(&iftable, &iftr);
 
         // test add address
@@ -297,12 +262,24 @@ pub mod tests {
 
         // test set admin state
         iftable.set_admin_state(ifindex, IfState::Down).unwrap();
-        iftw.set_iface_admin_state(ifindex, IfState::Down).unwrap();
+        let mut spec = iftw.get_interface_spec(ifindex).unwrap();
+        spec.admin_state = IfState::Down;
+        iftw.add_interface(spec);
+        compare(&iftable, &iftr);
+
+        // test set mtu
+        let mtu = Mtu::try_from(1685).expect("Bad mtu");
+        iftable.set_mtu(ifindex, mtu).unwrap();
+        let mut spec = iftw.get_interface_spec(ifindex).unwrap();
+        spec.mtu = Some(mtu);
+        iftw.add_interface(spec);
         compare(&iftable, &iftr);
 
         // test set oper state
         iftable.set_oper_state(ifindex, IfState::Up).unwrap();
-        iftw.set_iface_oper_state(ifindex, IfState::Up).unwrap();
+        let mut spec = iftw.get_interface_spec(ifindex).unwrap();
+        spec.oper_state = IfState::Up;
+        iftw.add_interface(spec);
         compare(&iftable, &iftr);
 
         // test detach from vrf
@@ -312,11 +289,32 @@ pub mod tests {
 
         // test update of interface name
         let new_name = InterfaceName::try_from(IF_NAME_MOD).expect("Illegal ifname");
-        // refresh the config since we updated admin state without modifying the config
-        let mut config = iftable.get_interface(ifindex).unwrap().as_config();
-        config.set_name(&new_name);
-        iftable.mod_interface(&config).unwrap();
-        iftw.update_name(ifindex, &new_name).unwrap();
+        let mut spec = iftable.get_interface(ifindex).unwrap().as_spec();
+        spec.name.clone_from(&new_name);
+        iftable.add_interface(&spec);
+        let mut spec = iftw.get_interface_spec(ifindex).unwrap();
+        spec.name = new_name;
+        iftw.add_interface(spec);
+        compare(&iftable, &iftr);
+
+        // test that updating a non-existing interface creates it, and updating it again does not
+        let spec = RouterInterfaceSpec {
+            ifindex: InterfaceIndex::try_new(4096).unwrap(),
+            name: InterfaceName::try_from("created").unwrap(),
+            iftype: IfType::Loopback,
+            mac: None,
+            admin_state: IfState::Up,
+            oper_state: IfState::Up,
+            mtu: None,
+        };
+        iftable.add_interface(&spec);
+        assert!(iftw.add_interface(spec.clone()).created);
+        compare(&iftable, &iftr);
+        let update = iftw.add_interface(spec.clone());
+        assert!(!update.created && update.unchanged());
+        assert_eq!(iftable.get_interface(spec.ifindex).unwrap().as_spec(), spec);
+        iftable.del_interface(spec.ifindex).unwrap();
+        iftw.del_interface(spec.ifindex).unwrap();
         compare(&iftable, &iftr);
 
         // test detach non-existing interface
@@ -339,9 +337,9 @@ pub mod tests {
         assert_eq!(r1, r2);
         compare(&iftable, &iftr);
 
-        // test non existent interface update
-        let r1 = iftable.mod_interface(&config);
-        let r2 = iftw.mod_interface(config.clone());
+        // test configuration of non existent interface
+        let r1 = iftable.set_description(ifindex, None);
+        let r2 = iftw.configure_interface(ifindex, &config, &vrftable);
         assert_eq!(r1, r2);
         compare(&iftable, &iftr);
     }
@@ -349,21 +347,21 @@ pub mod tests {
     #[test]
     /// Test that recovery of interface config from interface itself
     fn test_interface_config_from_interface() {
-        use std::collections::HashMap;
+        let mut iftable = sample_iftable(&build_interface_specs());
+        let ifindexes: Vec<InterfaceIndex> = iftable.values().map(|iface| iface.ifindex).collect();
+        for ifindex in ifindexes {
+            let name = iftable.get_interface(ifindex).unwrap().name.clone();
+            let mut config = RouterInterfaceConfig::new(name);
+            assert_eq!(iftable.get_interface(ifindex).unwrap().as_config(), config);
 
-        let sample_configs = build_interface_configs();
-        let iftable = sample_iftable(&sample_configs);
-        let configs: HashMap<InterfaceIndex, RouterInterfaceConfig> = sample_configs
-            .iter()
-            .map(|conf| (conf.ifindex, conf.clone()))
-            .collect();
-
-        let recovered: HashMap<InterfaceIndex, RouterInterfaceConfig> = iftable
-            .values()
-            .map(|iface| (iface.ifindex, iface.as_config()))
-            .collect();
-
-        similar_asserts::assert_eq!(configs, recovered);
+            config.set_description(&format!("interface with index {ifindex}"));
+            iftable
+                .set_description(ifindex, config.description.clone())
+                .unwrap();
+            iftable.attach_iface_to_vrf(ifindex, 1).unwrap();
+            config.set_attach_cfg(Some(AttachConfig::Vrf(1)));
+            assert_eq!(iftable.get_interface(ifindex).unwrap().as_config(), config);
+        }
     }
 }
 
@@ -372,17 +370,18 @@ pub mod tests {
 /// and check if we correctly set the state of interfaces from `EthEvent`s
 mod event_processing {
     use super::tests::build_test_iftable_left_right;
-    use crate::RouterError;
+    use crate::fib::fibtable::FibTableWriter;
     use crate::interfaces::iftablerw::IfTableWriter;
     use crate::interfaces::interface::IfState;
-    use crate::interfaces::interface::Interface;
+    use crate::interfaces::interface::{IfType, Interface};
     use crate::router::ctl::handle_ifevent;
-    use interface_manager::monitor::EthEvent;
+    use crate::routingdb::RoutingDb;
+    use interface_manager::monitor::{EthEvent, EthEventOp};
     use net::eth::mac::{Mac, SourceMac};
     use net::interface::InterfaceIndex;
     use tracing_test::traced_test;
 
-    // generate event with the admin / oper states of the given interface
+    // generate the event the kernel would send for the given interface
     fn gen_event(iface: &Interface) -> EthEvent {
         let ifup = match iface.admin_state {
             IfState::Up => true,
@@ -393,7 +392,32 @@ mod event_processing {
             IfState::Down | IfState::Unknown => false,
         };
         let iflowerup = true;
-        EthEvent::new(iface.ifindex, ifup, iflowerup, ifrunning).set_name(Some(iface.name.clone()))
+        EthEvent::new(
+            iface.ifindex,
+            iface.name.clone(),
+            ifup,
+            iflowerup,
+            ifrunning,
+        )
+        .set_mac(iface.mac)
+        .set_mtu(iface.mtu)
+        .set_loopback(iface.iftype == IfType::Loopback)
+    }
+
+    // the interfaces of the table that events are reported for
+    fn evented_interfaces(iftw: &IfTableWriter) -> Vec<Interface> {
+        iftw.enter()
+            .unwrap()
+            .values()
+            .filter(|iface| matches!(iface.iftype, IfType::Ethernet | IfType::Loopback))
+            .cloned()
+            .collect()
+    }
+
+    // build a routing db, without config, with the given interface table writer
+    pub(crate) fn test_db(iftw: IfTableWriter) -> RoutingDb {
+        let (fibtw, _fibtr) = FibTableWriter::new();
+        RoutingDb::new(fibtw, iftw)
     }
 
     // get interface (clone) from iftable reader
@@ -438,45 +462,43 @@ mod event_processing {
     fn test_interface_event_process() {
         let (mut iftw, _) = build_test_iftable_left_right();
         init_oper_state(&mut iftw);
+        let mut db = test_db(iftw);
 
-        let mut reference: Vec<Interface> = iftw.enter().unwrap().values().cloned().collect();
-        let initial = reference.clone();
+        let initial: Vec<Interface> = db.iftw.enter().unwrap().values().cloned().collect();
+        let mut reference = evented_interfaces(&db.iftw);
 
         for iface in &mut reference {
             // toggle admin state, generate event and check
             toggle_adm(iface);
             let event = gen_event(iface);
-            handle_ifevent(&event, &mut iftw).unwrap();
-            let updated = get_interface(&iftw, iface.ifindex);
+            handle_ifevent(&event, &mut db);
+            let updated = get_interface(&db.iftw, iface.ifindex);
             compare_interface(iface, &updated);
 
             // toggle admin state BACK
             toggle_adm(iface);
             let event = gen_event(iface);
-            handle_ifevent(&event, &mut iftw).unwrap();
-            let updated = get_interface(&iftw, iface.ifindex);
+            handle_ifevent(&event, &mut db);
+            let updated = get_interface(&db.iftw, iface.ifindex);
             compare_interface(iface, &updated);
 
             // toggle oper state, generate event and check
             toggle_oper(iface);
             let event = gen_event(iface);
-            handle_ifevent(&event, &mut iftw).unwrap();
-            let updated = get_interface(&iftw, iface.ifindex);
+            handle_ifevent(&event, &mut db);
+            let updated = get_interface(&db.iftw, iface.ifindex);
             compare_interface(iface, &updated);
 
             // toggle admin state BACK
             toggle_oper(iface);
             let event = gen_event(iface);
-            handle_ifevent(&event, &mut iftw).unwrap();
-            let updated = get_interface(&iftw, iface.ifindex);
+            handle_ifevent(&event, &mut db);
+            let updated = get_interface(&db.iftw, iface.ifindex);
             compare_interface(iface, &updated);
         }
 
-        // all interfaces should remain as they were (this is for test correctness)
-        similar_asserts::assert_eq!(initial, reference);
-
-        // also via writer
-        let last: Vec<Interface> = iftw.enter().unwrap().values().cloned().collect();
+        // all interfaces should remain as they were
+        let last: Vec<Interface> = db.iftw.enter().unwrap().values().cloned().collect();
         similar_asserts::assert_eq!(initial, last);
     }
 
@@ -495,7 +517,7 @@ mod event_processing {
             return false;
         };
         let changed = change_mac(mac);
-        iface.iftype.set_mac(changed);
+        iface.set_mac(changed);
         true
     }
 
@@ -504,30 +526,62 @@ mod event_processing {
     fn test_interface_change_mac_event() {
         let (mut iftw, _) = build_test_iftable_left_right();
         init_oper_state(&mut iftw);
+        let mut db = test_db(iftw);
 
-        // we include all interfaces in reference, even if they don't have a mac
-        let mut reference: Vec<Interface> = iftw.enter().unwrap().values().cloned().collect();
+        // we include interfaces without a mac in reference
+        let mut reference = evented_interfaces(&db.iftw);
 
         for iface in &mut reference {
             // change mac of reference interface
             if change_interface_mac(iface) {
                 // mac changed, generate event
                 let event = gen_event(iface).set_mac(iface.get_mac());
-                handle_ifevent(&event, &mut iftw).unwrap();
+                handle_ifevent(&event, &mut db);
             } else {
-                // reference iface has no mac. Generate wrong event that includes mac
+                // reference iface has no mac. Generate event that includes one,
+                // along with an admin state change
+                let admin_state = match iface.admin_state {
+                    IfState::Up => IfState::Down,
+                    IfState::Down | IfState::Unknown => IfState::Up,
+                };
+                iface.set_admin_state(admin_state);
                 let nobodys = Mac::try_from("02:01:02:02:04:05").unwrap();
                 let nobodys = SourceMac::try_from(nobodys).unwrap();
-                let event = gen_event(iface).set_mac(Some(nobodys));
+                iface.set_mac(nobodys);
+                let event = gen_event(iface);
 
-                // change should be rejected and error propagated
-                let r = handle_ifevent(&event, &mut iftw);
-                assert!(r.is_err_and(|e| matches!(e, RouterError::HasNoMac(_))));
+                // the whole event is applied, mac included
+                handle_ifevent(&event, &mut db);
             }
             // retrieve interface and compare to reference (already updated)
-            let updated = get_interface(&iftw, iface.ifindex);
+            let updated = get_interface(&db.iftw, iface.ifindex);
             compare_interface(iface, &updated);
         }
+    }
+
+    #[test]
+    fn test_interface_delete_event() {
+        let (iftw, _) = build_test_iftable_left_right();
+        let mut db = test_db(iftw);
+        let initial: Vec<Interface> = db.iftw.enter().unwrap().values().cloned().collect();
+
+        let deleted = evented_interfaces(&db.iftw);
+        for iface in &deleted {
+            let event = gen_event(iface).set_op(EthEventOp::Del);
+            handle_ifevent(&event, &mut db);
+            assert!(!db.iftw.enter().unwrap().contains(iface.ifindex));
+
+            // deleting again does nothing
+            handle_ifevent(&event, &mut db);
+        }
+
+        // only the deleted interfaces are gone
+        let remaining: Vec<Interface> = db.iftw.enter().unwrap().values().cloned().collect();
+        let expected: Vec<Interface> = initial
+            .into_iter()
+            .filter(|iface| !deleted.contains(iface))
+            .collect();
+        similar_asserts::assert_eq!(expected, remaining);
     }
 }
 
@@ -556,6 +610,7 @@ mod netlink_generator {
         flags: LinkFlags,
         oper_state: Option<State>,
         mac: Option<Mac>,
+        mtu: Option<u32>,
     ) -> LinkMessage {
         let mut link_msg = LinkMessage::default();
         link_msg.header = build_link_header(ifindex, flags);
@@ -570,7 +625,9 @@ mod netlink_generator {
                 .attributes
                 .push(LinkAttribute::Address(mac.as_ref().into()));
         }
-
+        if let Some(mtu) = mtu {
+            link_msg.attributes.push(LinkAttribute::Mtu(mtu));
+        }
         link_msg
     }
 
@@ -582,8 +639,9 @@ mod netlink_generator {
         flags: LinkFlags,
         oper_state: Option<State>,
         mac: Option<Mac>,
+        mtu: Option<u32>,
     ) -> NetlinkMessage<RouteNetlinkMessage> {
-        let link_msg = build_link_message(ifindex, ifname, flags, oper_state, mac);
+        let link_msg = build_link_message(ifindex, ifname, flags, oper_state, mac, mtu);
         let rnlink_newlink = RouteNetlinkMessage::NewLink(link_msg);
         let payload = NetlinkPayload::InnerMessage(rnlink_newlink);
         NetlinkMessage::new(NetlinkHeader::default(), payload)
@@ -592,16 +650,17 @@ mod netlink_generator {
 
 #[cfg(test)]
 mod test_netlink_event_handling {
-    use super::event_processing::get_interface;
+    use super::event_processing::{get_interface, test_db};
     use super::netlink_generator::build_netlink_msg;
-    use super::tests::{build_interface_configs, sample_iftable};
+    use super::tests::{build_interface_specs, sample_iftable};
     use crate::IfState;
     use crate::interfaces::iftablerw::IfTableWriter;
-    use crate::interfaces::interface::Interface;
+    use crate::interfaces::interface::{IfType, Interface};
     use crate::router::ctl::handle_ifevent;
+    use crate::routingdb::RoutingDb;
     use interface_manager::monitor::InterfaceMonitor;
     use net::eth::mac::{Mac, SourceMac};
-    use net::interface::InterfaceName;
+    use net::interface::{InterfaceName, Mtu};
     use rtnetlink::packet_core::NetlinkMessage;
     use rtnetlink::packet_route::RouteNetlinkMessage;
     use rtnetlink::packet_route::link::{LinkFlags, State};
@@ -620,7 +679,8 @@ mod test_netlink_event_handling {
             iface.name.as_ref(),
             LinkFlags::Up | LinkFlags::Running,
             None,
-            None,
+            iface.mac.map(SourceMac::inner),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Up); // have if up
         iface.set_oper_state(IfState::Up); // have running flag
@@ -633,7 +693,8 @@ mod test_netlink_event_handling {
             iface.name.as_ref(),
             LinkFlags::Up,
             Some(State::Up),
-            None,
+            iface.mac.map(SourceMac::inner),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Up); // have if up
         iface.set_oper_state(IfState::Up); // no ifrunning but have oper state
@@ -645,7 +706,8 @@ mod test_netlink_event_handling {
             iface.name.as_ref(),
             LinkFlags::empty(),
             None,
-            None,
+            iface.mac.map(SourceMac::inner),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Down); // no if up
         iface.set_oper_state(IfState::Down); // no ifrunning nor oper state
@@ -657,7 +719,8 @@ mod test_netlink_event_handling {
             iface.name.as_ref(),
             LinkFlags::Up,
             None,
-            None,
+            iface.mac.map(SourceMac::inner),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Up); // if up
         iface.set_oper_state(IfState::Down); // have only up, no running
@@ -669,7 +732,8 @@ mod test_netlink_event_handling {
             iface.name.as_ref(),
             LinkFlags::Up | LinkFlags::LowerUp,
             Some(State::Down),
-            None,
+            iface.mac.map(SourceMac::inner),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Up); // if up
         iface.set_oper_state(IfState::Down); // oper_state wins
@@ -685,6 +749,7 @@ mod test_netlink_event_handling {
             LinkFlags::Up,
             Some(State::Dormant),
             Some(mac),
+            iface.mtu.map(u32::from),
         );
         iface.set_admin_state(IfState::Up); // if up
         iface.set_oper_state(IfState::Down); // oper_state wins but it is dormant
@@ -693,45 +758,69 @@ mod test_netlink_event_handling {
         MsgAndExpectation { msg, iface }
     }
 
+    fn if_mtu_change(mut iface: Interface) -> MsgAndExpectation {
+        let msg = build_netlink_msg(
+            iface.ifindex.to_u32(),
+            iface.name.as_ref(),
+            LinkFlags::Up | LinkFlags::LowerUp,
+            Some(State::Up),
+            iface.mac.map(SourceMac::inner),
+            Some(1714),
+        );
+        iface.set_admin_state(IfState::Up);
+        iface.set_oper_state(IfState::Up);
+        iface.set_mtu(Some(Mtu::try_from(1714).unwrap()));
+        MsgAndExpectation { msg, iface }
+    }
+
     // main test function: gets a MsgAndExpectation processes the msg and checks the expectation is met
     #[track_caller]
-    fn netlink_ev_process(iftw: &mut IfTableWriter, test: MsgAndExpectation) {
+    fn netlink_ev_process(db: &mut RoutingDb, test: MsgAndExpectation) {
         // process the event as the interface monitor would
         let ev = InterfaceMonitor::netlink_to_event(test.msg).unwrap();
 
         // process the event as the router would and check that the state
         // since we build events for existing interfaces only.
         // interface is in the expected state
-        handle_ifevent(&ev, iftw).expect("All interfaces exist");
-        let updated = get_interface(iftw, test.iface.ifindex);
+        handle_ifevent(&ev, db);
+        let updated = get_interface(&db.iftw, test.iface.ifindex);
         similar_asserts::assert_eq!(updated, test.iface);
     }
 
     #[test]
     fn test_process_netlink_event() {
-        // build a sample iftable from configs. Interfaces have macs
-        let ifconfigs = build_interface_configs()
-            .iter()
-            .filter(|c| c.iftype.get_mac().is_some())
-            .cloned()
+        // build a sample iftable from configs. Interfaces are ethernet and have macs
+        let specs: Vec<_> = build_interface_specs()
+            .into_iter()
+            .filter(|spec| spec.mac.is_some() && spec.iftype == IfType::Ethernet)
             .collect();
 
-        let iftable = sample_iftable(&ifconfigs);
+        let iftable = sample_iftable(&specs);
         assert!(!iftable.is_empty(), "sample iftable has no interface");
 
         // build iftable writer from clone of the iftable
         // N.B. we don't care about interfaces' initial state
-        let (mut iftw, _iftr) = IfTableWriter::new_with_data(iftable.clone());
+        let (iftw, _iftr) = IfTableWriter::new_with_data(iftable.clone());
+        let mut db = test_db(iftw);
 
         // generate misc events for the existing interfaces and check that the
         // interfaces are updated as we expect
-        for iface in iftable.values() {
-            netlink_ev_process(&mut iftw, ifup(iface.clone()));
-            netlink_ev_process(&mut iftw, ifup_with_opstate(iface.clone()));
-            netlink_ev_process(&mut iftw, ifdown(iface.clone()));
-            netlink_ev_process(&mut iftw, ifup_lower_down(iface.clone()));
-            netlink_ev_process(&mut iftw, ifup_oper_down(iface.clone()));
-            netlink_ev_process(&mut iftw, ifup_mac_and_name_change(iface.clone()));
+        for ifindex in iftable.values().map(|iface| iface.ifindex) {
+            let events: [fn(Interface) -> MsgAndExpectation; 7] = [
+                ifup,
+                ifup_with_opstate,
+                ifdown,
+                ifup_lower_down,
+                ifup_oper_down,
+                ifup_mac_and_name_change,
+                if_mtu_change,
+            ];
+            // execute each of the events, providing each the latest state of the interface,
+            // since the events update it
+            for event in events {
+                let iface = get_interface(&db.iftw, ifindex);
+                netlink_ev_process(&mut db, event(iface));
+            }
         }
     }
 }

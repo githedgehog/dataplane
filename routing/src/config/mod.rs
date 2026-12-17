@@ -15,12 +15,12 @@ use crate::rib::VrfTable;
 use crate::rib::vrf::{RouterVrfConfig, VrfId};
 use crate::routingdb::RoutingDb;
 use config::GenId;
-use net::interface::InterfaceIndex;
+use net::interface::InterfaceName;
 use net::vxlan::Vni;
 use std::collections::{BTreeMap, BTreeSet};
 use tracing::{debug, error};
 
-use crate::config::interface::{ReconfigInterfacePlan, seed_oper_states};
+use crate::config::interface::ReconfigInterfacePlan;
 use crate::config::vrf::ReconfigVrfPlan;
 use crate::config::vtep::apply_vtep_config;
 
@@ -34,7 +34,7 @@ pub type FrrConfig = String;
 pub struct RouterConfig {
     genid: GenId,
     vrfs: BTreeMap<VrfId, RouterVrfConfig>,
-    interfaces: BTreeMap<InterfaceIndex, RouterInterfaceConfig>,
+    interfaces: BTreeMap<InterfaceName, RouterInterfaceConfig>,
     vtep: Option<Vtep>,
     frr_cfg: Option<FrrConfig>,
 }
@@ -59,7 +59,7 @@ impl RouterConfig {
         self.vrfs.insert(vrfconfig.vrfid, vrfconfig);
     }
     pub fn add_interface(&mut self, ifconfig: RouterInterfaceConfig) {
-        self.interfaces.insert(ifconfig.ifindex, ifconfig);
+        self.interfaces.insert(ifconfig.name.clone(), ifconfig);
     }
     pub fn set_vtep(&mut self, vtep: Vtep) {
         self.vtep = Some(vtep);
@@ -83,6 +83,7 @@ impl RouterConfig {
                 vrf.vni
             })
             .collect::<BTreeSet<Vni>>();
+
         if vnis.len() != num_vnis {
             return Err(RouterError::InvalidConfig("Duplicated vnis"));
         }
@@ -96,57 +97,52 @@ impl RouterConfig {
 
 /// Lookup and iterators
 impl RouterConfig {
-    //////////////////////////////////////////////////////////////////////////////////
     /// Get the config for a Vrf with a given [`VrfId`]
-    //////////////////////////////////////////////////////////////////////////////////
     #[must_use]
     fn get_vrf(&self, vrfid: VrfId) -> Option<&RouterVrfConfig> {
         self.vrfs.get(&vrfid)
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
+    /// Get the vrfId of the vrf config with the given name
+    #[must_use]
+    pub fn get_vrfid(&self, name: &str) -> Option<VrfId> {
+        self.vrfs
+            .values()
+            .find(|vrf_cfg| vrf_cfg.name == name)
+            .map(|v| v.vrfid)
+    }
+
     /// Mutably get the config for a Vrf with a given [`VrfId`]
-    //////////////////////////////////////////////////////////////////////////////////
     #[cfg(test)]
     #[must_use]
     fn get_vrf_mut(&mut self, vrfid: VrfId) -> Option<&mut RouterVrfConfig> {
         self.vrfs.get_mut(&vrfid)
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
     /// Iterate over the [`RouterVrfConfig`]s in this [`RouterConfig`]
-    //////////////////////////////////////////////////////////////////////////////////
     fn vrfs(&self) -> impl Iterator<Item = &RouterVrfConfig> {
         self.vrfs.values()
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
-    /// Get the config for an interface with a given [`IfIndex`]
-    //////////////////////////////////////////////////////////////////////////////////
+    /// Get the config for an interface with a given name
     #[must_use]
-    pub(crate) fn get_interface(&self, ifindex: InterfaceIndex) -> Option<&RouterInterfaceConfig> {
-        self.interfaces.get(&ifindex)
+    pub(crate) fn get_interface(&self, name: &InterfaceName) -> Option<&RouterInterfaceConfig> {
+        self.interfaces.get(name)
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
-    /// Mutably get the config for an interface with a given [`IfIndex`]
-    //////////////////////////////////////////////////////////////////////////////////
+    /// Mutably get the config for an interface with a given name
     #[cfg(test)]
     #[must_use]
-    fn get_interface_mut(&mut self, ifindex: InterfaceIndex) -> Option<&mut RouterInterfaceConfig> {
-        self.interfaces.get_mut(&ifindex)
+    fn get_interface_mut(&mut self, name: &InterfaceName) -> Option<&mut RouterInterfaceConfig> {
+        self.interfaces.get_mut(name)
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
     /// Iterate over the [`RouterInterfaceConfig`]s in this [`RouterConfig`]
-    //////////////////////////////////////////////////////////////////////////////////
     fn interfaces(&self) -> impl Iterator<Item = &RouterInterfaceConfig> {
         self.interfaces.values()
     }
 
-    //////////////////////////////////////////////////////////////////////////////////
     /// Apply a configuration
-    //////////////////////////////////////////////////////////////////////////////////
     pub(crate) fn apply(&self, db: &mut RoutingDb) -> Result<(), RouterError> {
         let genid = self.genid;
 
@@ -161,13 +157,12 @@ impl RouterConfig {
         let reconfig_ifaces = ReconfigInterfacePlan::generate(self, &iftable);
         drop(iftable);
         reconfig_ifaces.apply(&mut db.iftw, &db.vrftable)?;
-        seed_oper_states(&mut db.iftw, db.oper_states);
 
         // store and apply vtep configuration (infallible)
         apply_vtep_config(self.vtep.as_ref(), db);
 
-        debug!("Successfully applied router config for generation {genid}");
         self.verify(db)?;
+        debug!("Successfully applied router config for generation {genid}");
         Ok(())
     }
 }
@@ -200,19 +195,18 @@ impl RouterConfig {
         ifconfig: &RouterInterfaceConfig,
         iftable: &IfTable,
     ) -> Result<(), RouterError> {
-        debug!("Verifying interface {}...", &ifconfig.name);
-        let iface = iftable.get_interface(ifconfig.ifindex).ok_or_else(|| {
-            RouterError::VerifyFailure(format!("interface {}: no such interface", ifconfig.ifindex))
-        })?;
-        let ifindex = ifconfig.ifindex;
+        let name = &ifconfig.name;
+        debug!("Verifying interface {name}...");
+        let Some(iface) = iftable.values().find(|iface| iface.name == *name) else {
+            debug!("Interface {name} is not known yet");
+            return Ok(());
+        };
         let built = iface.as_config();
         if built != *ifconfig {
-            error!("Verification of interface {ifindex} failed!");
+            error!("Verification of interface {name} failed!");
             error!("Requested config:\n{ifconfig:#?}");
             error!("Applied config:\n{built:#?}");
-            return Err(RouterError::VerifyFailure(format!(
-                "interface with ifindex {ifindex}"
-            )));
+            return Err(RouterError::VerifyFailure(format!("interface {name}")));
         }
         Ok(())
     }
@@ -267,16 +261,15 @@ mod tests {
     use net::ip::UnicastIpAddr;
     use net::interface::{InterfaceName, InterfaceIndex};
     use crate::{config::RouterConfig, evpn::Vtep, interfaces::interface::AttachConfig, rib::vrf::RouterVrfConfig};
-    use crate::interfaces::interface::IfState;
-    use crate::interfaces::interface::IfType;
-    use crate::interfaces::interface::IfDataEthernet;
-    use crate::interfaces::tests::build_test_interface_cfg;
+    use crate::interfaces::interface::{IfType, Interface, RouterInterfaceConfig};
+    use crate::interfaces::tests::build_test_spec;
 
     use crate::RouterError;
     use crate::routingdb::RoutingDb;
     use crate::interfaces::iftablerw::IfTableWriter;
     use crate::fib::fibtable::FibTableWriter;
-    use std::collections::HashMap;
+    use crate::router::ctl::handle_ifevent;
+    use interface_manager::monitor::EthEvent;
 
 
     pub(super) fn mk_vni(vni: u32) -> Vni {
@@ -311,28 +304,21 @@ mod tests {
         config.add_vrf(vrf);
 
     }
+    fn named_ifconfig(name: &str) -> RouterInterfaceConfig {
+        RouterInterfaceConfig::new(InterfaceName::try_from(name).unwrap())
+    }
     fn add_router_interface_configs(config: &mut RouterConfig) {
-        let mut ifconfig = build_test_interface_cfg("Loopback", 1);
+        let mut ifconfig = named_ifconfig("Loopback");
         ifconfig.set_description("main loopback interface");
-        ifconfig.set_iftype(IfType::Loopback);
-        ifconfig.set_admin_state(IfState::Up);
         config.add_interface(ifconfig);
 
-        let mut ifconfig = build_test_interface_cfg("Eth0", 10);
+        let mut ifconfig = named_ifconfig("Eth0");
         ifconfig.set_description("Interface to Spine-1");
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:aa:00:00:00:02").unwrap()
-        )));
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(100)));
         config.add_interface(ifconfig);
 
-        let mut ifconfig = build_test_interface_cfg("Eth1", 11);
+        let mut ifconfig = named_ifconfig("Eth1");
         ifconfig.set_description("Interface to Spine-2");
-        ifconfig.set_admin_state(IfState::Up);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:bb:00:00:00:02").unwrap()
-        )));
         config.add_interface(ifconfig);
 
     }
@@ -349,8 +335,12 @@ mod tests {
         add_router_vtep_config(&mut config);
         config
     }
+    /// A routing database that has learnt the interfaces that the configs name, but `Eth2`
     pub(super) fn create_routing_database() -> RoutingDb {
-        let (iftw, _iftr) = IfTableWriter::new();
+        let (mut iftw, _iftr) = IfTableWriter::new();
+        iftw.add_interface(build_test_spec("Loopback", 1, IfType::Loopback, None));
+        iftw.add_interface(build_test_spec("Eth0", 10, IfType::Ethernet, Some("00:aa:00:00:00:02")));
+        iftw.add_interface(build_test_spec("Eth1", 11, IfType::Ethernet, Some("00:bb:00:00:00:02")));
         let (fibtw, _fibtr) = FibTableWriter::new();
         RoutingDb::new(fibtw, iftw)
     }
@@ -465,24 +455,66 @@ mod tests {
         let mut config = build_router_config();
         test_apply_config(&config, &mut db).expect("Should succeed");
 
-        debug!("━━━━━━━━ Test: Change interface name, mac, admin state and attach it to another vrf");
+        debug!("━━━━━━━━ Test: Change interface description and attach it to another vrf");
         config.genid = 6;
-        let idx = InterfaceIndex::try_new(10).unwrap();
-        let ifconfig = config.get_interface_mut(idx).expect("Should find config");
-        ifconfig.set_name(&InterfaceName::try_from("CHANGED-NAME").unwrap());
+        let eth0 = InterfaceName::try_from("Eth0").unwrap();
+        let ifconfig = config.get_interface_mut(&eth0).expect("Should find config");
         ifconfig.set_description("Interface with changed config");
-        ifconfig.set_admin_state(IfState::Down);
-        ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-            SourceMac::try_from("00:ff:aa:bb:cc:dd").unwrap()
-        )));
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
         test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(config_of(&db, 10), config.get_interface(&eth0).cloned());
 
         debug!("━━━━━━━━ Test: Detach interface");
         config.genid = 7;
-        let ifconfig = config.get_interface_mut(idx).expect("Should find config");
+        let ifconfig = config.get_interface_mut(&eth0).expect("Should find config");
         ifconfig.set_attach_cfg(None);
         test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(config_of(&db, 10), config.get_interface(&eth0).cloned());
+
+        debug!("━━━━━━━━ Test: Unconfigure interface: it is kept");
+        config.genid = 8;
+        config.interfaces.remove(&eth0);
+        test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(config_of(&db, 10), Some(RouterInterfaceConfig::new(eth0)));
+    }
+
+    #[cfg_attr(not(emulated), traced_test)]
+    #[test]
+    fn test_config_unknown_interface() {
+        let mut db = create_routing_database();
+        let mut config = build_router_config();
+
+        debug!("━━━━━━━━ Test: Configure an interface that is not known yet");
+        let eth2 = InterfaceName::try_from("Eth2").unwrap();
+        let mut ifconfig = RouterInterfaceConfig::new(eth2.clone());
+        ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
+        config.add_interface(ifconfig);
+        test_apply_config(&config, &mut db).expect("Should succeed");
+
+        debug!("━━━━━━━━ Test: Learn it and reapply the config");
+        db.iftw.add_interface(build_test_spec("Eth2", 12, IfType::Ethernet, Some("00:cc:00:00:00:02")));
+        config.genid = 2;
+        test_apply_config(&config, &mut db).expect("Should succeed");
+        assert_eq!(config_of(&db, 12), config.get_interface(&eth2).cloned());
+    }
+
+    #[cfg_attr(not(emulated), traced_test)]
+    #[test]
+    fn test_config_on_interface_events() {
+        let mut db = create_routing_database();
+        let mut config = build_router_config();
+        let eth2 = InterfaceName::try_from("Eth2").unwrap();
+        let mut ifconfig = RouterInterfaceConfig::new(eth2.clone());
+        ifconfig.set_description("learnt later");
+        ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
+        config.add_interface(ifconfig.clone());
+        test_apply_config(&config, &mut db).expect("Should succeed");
+        db.set_config(config);
+
+        debug!("━━━━━━━━ Test: A configured interface is configured when created");
+        let ifindex = InterfaceIndex::try_new(12).unwrap();
+        handle_ifevent(&EthEvent::new(ifindex, eth2, true, true, true), &mut db);
+        assert_eq!(config_of(&db, 12), Some(ifconfig));
     }
 
     /// Build a config with two VRFs: 100 and 101, with the given vnis and vtep
@@ -560,43 +592,9 @@ mod tests {
         debug!("━━━━━━━━ Test: vnis added, vtep unchanged");
         apply_and_check_vteps(&build_vtep_test_config(10, vni1, vni2, Some(&vtep1)), &mut db);
     }
-    fn oper_state_of(db: &RoutingDb, ifindex: u32) -> IfState {
+    fn config_of(db: &RoutingDb, ifindex: u32) -> Option<RouterInterfaceConfig> {
         let iftable = db.iftw.enter().unwrap();
-        iftable.get_interface(InterfaceIndex::try_new(ifindex).unwrap()).unwrap().oper_state
-    }
-
-    /// The kernel as the router sees it: Eth0 has no carrier, and Eth1 is not there.
-    fn eth0_down() -> HashMap<InterfaceName, IfState> {
-        HashMap::from([(InterfaceName::try_from("Eth0").unwrap(), IfState::Down)])
-    }
-
-    /// The events of a port come before the router knows it, and are dropped: the operational
-    /// state of the port is read from the kernel when the config that adds it is applied.
-    #[test]
-    fn an_interface_no_event_reported_takes_the_state_the_kernel_has() {
-        let mut db = create_routing_database();
-        db.oper_states = eth0_down;
-        let config = build_router_config();
-        test_apply_config(&config, &mut db).expect("Should succeed");
-        assert_eq!(oper_state_of(&db, 10), IfState::Down);
-        assert_eq!(oper_state_of(&db, 11), IfState::Unknown, "Eth1 is not in the kernel");
-    }
-
-    /// A state an event reported is newer than anything the router could read before it: later
-    /// configs neither override it nor fail to verify because of it.
-    #[test]
-    fn a_state_an_event_reported_outlives_later_configs() {
-        let mut db = create_routing_database();
-        db.oper_states = eth0_down;
-        let mut config = build_router_config();
-        test_apply_config(&config, &mut db).expect("Should succeed");
-
-        // Eth0 gets carrier, and the kernel the router reads lags behind
-        let eth0 = InterfaceIndex::try_new(10).unwrap();
-        db.iftw.set_iface_oper_state(eth0, IfState::Up).unwrap();
-        config.genid = 2;
-        test_apply_config(&config, &mut db).expect("Should succeed");
-        assert_eq!(oper_state_of(&db, 10), IfState::Up);
+        iftable.get_interface(InterfaceIndex::try_new(ifindex).unwrap()).map(Interface::as_config)
     }
 }
 

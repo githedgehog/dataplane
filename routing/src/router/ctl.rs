@@ -5,8 +5,9 @@
 
 use concurrency::sync::Arc;
 use config::{GwConfigMeta, ValidatedGwConfig};
-use interface_manager::monitor::EthEvent;
+use interface_manager::monitor::{EthEvent, EthEventOp, EthEventSink, SinkClosed};
 use mio::{Interest, Waker};
+use net::interface::{InterfaceIndex, InterfaceName};
 use rtnetlink::packet_route::link::State;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -21,7 +22,7 @@ use crate::bmp::bmp_render::BgpNeighEvent;
 use crate::config::RouterConfig;
 use crate::frr::frrmi::FrrAppliedConfig;
 use crate::interfaces::iftablerw::IfTableWriter;
-use crate::interfaces::interface::IfState;
+use crate::interfaces::interface::{IfState, IfType, RouterInterfaceSpec};
 use crate::router::revent::{ROUTER_EVENTS, RouterEvent, revent};
 use crate::router::rio::{CPSOCK, Rio};
 use crate::routingdb::RoutingDb;
@@ -177,6 +178,13 @@ impl RouterCtlSender {
     }
 }
 
+/// The router receives the events of the interface monitor
+impl EthEventSink for RouterCtlSender {
+    async fn send(&self, event: EthEvent) -> Result<(), SinkClosed> {
+        self.send_ifevent(event).await.map_err(|_| SinkClosed)
+    }
+}
+
 /// Handle a lock request for the indicated CPI
 fn handle_lock(rio: &mut Rio, lock: bool, reply_to: Option<RouterCtlReplyTx>) {
     let action = if lock { "lock" } else { "unlock" };
@@ -269,63 +277,108 @@ fn determine_oper_state(ev: &EthEvent) -> IfState {
         }
     }
 }
-pub(crate) fn handle_ifevent(ev: &EthEvent, iftw: &mut IfTableWriter) -> Result<(), RouterError> {
-    let ifindex = ev.ifindex();
 
-    // register event
-    revent!(RouterEvent::IfEvent(ev.clone()));
-
-    // determine reported oper and admin state
-    let adm_state = IfState::from(ev.ifup());
-    let oper_state = determine_oper_state(ev);
-
-    // did admin state change ?
-    let update = iftw.set_iface_admin_state(ifindex, adm_state)?;
-    if let Some(state) = update.adm_state {
-        revent!(RouterEvent::IfAdmChange(update.ifname, state));
+// Tell why an interface is operationally down, from the event that reported it
+fn oper_down_reason(ev: &EthEvent) -> &'static str {
+    if !ev.ifup() {
+        return "admin down";
     }
-
-    // did oper state change ?
-    let update = iftw.set_iface_oper_state(ifindex, oper_state)?;
-    if let Some(state) = update.oper_state {
-        revent!(RouterEvent::IfOperChange(update.ifname, state));
+    if ev.carrier() == Some(false) || !ev.iflowerup() {
+        return "no carrier";
     }
-
-    // did interface name change?
-    if let Some(ifname) = ev.name() {
-        let update = iftw.update_name(ifindex, ifname)?;
-        if let Some(name) = update.name_change {
-            revent!(RouterEvent::IfNameChange(update.ifname, name));
-        }
+    match ev.oper_state() {
+        Some(State::Dormant) => "dormant",
+        Some(State::NotPresent) => "not present",
+        Some(State::LowerLayerDown) => "lower layer down",
+        _ => "not running",
     }
-
-    // did mac change ?
-    if let Some(mac) = ev.mac() {
-        let update = iftw.update_mac(ifindex, mac)?;
-        if let Some(mac) = update.mac {
-            revent!(RouterEvent::IfMacChange(update.ifname, mac));
-        }
-    }
-    Ok(())
 }
 
-/// Handle an interface event relayed from the interface monitor. Events of interfaces that no
-/// applied config names are dropped: the operational state of those is read from the kernel when a
-/// config adds them.
-fn handle_relayed_ifevent(ev: &EthEvent, db: &mut RoutingDb) {
-    debug!("Got interface event: {ev}");
-    let ifconfig = db
-        .config
-        .as_ref()
-        .and_then(|c| c.get_interface(ev.ifindex()));
-
-    if let Some(config) = &ifconfig {
-        debug!("Ifindex matches configured interface {}", config.name);
-        if let Err(e) = handle_ifevent(ev, &mut db.iftw) {
-            warn!("Failed to process event {ev}: {e}");
-        }
+fn ethevent_to_spec(ev: &EthEvent) -> RouterInterfaceSpec {
+    let iftype = if ev.is_loopback() {
+        IfType::Loopback
     } else {
-        debug!("No interface is configured with ifindex {}", ev.ifindex());
+        IfType::Ethernet
+    };
+    RouterInterfaceSpec {
+        ifindex: ev.ifindex(),
+        name: ev.name().clone(),
+        iftype,
+        mac: ev.mac(),
+        admin_state: IfState::from(ev.ifup()),
+        oper_state: determine_oper_state(ev),
+        mtu: ev.mtu(),
+    }
+}
+
+/// Configure a newly learnt interface if the current config has a config for it
+fn activate_interface_config(ifindex: InterfaceIndex, ifname: &InterfaceName, db: &mut RoutingDb) {
+    let Some(ifconfig) = db.config.as_ref().and_then(|c| c.get_interface(ifname)) else {
+        return;
+    };
+    if let Err(e) = db.iftw.configure_interface(ifindex, ifconfig, &db.vrftable) {
+        error!("Failed to configure interface {ifname}: {e}");
+    }
+}
+
+fn handle_ifevent_add(ev: &EthEvent, db: &mut RoutingDb) {
+    // build spec from the event
+    let spec = ethevent_to_spec(ev);
+
+    // update the interface with the given spec. The iftable will report what changed
+    let update = db.iftw.add_interface(spec.clone());
+
+    // generate events depending on the changes that the event produced
+    if update.created {
+        debug!("Interface {} was discovered", ev.name());
+        // the interface was not present in the interface table, but it may be present
+        // in the configuration. Check that and apply the config in that case.
+        activate_interface_config(ev.ifindex(), &update.ifname, db);
+        revent!(RouterEvent::IfCreated(
+            spec,
+            ev.carrierup(),
+            ev.carrierdown()
+        ));
+        return;
+    }
+    if let Some(state) = update.adm_state {
+        revent!(RouterEvent::IfAdmChange(update.ifname.clone(), state));
+    }
+    if let Some(state) = update.oper_state {
+        let reason = (state.new == IfState::Down).then(|| oper_down_reason(ev));
+        revent!(RouterEvent::IfOperChange(
+            update.ifname.clone(),
+            state,
+            reason,
+            ev.carrierup(),
+            ev.carrierdown()
+        ));
+    }
+    if let Some(name) = update.name_change {
+        warn!(
+            "Interface {} was renamed to {}. Renaming interfaces is not supported: it keeps its \
+             config until a new config is applied",
+            name.old, name.new
+        );
+        revent!(RouterEvent::IfNameChange(update.ifname.clone(), name));
+    }
+    if let Some(mac) = update.mac {
+        revent!(RouterEvent::IfMacChange(update.ifname.clone(), mac));
+    }
+    if let Some(mtu) = update.mtu {
+        revent!(RouterEvent::IfMtuChange(update.ifname, mtu));
+    }
+}
+fn handle_ifevent_del(ev: &EthEvent, iftw: &mut IfTableWriter) {
+    if iftw.del_interface(ev.ifindex()).is_ok() {
+        revent!(RouterEvent::IfRemoved(ev.name().clone()));
+    }
+}
+pub(crate) fn handle_ifevent(ev: &EthEvent, db: &mut RoutingDb) {
+    debug!("Got interface event: {ev}");
+    match ev.op() {
+        EthEventOp::Add => handle_ifevent_add(ev, db),
+        EthEventOp::Del => handle_ifevent_del(ev, &mut db.iftw),
     }
 }
 
@@ -353,7 +406,7 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
             }
             Ok(RouterCtlMsg::Config(config)) => handle_config(rio, config),
             Ok(RouterCtlMsg::ConfigHistory(history)) => handle_config_history(rio, history),
-            Ok(RouterCtlMsg::IfEvent(ev)) => handle_relayed_ifevent(&ev, db),
+            Ok(RouterCtlMsg::IfEvent(ev)) => handle_ifevent(&ev, db),
             Ok(RouterCtlMsg::BgpNeighStatus(bgp_ev)) => handle_bgp_peer_status_change(bgp_ev),
             Err(TryRecvError::Empty) => break,
             Err(e) => {
@@ -364,182 +417,45 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
     }
 }
 
-/// The operational state the router has for an interface converges on the one the kernel has,
-/// however carrier changes, the delivery of their events, and configs interleave.
-///
-/// The kernel stands in as the carrier of each interface, and the relay as a queue of the events
-/// the kernel sent and the router has not handled yet. Events are delivered in order and none is
-/// lost: a relay that lags loses events, and the router is not expected to recover from that until
-/// the next carrier change.
 #[cfg(test)]
-mod oper_state_properties {
-    use super::handle_relayed_ifevent;
-    use crate::config::RouterConfig;
-    use crate::fib::fibtable::FibTableWriter;
-    use crate::interfaces::iftablerw::IfTableWriter;
-    use crate::interfaces::interface::{IfDataEthernet, IfState, IfType, RouterInterfaceConfig};
-    use crate::routingdb::RoutingDb;
-    use bolero::{Driver, ValueGenerator};
+mod test {
+    use super::oper_down_reason;
     use interface_manager::monitor::EthEvent;
-    use net::eth::mac::{Mac, SourceMac};
     use net::interface::{InterfaceIndex, InterfaceName};
     use rtnetlink::packet_route::link::State;
-    use std::cell::RefCell;
-    use std::collections::{HashMap, VecDeque};
-    use std::ops::Bound::Included;
 
-    const NUM_IFACES: u8 = 3;
-    const MAX_STEPS: u8 = 24;
-
-    thread_local! {
-        /// The carrier of each interface, as the kernel has it.
-        static KERNEL: RefCell<[bool; NUM_IFACES as usize]> =
-            const { RefCell::new([false; NUM_IFACES as usize]) };
-    }
-
-    fn name(iface: usize) -> InterfaceName {
-        InterfaceName::try_from(format!("dp{iface}")).unwrap()
-    }
-
-    fn ifindex(iface: usize) -> InterfaceIndex {
-        InterfaceIndex::try_new(u32::try_from(iface).unwrap() + 1).unwrap()
-    }
-
-    /// What the router reads from the kernel when it applies a config.
-    fn kernel_oper_states() -> HashMap<InterfaceName, IfState> {
-        KERNEL.with_borrow(|carriers| {
-            carriers
-                .iter()
-                .enumerate()
-                .map(|(iface, carrier)| (name(iface), IfState::from(*carrier)))
-                .collect()
-        })
-    }
-
-    /// The event the kernel sends when the carrier of `iface` becomes `carrier`. Some events report
-    /// no operational state, and the router falls back to `IFF_RUNNING` for them.
-    fn event(iface: usize, carrier: bool, reports_state: bool) -> EthEvent {
-        let state = if carrier {
-            State::Up
-        } else {
-            State::LowerLayerDown
-        };
-        EthEvent::new(ifindex(iface), true, carrier, carrier)
-            .set_carrier(Some(carrier))
-            .set_oper_state(reports_state.then_some(state))
-    }
-
-    /// A config naming the interfaces in `ifaces`, a bit each.
-    fn config(genid: i64, ifaces: u8) -> RouterConfig {
-        let mut config = RouterConfig::new(genid);
-        for iface in (0..usize::from(NUM_IFACES)).filter(|i| ifaces & (1 << i) != 0) {
-            let mut ifconfig = RouterInterfaceConfig::new(name(iface), ifindex(iface));
-            let mac = Mac([0x02, 0, 0, 0, 0, u8::try_from(iface).unwrap() + 1]);
-            ifconfig.set_iftype(IfType::Ethernet(IfDataEthernet::new(
-                SourceMac::new(mac).unwrap(),
-            )));
-            config.add_interface(ifconfig);
-        }
-        config
-    }
-
-    #[derive(Debug, Clone)]
-    enum Step {
-        /// The carrier of an interface changes, and the kernel sends an event saying so.
-        FlipCarrier { iface: usize, reports_state: bool },
-        /// The relay hands the router the oldest event it holds.
-        Deliver,
-        /// The router applies a config naming some of the interfaces.
-        Configure { ifaces: u8 },
-    }
-
-    #[derive(Debug, Clone, Copy, Default)]
-    struct Steps;
-
-    impl ValueGenerator for Steps {
-        type Output = Vec<Step>;
-
-        fn generate<D: Driver>(&self, driver: &mut D) -> Option<Vec<Step>> {
-            let len = driver.gen_u8(Included(&0), Included(&MAX_STEPS))?;
-            let all = (1u8 << NUM_IFACES) - 1;
-            (0..len)
-                .map(|_| {
-                    Some(match driver.gen_u8(Included(&0), Included(&2))? {
-                        0 => Step::FlipCarrier {
-                            iface: usize::from(
-                                driver.gen_u8(Included(&0), Included(&(NUM_IFACES - 1)))?,
-                            ),
-                            reports_state: driver.produce::<bool>()?,
-                        },
-                        1 => Step::Deliver,
-                        _ => Step::Configure {
-                            ifaces: driver.gen_u8(Included(&0), Included(&all))?,
-                        },
-                    })
-                })
-                .collect()
-        }
+    /// An event for an interface with the given admin state and lower-layer state
+    fn event(ifup: bool, iflowerup: bool) -> EthEvent {
+        let ifindex = InterfaceIndex::try_new(10).unwrap();
+        let name = InterfaceName::try_from("eth0").unwrap();
+        EthEvent::new(ifindex, name, ifup, iflowerup, false)
     }
 
     #[test]
-    fn the_router_oper_state_converges_on_the_kernel_one() {
-        bolero::check!()
-            .with_generator(Steps)
-            .cloned()
-            .for_each(|steps: Vec<Step>| {
-                KERNEL.set([false; NUM_IFACES as usize]);
-                let (iftw, _iftr) = IfTableWriter::new();
-                let (fibtw, _fibtr) = FibTableWriter::new();
-                let mut db = RoutingDb::new(fibtw, iftw);
-                db.oper_states = kernel_oper_states;
-                let mut relay: VecDeque<EthEvent> = VecDeque::new();
-                let mut genid = 0;
+    fn test_oper_down_reason() {
+        // admin down prevails over anything else
+        let ev = event(false, false).set_carrier(Some(false));
+        assert_eq!(oper_down_reason(&ev), "admin down");
 
-                let mut step = |step: &Step, db: &mut RoutingDb, relay: &mut VecDeque<EthEvent>| {
-                    match *step {
-                        Step::FlipCarrier {
-                            iface,
-                            reports_state,
-                        } => {
-                            let carrier = KERNEL.with_borrow_mut(|carriers| {
-                                carriers[iface] = !carriers[iface];
-                                carriers[iface]
-                            });
-                            relay.push_back(event(iface, carrier, reports_state));
-                        }
-                        Step::Deliver => {
-                            if let Some(ev) = relay.pop_front() {
-                                handle_relayed_ifevent(&ev, db);
-                            }
-                        }
-                        Step::Configure { ifaces } => {
-                            genid += 1;
-                            // as `handle_configure` does
-                            let config = config(genid, ifaces);
-                            config.apply(db).unwrap_or_else(|e| {
-                                panic!("config {genid} did not apply: {e}");
-                            });
-                            db.set_config(config);
-                        }
-                    }
-                };
-                for s in &steps {
-                    step(s, &mut db, &mut relay);
-                }
-                // the relay catches up
-                while !relay.is_empty() {
-                    step(&Step::Deliver, &mut db, &mut relay);
-                }
+        // no carrier, whether reported explicitly or by the lower layer being down
+        let ev = event(true, true).set_carrier(Some(false));
+        assert_eq!(oper_down_reason(&ev), "no carrier");
+        let ev = event(true, false);
+        assert_eq!(oper_down_reason(&ev), "no carrier");
 
-                let kernel = kernel_oper_states();
-                let iftable = db.iftw.enter().unwrap();
-                for iface in iftable.values() {
-                    assert_eq!(
-                        iface.oper_state, kernel[&iface.name],
-                        "the router and the kernel disagree on {} after {steps:#?}",
-                        iface.name
-                    );
-                }
-            });
+        // the operational state tells the rest
+        let reasons = [
+            (State::Dormant, "dormant"),
+            (State::NotPresent, "not present"),
+            (State::LowerLayerDown, "lower layer down"),
+            (State::Down, "not running"),
+        ];
+        for (state, reason) in reasons {
+            let ev = event(true, true)
+                .set_carrier(Some(true))
+                .set_oper_state(Some(state));
+            assert_eq!(oper_down_reason(&ev), reason);
+        }
+        assert_eq!(oper_down_reason(&event(true, true)), "not running");
     }
 }

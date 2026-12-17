@@ -462,7 +462,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1952,7 +1952,6 @@ dependencies = [
  "jiff 1.1.1",
  "linkme",
  "multi_index_map",
- "netdev",
  "nix 0.32.0",
  "pretty_assertions",
  "rtnetlink",

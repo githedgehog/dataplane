@@ -244,15 +244,6 @@ pub(crate) struct PortCpQueues {
     pub(crate) inject: Option<InjectReceiver>,
 }
 
-/// What the datapath tells the control plane about its ports.
-#[derive(Debug)]
-enum Report {
-    /// A port came up as this.
-    Port(PortIdentity),
-    /// Every port has been reported.
-    Finished,
-}
-
 /// Everything the datapath thread needs from the bridge.
 ///
 /// Deliberately a separate value from [`CpBridge`]: this half is `Send` and crosses to the datapath
@@ -260,18 +251,9 @@ enum Report {
 /// runtime.
 pub(crate) struct DatapathEnds {
     ports: HashMap<InterfaceName, PortCpQueues>,
-    /// Where ports are reported, until [`DatapathEnds::finish_reporting`].
-    reporting: Option<Reporting>,
+    /// Where ports are reported, as they come up.
+    identities: mpsc::Sender<PortIdentity>,
     links: HashMap<InterfaceName, watch::Sender<Link>>,
-}
-
-/// Where the datapath reports its ports, and says it is done.
-struct Reporting {
-    ports: mpsc::Sender<Report>,
-    /// Room kept for [`Report::Finished`], so that however many ports were reported, or failed to
-    /// be, saying that reporting finished cannot fail for want of room: management refuses every
-    /// configuration but the blank one until it hears it.
-    finished: mpsc::OwnedPermit<Report>,
 }
 
 impl DatapathEnds {
@@ -296,32 +278,11 @@ impl DatapathEnds {
     /// path is not the thing that should stop because of it.
     pub(crate) fn report(&self, identity: PortIdentity) {
         let name = identity.name.clone();
-        let Some(reporting) = &self.reporting else {
-            error!(
-                "BUG: port {name} was reported after reporting finished; its tap will keep the MAC \
-                 the kernel gave it, and ARP for this port will not resolve"
-            );
-            return;
-        };
-        if reporting.ports.try_send(Report::Port(identity)).is_err() {
+        if self.identities.try_send(identity).is_err() {
             warn!(
                 "could not report the identity of port {name} to the control plane; its tap will \
-                 keep the MAC the kernel gave it, and ARP for this port will not resolve"
+                 not be dressed and will have no carrier"
             );
-        }
-    }
-
-    /// Tell the control plane that every port has been reported.
-    ///
-    /// Once the taps of the ports reported so far are dressed, [`CpBridge::taps_dressed`] turns
-    /// true, and management applies configurations, which it builds from the taps as the kernel
-    /// has them. Dropping these ends without finishing, as a driver that fails does, closes
-    /// [`CpBridge::taps_dressed`] instead, and management applies no configuration but the blank
-    /// one.
-    pub(crate) fn finish_reporting(&mut self) {
-        if let Some(reporting) = self.reporting.take() {
-            // Queued after every port reported before; dropped only if the bridge is gone.
-            reporting.finished.send(Report::Finished);
         }
     }
 
@@ -370,8 +331,6 @@ pub(crate) struct CpBridge {
     ports: Vec<BridgePort>,
     /// LLDP frames received on any port, until the LLDP agent takes them.
     heard: Option<mpsc::Receiver<HeardFrame>>,
-    /// Whether every reported port's tap has been dressed. See [`CpBridge::taps_dressed`].
-    dressed: watch::Receiver<bool>,
 }
 
 /// The control plane's view of one port, for things other than the tap that want to use it.
@@ -395,8 +354,9 @@ impl CpBridge {
     /// Must be called from the control namespace, before the datapath thread jumps into the
     /// datapath namespace: see the module documentation for why the calling thread matters.
     ///
-    /// The taps are created **down** and without a MAC. Both are set later, from
-    /// [`DatapathEnds::report`], because both come from the port and the ports are not up yet.
+    /// The taps are created **down**, without carrier and without their port's MAC. These are set
+    /// later, from [`DatapathEnds::report`], because they come from the port and the ports are not
+    /// up yet.
     ///
     /// # Errors
     ///
@@ -423,12 +383,23 @@ impl CpBridge {
         let mut ports = HashMap::with_capacity(names.len());
         let mut links = HashMap::with_capacity(names.len());
         let mut identities = HashMap::with_capacity(names.len());
+        let mut naked_taps = HashMap::with_capacity(names.len());
         let mut bridge_ports = Vec::with_capacity(names.len());
         let (heard_tx, heard_rx) = mpsc::channel(HEARD_QUEUE_DEPTH);
+
+        // iterate over all interfaces in the cmd line
         for name in &names {
             // Created here, on this runtime, in this namespace. Everything downstream is just
             // descriptors, which travel anywhere.
             let tap = taps.open(name).map_err(|source| BridgeError::Tap {
+                name: name.clone(),
+                source,
+            })?;
+
+            // set no carrier until the tap is dressed. Otherwise it would be usable and we don't
+            // want it to be so until it has been dressed with the MAC of the corresponding port
+            // (see also `sync_tap`).
+            tap.set_carrier(false).map_err(|source| BridgeError::Tap {
                 name: name.clone(),
                 source,
             })?;
@@ -442,6 +413,7 @@ impl CpBridge {
             let (control_tx, control_rx) = mpsc::channel(QUEUE_DEPTH);
             let (inject_tx, inject_rx) =
                 inject_channel(QUEUE_DEPTH).map_err(BridgeError::Doorbell)?;
+
             // Down until the driver says otherwise: nothing should be sent on a port nobody has
             // seen come up.
             let (link_tx, link_rx) = watch::channel(Link::Down);
@@ -457,8 +429,8 @@ impl CpBridge {
                 counters: counters.clone(),
             });
 
-            // start task to sync tap carrier to the port's link state
-            handle.spawn(sync_tap(tap.clone(), link_rx, cancel.clone()));
+            // set of undressed (naked) taps and a receiver for the corresponding port link to set its carrier
+            naked_taps.insert(name.clone(), (tap.clone(), link_rx));
 
             handle.spawn(pump(
                 tap,
@@ -485,18 +457,13 @@ impl CpBridge {
             );
         }
 
-        // Room for a report of every port, and for saying they are all reported.
-        let (identity_tx, identity_rx) = mpsc::channel(names.len() + 1);
-        let finished = identity_tx
-            .clone()
-            .try_reserve_owned()
-            .unwrap_or_else(|_| unreachable!("a new channel has room"));
-        let (dressed_tx, dressed_rx) = watch::channel(false);
+        // Room for a report of every port.
+        let (identity_tx, identity_rx) = mpsc::channel(names.len().max(1));
         handle.spawn(dress_taps(
             netlink,
             identity_rx,
             identities,
-            dressed_tx,
+            naked_taps,
             mgmt.root_token(),
             cancel.clone(),
         ));
@@ -517,35 +484,13 @@ impl CpBridge {
                 cancel,
                 ports: bridge_ports,
                 heard: Some(heard_rx),
-                dressed: dressed_rx,
             },
             DatapathEnds {
                 ports,
-                reporting: Some(Reporting {
-                    ports: identity_tx,
-                    finished,
-                }),
+                identities: identity_tx,
                 links,
             },
         ))
-    }
-
-    /// Whether the tap of every port the datapath reported has been dressed with the port's
-    /// identity, or failed to be.
-    ///
-    /// Turns true once the datapath has finished reporting ports (see
-    /// [`DatapathEnds::finish_reporting`]) and the bridge has tried to give each of their taps its
-    /// port's MAC and MTU, and stays true. Dressing a tap can fail in part: a tap may take its
-    /// port's MAC but not its MTU, or neither. The bridge says so in its logs, and configurations
-    /// are built from whatever MAC and MTU the kernel ends up with. Dressing is the only change the
-    /// bridge makes to the identity of a tap, so the MACs and MTUs of the taps as the kernel has
-    /// them are final from then on: a configuration built from them cannot be outdated by a
-    /// dressing still in flight. Their carrier keeps following their port's link.
-    ///
-    /// Closes while false if the datapath stops without finishing reporting, or once shutdown has
-    /// begun: the taps will not be dressed then.
-    pub(crate) fn taps_dressed(&self) -> watch::Receiver<bool> {
-        self.dressed.clone()
     }
 
     /// Every port the bridge holds, for control-plane services that transmit on them.
@@ -636,9 +581,18 @@ impl TapCounters {
     }
 }
 
-/// Set the carrier of a tap equal to the port.
-/// Otherwise a tap has always carrier since the bridge keeps its fd open.
+/// Monitor the link state of a port and set the carrier of the corresponding tap accordingly.
+/// Taps start with carrier on since the bridge keeps their fd open. Therefore, they appear
+/// operational and the kernel may use them. To avoid that, the bridge turns their carrier off
+/// right after creating them.
+///
+/// This task monitors the state of the link and sets the carrier of the tap accordingly.
+/// However, this task is only started by [`dress_taps`] once a tap has taken the port's MAC.
+/// This is to prevent the use of the tap device until dressed: the kernel
+/// does not use a link without carrier, even if brought up (zebra does when adding interfaces).
+/// The kernel won't send frames from the tap's MAC nor derive an IPv6 link-local address from it either.
 async fn sync_tap(tap: Arc<TapDevice>, mut link: watch::Receiver<Link>, cancel: CancellationToken) {
+    // loop setting the carrier of the tap according to the link watched.
     loop {
         let up = *link.borrow_and_update() == Link::Up;
         let carrier = if up { "on" } else { "off" };
@@ -794,49 +748,47 @@ fn is_lldp(frame: &[u8]) -> bool {
 /// What gives a tap the identity of its port.
 ///
 /// The kernel, through netlink, but for tests of what [`dress_taps`] promises around it, which need
-/// dressings that are slow, or fail, on demand.
+/// dressings that are slow, or never end, on demand.
 trait Dresser {
-    /// Give the tap of `identity`'s port the port's MAC and MTU, and bring it up. Returns whether it
-    /// took them, as [`dress_one`] does.
+    /// Give the tap of `identity`'s port the port's MAC and MTU, and bring it up, as [`dress_one`]
+    /// does. Returns whether the tap took the MAC and is up.
     fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send;
 }
 
 impl Dresser for Arc<rtnetlink::Handle> {
-    fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send {
-        dress_one(self, identity)
+    async fn dress(&self, identity: &PortIdentity) -> bool {
+        dress_one(self, identity).await
     }
 }
 
-/// Give each tap the MAC and MTU of the port it stands for, and bring it up.
+/// Give each tap the MAC and MTU of the port it stands for, and bring it up. Then let its carrier
+/// follow its port's link (see [`sync_tap`]).
 ///
 /// This cannot happen when the tap is created: the ports are not up then, and a port's MAC and MTU
 /// are things the PMD reports rather than things the configuration states. So the datapath reports
 /// each port as it comes up and this applies it.
 async fn dress_taps(
-    taps: impl Dresser,
-    mut reports: mpsc::Receiver<Report>,
+    dresser: impl Dresser,
+    mut identities: mpsc::Receiver<PortIdentity>,
     published: HashMap<InterfaceName, watch::Sender<Option<PortIdentity>>>,
-    dressed: watch::Sender<bool>,
+    // The taps not dressed yet, with the link state of their port.
+    mut naked_taps: HashMap<InterfaceName, (Arc<TapDevice>, watch::Receiver<Link>)>,
     // Cancelled when shutdown begins, long before management is drained.
     shutdown: CancellationToken,
     // Cancelled when the bridge goes, with management or before.
     cancel: CancellationToken,
 ) {
-    let shutting_down = || shutdown.is_cancelled() || cancel.is_cancelled();
-    let (mut reported, mut undressed) = (0usize, 0usize);
-    let finished = loop {
-        // Shutting down wins over a report: the taps of a dataplane that is going away are not said
-        // to be dressed, which would let management apply a config as it goes.
+    loop {
+        // Shutting down wins over a report: there is no point dressing the taps of a dataplane
+        // that is going away.
         let next = tokio::select! {
             biased;
             () = shutdown.cancelled() => None,
             () = cancel.cancelled() => None,
-            report = reports.recv() => report,
+            identity = identities.recv() => identity,
         };
-        let identity = match next {
-            Some(Report::Port(identity)) => identity,
-            Some(Report::Finished) => break true,
-            None => break false,
+        let Some(identity) = next else {
+            break;
         };
         if let Some(port) = published.get(&identity.name) {
             port.send_replace(Some(identity.clone()));
@@ -845,43 +797,25 @@ async fn dress_taps(
                 "the datapath reported an identity for {}, a port the bridge does not hold",
                 identity.name
             );
+            continue;
         }
 
-        reported += 1;
-        // Shutting down wins over a dressing too, which may never end: management hears that the
-        // taps will not be dressed without waiting for it. What the dressing already did to the
-        // tap stays done.
-        let dressing = taps.dress(&identity);
-        let tap_dressed = tokio::select! {
+        // Shutting down wins over a dressing too, which may never end
+        let dress_tap = dresser.dress(&identity);
+        let took_mac = tokio::select! {
             biased;
-            () = shutdown.cancelled() => break false,
-            () = cancel.cancelled() => break false,
-            tap_dressed = dressing => tap_dressed,
+            () = shutdown.cancelled() => break,
+            () = cancel.cancelled() => break,
+            took_mac = dress_tap => took_mac,
         };
-        if !tap_dressed {
-            undressed += 1;
+
+        // Let the tap's carrier follow the port's link if dressing was successful,
+        // (i.e. if the tap was given the port's MAC). If setting the MAC on the tap
+        // fails, the tap will stay with no carrier and won't be used, unless reported again.
+        if took_mac && let Some((tap, link)) = naked_taps.remove(&identity.name) {
+            tokio::spawn(sync_tap(tap, link, cancel.clone()));
         }
-    };
-    // The reports come in order, so every port reported before the datapath said it was done has
-    // been dressed, or failed to be. Shutdown may have come as the last one was dressed.
-    if finished && !shutting_down() {
-        if undressed == 0 {
-            info!("the taps of all {reported} reported port(s) are dressed");
-        } else {
-            error!(
-                "{undressed} of the taps of the {reported} reported port(s) could not be dressed; \
-                 configurations will be applied with them as they are"
-            );
-        }
-        dressed.send_replace(true);
-    } else if !finished && !shutting_down() {
-        error!(
-            "the datapath stopped before reporting all its ports; no configuration but the blank \
-             one will be applied"
-        );
     }
-    // Closed while false unless every port was reported, so management does not wait forever.
-    drop(dressed);
     // The datapath reports each port once, but what it reported stays true. LLDP watches these
     // identities and stops advertising when one closes, so they are held until management is
     // drained, after the protocols, rather than until the datapath stops talking or shutdown begins.
@@ -894,8 +828,7 @@ async fn dress_taps(
 ///
 /// The MAC and the MTU are separate requests. A tap that would not take the MTU still needs the MAC
 /// and to be up: without those, ARP for the port fails, and a mismatched MTU only limits frame size.
-///
-/// Returns whether the tap took its port's MAC, and its MTU if the port's is known.
+/// Returns whether the tap took the MAC and is up.
 async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool {
     use futures::TryStreamExt;
     use rtnetlink::LinkUnspec;
@@ -936,7 +869,7 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool
     {
         error!(
             "could not give tap {name} its port's MAC {} and bring it up: {e}. ARP for this port \
-             will not resolve and no adjacency will form.",
+             will not resolve, no adjacency will form and this port won't be usable until a restart.",
             identity.mac
         );
         return false;
@@ -957,28 +890,22 @@ async fn dress_one(netlink: &rtnetlink::Handle, identity: &PortIdentity) -> bool
         .execute()
         .await
     {
-        Ok(()) => {
-            info!("tap {name} has its port's MTU {mtu}");
-            true
-        }
-        Err(e) => {
-            error!(
-                "could not give tap {name} its port's MTU {mtu}: {e}. Frames the kernel sends \
-                 larger than the port allows will be dropped."
-            );
-            false
-        }
+        Ok(()) => info!("tap {name} has its port's MTU {mtu}"),
+        Err(e) => error!(
+            "could not give tap {name} its port's MTU {mtu}: {e}. Frames the kernel sends larger \
+             than the port allows will be dropped."
+        ),
     }
+    true
 }
 
-/// What [`dress_taps`] promises management, whatever the datapath reports, however long dressing
-/// takes, and whenever the dataplane shuts down: the taps are said to be dressed only once the
-/// datapath has finished reporting and every tap it reported has been dressed or failed to be, never
-/// once shutdown has begun, and the question is always settled one way or the other: by shutdown, if
-/// a dressing never ends.
+/// What [`dress_taps`] promises, whatever the datapath reports, however long dressing takes, and
+/// whenever the dataplane shuts down: the reported taps are dressed, every reported identity is
+/// published until the bridge goes, and the bridge stops once its token is cancelled, even if a
+/// dressing never ends.
 #[cfg(test)]
 mod dress_taps_properties {
-    use super::{DatapathEnds, Dresser, PortIdentity, Report, Reporting, dress_taps};
+    use super::{DatapathEnds, Dresser, PortIdentity, dress_taps};
     use bolero::{Driver, ValueGenerator};
     use concurrency::sync::{Arc, Mutex};
     use lifecycle::CancellationToken;
@@ -1020,7 +947,6 @@ mod dress_taps_properties {
     #[derive(Debug, Clone, Copy)]
     struct Dressing {
         delay_ms: u8,
-        succeeds: bool,
         /// The dressing never ends, as a netlink request with no answer would not.
         hangs: bool,
     }
@@ -1031,40 +957,25 @@ mod dress_taps_properties {
         Ended(usize),
     }
 
-    /// Taps that take their time, and may fail, as the schedule says. They check, as they are
-    /// dressed, that nobody has been told they already are.
+    /// Taps that take their time, as the schedule says.
     struct FakeTaps {
         dressings: [Dressing; NUM_PORTS as usize],
-        dressed: watch::Receiver<bool>,
         log: Arc<Mutex<Vec<Logged>>>,
     }
 
     impl Dresser for FakeTaps {
         fn dress(&self, identity: &PortIdentity) -> impl Future<Output = bool> + Send {
             let port = port_of(&identity.name);
-            let Dressing {
-                delay_ms,
-                succeeds,
-                hangs,
-            } = self.dressings[port];
-            let dressed = self.dressed.clone();
+            let Dressing { delay_ms, hangs } = self.dressings[port];
             let log = self.log.clone();
             async move {
-                assert!(
-                    !*dressed.borrow(),
-                    "the taps were said to be dressed before dp{port} was"
-                );
                 log.lock().push(Logged::Started(port));
                 tokio::time::sleep(Duration::from_millis(u64::from(delay_ms))).await;
                 if hangs {
                     std::future::pending::<()>().await;
                 }
-                assert!(
-                    !*dressed.borrow(),
-                    "the taps were said to be dressed while dp{port} was being dressed"
-                );
                 log.lock().push(Logged::Ended(port));
-                succeeds
+                true
             }
         }
     }
@@ -1076,8 +987,7 @@ mod dress_taps_properties {
         Pause {
             ms: u8,
         },
-        FinishReporting,
-        /// The driver fails, and its ends go.
+        /// The driver stops, and its ends go.
         DropEnds,
         /// Shutdown begins: at the root, as a signal or a fatal error starts it, or with the
         /// bridge's own token, as when management is drained or the bridge dropped.
@@ -1101,21 +1011,19 @@ mod dress_taps_properties {
         fn generate<D: Driver>(&self, driver: &mut D) -> Option<Schedule> {
             let mut dressings = [Dressing {
                 delay_ms: 0,
-                succeeds: true,
                 hangs: false,
             }; NUM_PORTS as usize];
             for dressing in &mut dressings {
                 *dressing = Dressing {
                     delay_ms: driver.gen_u8(Included(&0), Included(&MAX_DELAY_MS))?,
-                    succeeds: driver.produce::<bool>()?,
-                    // rarely, so most schedules still see the taps dressed
+                    // rarely, so most schedules still see every tap dressed
                     hangs: driver.gen_u8(Included(&0), Included(&7))? == 0,
                 };
             }
             let len = driver.gen_u8(Included(&0), Included(&MAX_STEPS))?;
             let steps = (0..len)
                 .map(|_| {
-                    Some(match driver.gen_u8(Included(&0), Included(&5))? {
+                    Some(match driver.gen_u8(Included(&0), Included(&4))? {
                         // reports come most often, as they do
                         0 | 1 => Step::Report(usize::from(
                             driver.gen_u8(Included(&0), Included(&(NUM_PORTS - 1)))?,
@@ -1123,8 +1031,7 @@ mod dress_taps_properties {
                         2 => Step::Pause {
                             ms: driver.gen_u8(Included(&0), Included(&MAX_DELAY_MS))?,
                         },
-                        3 => Step::FinishReporting,
-                        4 => Step::DropEnds,
+                        3 => Step::DropEnds,
                         _ => Step::Shutdown {
                             through_root: driver.produce::<bool>()?,
                         },
@@ -1135,30 +1042,12 @@ mod dress_taps_properties {
         }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Ending {
-        /// The datapath said it had finished, after shutdown began or not.
-        Finished { after_shutdown: bool },
-        /// The driver's ends went without saying so.
-        Dropped,
-    }
-
-    /// What happened, as the datapath and management saw it.
+    /// What happened, as the datapath saw it.
     #[derive(Debug, Default)]
     struct Outcome {
-        /// The ports reported, in order, each once, before reporting finished or the ends went.
+        /// The ports reported, in order, each once, while the ends were there.
         reported: Vec<usize>,
-        /// How reporting ended, if it did before the driver returned.
-        ending: Option<Ending>,
         shut_down: bool,
-        /// Whether management was told, before shutdown, that the taps were dressed (`Some(true)`)
-        /// or that they will not be (`Some(false)`).
-        settled: Option<bool>,
-        /// Whether management heard how it ended once shutdown had begun, if it had, however long
-        /// the dressings take.
-        settled_on_shutdown: Option<bool>,
-        /// Whether the taps were ever said to be dressed.
-        said_dressed: bool,
         /// Whether the identities reported were still published until the bridge's own token
         /// was cancelled.
         identities_held: bool,
@@ -1167,42 +1056,19 @@ mod dress_taps_properties {
     }
 
     /// The datapath's ends, as the bridge makes them, with only what reporting needs.
-    fn datapath_ends() -> (DatapathEnds, mpsc::Receiver<Report>) {
-        let (ports, reports) = mpsc::channel(usize::from(NUM_PORTS) + 1);
-        let finished = ports.clone().try_reserve_owned().unwrap();
+    fn datapath_ends() -> (DatapathEnds, mpsc::Receiver<PortIdentity>) {
+        let (identities, reported) = mpsc::channel(usize::from(NUM_PORTS));
         let ends = DatapathEnds {
             ports: HashMap::new(),
-            reporting: Some(Reporting { ports, finished }),
+            identities,
             links: HashMap::new(),
         };
-        (ends, reports)
+        (ends, reported)
     }
 
     /// Whether a dressing that never ends was reached, or may yet be.
     fn hangs(schedule: &Schedule, reported: &[usize]) -> bool {
         reported.iter().any(|port| schedule.dressings[*port].hangs)
-    }
-
-    /// Wait, as management does, to hear how dressing the taps went.
-    async fn hear(dressed: &mut watch::Receiver<bool>, hung: bool, outcome: &mut Outcome) {
-        if outcome.shut_down {
-            // the watch closes, whether or not it turned true first
-            outcome.settled_on_shutdown = Some(
-                tokio::time::timeout(Duration::from_secs(3600), dressed.wait_for(|_| false))
-                    .await
-                    .is_ok(),
-            );
-        } else if !hung {
-            // however long the dressings take, management hears how it ended
-            let settled = tokio::time::timeout(
-                Duration::from_secs(3600),
-                dressed.wait_for(|dressed| *dressed),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("management never heard whether the taps are dressed"))
-            .map(|dressed| *dressed);
-            outcome.settled = Some(settled.is_ok());
-        }
     }
 
     fn run(schedule: &Schedule) -> Outcome {
@@ -1220,11 +1086,9 @@ mod dress_taps_properties {
                     ((name(port), tx), rx)
                 })
                 .unzip();
-            let (dressed_tx, mut dressed) = watch::channel(false);
             let log = Arc::new(Mutex::new(Vec::new()));
             let taps = FakeTaps {
                 dressings: schedule.dressings,
-                dressed: dressed.clone(),
                 log: log.clone(),
             };
             let root = CancellationToken::new();
@@ -1233,7 +1097,7 @@ mod dress_taps_properties {
                 taps,
                 reports,
                 published_tx,
-                dressed_tx,
+                HashMap::new(),
                 root.clone(),
                 cancel.clone(),
             ));
@@ -1244,7 +1108,6 @@ mod dress_taps_properties {
                     Step::Report(port) => {
                         // each port is reported once, and only while the ends are there to say so
                         if let Some(ends) = &ends
-                            && ends.reporting.is_some()
                             && !outcome.reported.contains(&port)
                         {
                             ends.report(identity(port));
@@ -1254,21 +1117,7 @@ mod dress_taps_properties {
                     Step::Pause { ms } => {
                         tokio::time::sleep(Duration::from_millis(u64::from(ms))).await;
                     }
-                    Step::FinishReporting => {
-                        if let Some(ends) = &mut ends
-                            && ends.reporting.is_some()
-                        {
-                            ends.finish_reporting();
-                            outcome.ending = Some(Ending::Finished {
-                                after_shutdown: outcome.shut_down,
-                            });
-                        }
-                    }
-                    Step::DropEnds => {
-                        if ends.take().is_some() && outcome.ending.is_none() {
-                            outcome.ending = Some(Ending::Dropped);
-                        }
-                    }
+                    Step::DropEnds => drop(ends.take()),
                     Step::Shutdown { through_root } => {
                         if through_root {
                             root.cancel();
@@ -1280,17 +1129,9 @@ mod dress_taps_properties {
                 }
             }
             // the driver returns
-            if ends.take().is_some() && outcome.ending.is_none() {
-                outcome.ending = Some(Ending::Dropped);
-            }
-            hear(
-                &mut dressed,
-                hangs(schedule, &outcome.reported),
-                &mut outcome,
-            )
-            .await;
+            drop(ends.take());
             // Whatever happened, what was reported stays published until the bridge goes: LLDP
-            // keeps advertising through the drain.
+            // keeps advertising through the drain. Long enough for every dressing to end, too.
             tokio::time::sleep(Duration::from_secs(3600)).await;
             outcome.identities_held =
                 cancel.is_cancelled() || published_rx.iter().all(|rx| rx.has_changed().is_ok());
@@ -1299,7 +1140,6 @@ mod dress_taps_properties {
                 .await
                 .unwrap_or_else(|_| panic!("the bridge did not stop once its token was cancelled"))
                 .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
-            outcome.said_dressed = *dressed.borrow();
             outcome.log = log.lock().clone();
             outcome.published = published_rx
                 .iter()
@@ -1310,7 +1150,7 @@ mod dress_taps_properties {
     }
 
     #[test]
-    fn the_taps_are_said_to_be_dressed_only_when_they_are() {
+    fn the_reported_taps_are_dressed_and_published() {
         bolero::check!()
             .with_generator(Schedules)
             .cloned()
@@ -1318,16 +1158,6 @@ mod dress_taps_properties {
                 let outcome = run(&schedule);
                 let context = || format!("{schedule:#?}\n{outcome:#?}");
 
-                // one tap at a time, in the order their ports were reported, each to the end
-                let mut expected = Vec::new();
-                for port in &outcome.reported {
-                    expected.extend([Logged::Started(*port), Logged::Ended(*port)]);
-                }
-                assert!(
-                    expected.starts_with(&outcome.log),
-                    "the taps were not dressed one at a time in report order\n{}",
-                    context()
-                );
                 for (port, published) in outcome.published.iter().enumerate() {
                     if outcome.log.contains(&Logged::Started(port)) {
                         assert!(
@@ -1342,50 +1172,15 @@ mod dress_taps_properties {
                     "the reported identities were withdrawn before the bridge went\n{}",
                     context()
                 );
-
-                let finished = outcome.ending
-                    == Some(Ending::Finished {
-                        after_shutdown: false,
-                    });
-                if !finished {
-                    assert!(
-                        !outcome.said_dressed,
-                        "the taps were said to be dressed although {}\n{}",
-                        if outcome.ending == Some(Ending::Dropped) {
-                            "reporting never finished"
-                        } else {
-                            "the dataplane was shutting down"
-                        },
-                        context()
-                    );
-                }
-                if outcome.shut_down {
-                    assert_eq!(
-                        outcome.settled_on_shutdown,
-                        Some(true),
-                        "management was left waiting after shutdown began\n{}",
-                        context()
-                    );
-                    return;
-                }
-                if hangs(&schedule, &outcome.reported) {
-                    // a dressing that never ends holds the answer back until shutdown, as it must
-                    return;
-                }
-                // with no shutdown, every reported tap is dressed, and management hears the end
-                assert_eq!(
-                    outcome.settled,
-                    Some(finished),
-                    "management heard the wrong thing\n{}",
-                    context()
-                );
-                if finished {
-                    assert_eq!(
-                        outcome.log,
-                        expected,
-                        "the taps were said to be dressed before all of them were\n{}",
-                        context()
-                    );
+                // with no shutdown and no dressing that never ends, every reported tap is dressed
+                if !outcome.shut_down && !hangs(&schedule, &outcome.reported) {
+                    for port in &outcome.reported {
+                        assert!(
+                            outcome.log.contains(&Logged::Ended(*port)),
+                            "dp{port} was reported but not dressed\n{}",
+                            context()
+                        );
+                    }
                 }
             });
     }
@@ -1745,46 +1540,45 @@ mod test {
         });
     }
 
-    /// Management waits for the taps to be dressed before building configs from them, so the
-    /// bridge must not say they are until the datapath has reported every port and each reported
-    /// tap wears its port's MAC and MTU, and is up.
+    /// A tap has no carrier until it is dressed, even if its port is up: the kernel must not use it
+    /// with a MAC that is not its port's. Once dressed, it wears its port's MAC and MTU, is up, and
+    /// its carrier follows its port.
     #[n_vm::test]
     #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn the_taps_are_dressed_once_every_port_is_reported_and_applied() {
+    fn a_tap_has_no_carrier_until_it_is_dressed() {
         use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
 
-        const PORTS: [(&str, Mac); 2] = [
-            ("dp0", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07])),
-            ("dp1", Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x08])),
-        ];
+        const MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]);
         // Not what the kernel gives a tap, so that the MTU is seen to be applied too.
         const MTU: u16 = 1400;
 
-        /// Whether `link` wears the identity of its port, and is up.
-        fn is_dressed(link: &LinkMessage, mac: Mac) -> bool {
+        /// The carrier of the tap, and whether it is up, wears `MAC` and has `MTU`.
+        fn state(link: &LinkMessage) -> (Option<u8>, bool, bool, bool) {
+            let carrier = link.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
             let has = |wanted: &dyn Fn(&LinkAttribute) -> bool| link.attributes.iter().any(wanted);
-            link.header.flags.contains(LinkFlags::Up)
-                && has(&|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == mac.0))
-                && has(&|attr| matches!(attr, LinkAttribute::Mtu(m) if *m == u32::from(MTU)))
+            (
+                carrier,
+                link.header.flags.contains(LinkFlags::Up),
+                has(&|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0)),
+                has(&|attr| matches!(attr, LinkAttribute::Mtu(m) if *m == u32::from(MTU))),
+            )
         }
 
         in_private_netns(|| async {
             let handle = tokio::runtime::Handle::current();
             let shutdown = Shutdown::new();
-            let names = PORTS.map(|(name, _)| InterfaceName::try_from(name).unwrap());
-            let (bridge, mut ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
-                .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-            let mut dressed = bridge.taps_dressed();
+            let name = InterfaceName::try_from("dp0").unwrap();
+            let (bridge, mut ends) =
+                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name.clone()))
+                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
+            let index = bridge.taps().get(&name).unwrap().index().to_u32();
 
             let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
             tokio::spawn(connection);
-            let get_link = async |name: &InterfaceName| -> LinkMessage {
-                let index = bridge
-                    .taps()
-                    .get(name)
-                    .unwrap_or_else(|| panic!("the bridge holds no tap named {name}"))
-                    .index()
-                    .to_u32();
+            let get_link = async || -> LinkMessage {
                 netlink
                     .link()
                     .get()
@@ -1792,143 +1586,139 @@ mod test {
                     .execute()
                     .try_next()
                     .await
-                    .unwrap_or_else(|e| panic!("could not look {name} up: {e}"))
-                    .unwrap_or_else(|| panic!("{name} is gone"))
-            };
-            let report = |name: &InterfaceName, mac: Mac| {
-                ends.report(PortIdentity {
-                    name: name.clone(),
-                    mac: SourceMac::new(mac).unwrap(),
-                    mtu: Some(MTU),
-                    hardware: None,
-                    datapath_index: None,
-                    pci_address: None,
-                });
+                    .unwrap()
+                    .unwrap()
             };
 
-            // A dressed tap does not make the taps dressed: more ports may still be reported.
-            let (first, first_mac) = (&names[0], PORTS[0].1);
-            report(first, first_mac);
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !is_dressed(&get_link(first).await, first_mac) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("{first} was not dressed in 5 seconds"));
-            assert!(
-                !*dressed.borrow(),
-                "the taps were said to be dressed before reporting finished"
+            // the port is up, but the tap is not dressed
+            let link = ends.take_link(&name).unwrap();
+            link.send_replace(lldp::Link::Up);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                state(&get_link().await),
+                (Some(0), false, false, false),
+                "{name} has carrier, is up or is dressed before it is reported"
             );
 
-            // The last port is still being dressed when reporting finishes.
-            let (last, last_mac) = (&names[1], PORTS[1].1);
-            report(last, last_mac);
-            ends.finish_reporting();
-            tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
-                .await
-                .unwrap_or_else(|_| panic!("the taps were not said to be dressed in 5 seconds"))
-                .unwrap_or_else(|e| {
-                    panic!("the bridge stopped saying if the taps are dressed: {e}")
-                });
-            for (name, (_, mac)) in names.iter().zip(PORTS) {
-                assert!(
-                    is_dressed(&get_link(name).await, mac),
-                    "the taps were said to be dressed before {name} was"
-                );
-            }
-
-            drop(bridge);
-        });
-    }
-
-    /// A tap that cannot be dressed is logged, and keeps what the kernel gave it: it does not keep
-    /// management from applying configurations.
-    #[n_vm::test]
-    #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn a_tap_that_cannot_be_dressed_does_not_hold_management_back() {
-        in_private_netns(|| async {
-            let handle = tokio::runtime::Handle::current();
-            let shutdown = Shutdown::new();
-            let name = InterfaceName::try_from("dp0").unwrap();
-            let (bridge, mut ends) =
-                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name))
-                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-            let mut dressed = bridge.taps_dressed();
-            // No tap has this name, so there is no tap to dress.
+            // once dressed, the carrier follows the port
             ends.report(PortIdentity {
-                name: InterfaceName::try_from("dp9").unwrap(),
-                mac: SourceMac::new(Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x09])).unwrap(),
-                mtu: None,
+                name: name.clone(),
+                mac: SourceMac::new(MAC).unwrap(),
+                mtu: Some(MTU),
                 hardware: None,
                 datapath_index: None,
                 pci_address: None,
             });
-            ends.finish_reporting();
-            tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
-                .await
-                .unwrap_or_else(|_| panic!("the taps were not said to be dressed in 5 seconds"))
-                .unwrap_or_else(|e| {
-                    panic!("the bridge stopped saying if the taps are dressed: {e}")
-                });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while state(&get_link().await) != (Some(1), true, true, true) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{name} got no carrier once dressed"));
             drop(bridge);
         });
     }
 
-    /// A dataplane that shuts down as the datapath finishes reporting is going away: its taps are
-    /// not said to be dressed, which would let management apply a config as it goes. Shutdown
-    /// begins at the root, as a signal or a fatal error starts it, and reaches management last.
+    /// A tap that cannot be dressed gets no carrier, even if its port is up, and does not keep the
+    /// taps of the ports reported after it from being dressed.
     #[n_vm::test]
     #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn shutting_down_as_reporting_finishes_says_the_taps_will_not_be_dressed() {
-        in_private_netns(|| async {
-            let handle = tokio::runtime::Handle::current();
-            let shutdown = Shutdown::new();
-            let name = InterfaceName::try_from("dp0").unwrap();
-            let (bridge, mut ends) =
-                CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name))
-                    .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-            let mut dressed = bridge.taps_dressed();
-            // Both are ready by the time the bridge looks.
-            shutdown.root.cancel();
-            ends.finish_reporting();
-            let outcome =
-                tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
-                    .await
-                    .unwrap_or_else(|_| panic!("the bridge said nothing in 5 seconds"))
-                    .map(|dressed| *dressed);
-            assert!(
-                outcome.is_err(),
-                "the taps were said to be dressed as the dataplane shut down"
-            );
-            drop(bridge);
-        });
-    }
+    fn a_tap_that_cannot_be_dressed_has_no_carrier() {
+        use rtnetlink::LinkUnspec;
+        use rtnetlink::packet_route::link::{LinkAttribute, LinkMessage};
 
-    /// A driver that fails before reporting all its ports drops its ends without finishing: the
-    /// taps will not be dressed, and management must hear so rather than wait forever, or apply a
-    /// configuration to undressed taps.
-    #[n_vm::test]
-    #[wrap(with_caps([Capability::CAP_NET_ADMIN, Capability::CAP_SYS_ADMIN]))]
-    fn dropping_the_datapath_ends_says_the_taps_will_not_be_dressed() {
+        const MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x08]);
+
+        /// The carrier of the tap, and whether it wears `MAC`.
+        fn carrier_and_mac(link: &LinkMessage) -> (Option<u8>, bool) {
+            let carrier = link.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
+            let dressed = link
+                .attributes
+                .iter()
+                .any(|attr| matches!(attr, LinkAttribute::Address(m) if m[..] == MAC.0));
+            (carrier, dressed)
+        }
+
         in_private_netns(|| async {
             let handle = tokio::runtime::Handle::current();
             let shutdown = Shutdown::new();
-            let name = InterfaceName::try_from("dp0").unwrap();
-            let (bridge, ends) = CpBridge::create(&handle, &shutdown.mgmt, std::iter::once(name))
+            let names = ["dp0", "dp1"].map(|name| InterfaceName::try_from(name).unwrap());
+            let (bridge, mut ends) = CpBridge::create(&handle, &shutdown.mgmt, names.clone())
                 .unwrap_or_else(|e| panic!("could not build the control-plane bridge: {e}"));
-            let mut dressed = bridge.taps_dressed();
-            drop(ends);
-            let outcome =
-                tokio::time::timeout(Duration::from_secs(5), dressed.wait_for(|dressed| *dressed))
+            let indices = names
+                .clone()
+                .map(|name| bridge.taps().get(&name).unwrap().index().to_u32());
+
+            let (connection, netlink, _) = rtnetlink::new_connection().unwrap();
+            tokio::spawn(connection);
+            let get_link = async |index: u32| -> LinkMessage {
+                netlink
+                    .link()
+                    .get()
+                    .match_index(index)
+                    .execute()
+                    .try_next()
                     .await
-                    .unwrap_or_else(|_| panic!("the bridge said nothing in 5 seconds"))
-                    .map(|dressed| *dressed);
-            assert!(
-                outcome.is_err(),
-                "the taps were said to be dressed when no port was reported"
+                    .unwrap()
+                    .unwrap()
+            };
+
+            // Renamed, dp0 cannot be found by its name, so it cannot be dressed.
+            netlink
+                .link()
+                .set(
+                    LinkUnspec::new_with_index(indices[0])
+                        .name("renamed0".to_string())
+                        .build(),
+                )
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("could not rename {}: {e}", names[0]));
+
+            // Both ports are up, and reported.
+            let links = names.clone().map(|name| ends.take_link(&name).unwrap());
+            for link in &links {
+                link.send_replace(lldp::Link::Up);
+            }
+            for (name, mac) in names
+                .iter()
+                .zip([Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x07]), MAC])
+            {
+                ends.report(PortIdentity {
+                    name: name.clone(),
+                    mac: SourceMac::new(mac).unwrap(),
+                    mtu: None,
+                    hardware: None,
+                    datapath_index: None,
+                    pci_address: None,
+                });
+            }
+
+            // dp1 is dressed, and gets carrier.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while carrier_and_mac(&get_link(indices[1]).await) != (Some(1), true) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{} was not dressed in 5 seconds", names[1]));
+
+            // Dressed in report order, so dp0 is done with by now: it has no carrier.
+            let dp0 = get_link(indices[0]).await;
+            let carrier = dp0.attributes.iter().find_map(|attr| match attr {
+                LinkAttribute::Carrier(carrier) => Some(*carrier),
+                _ => None,
+            });
+            assert_eq!(
+                carrier,
+                Some(0),
+                "{} has carrier but could not be dressed",
+                names[0]
             );
-            assert!(!*dressed.borrow());
             drop(bridge);
         });
     }

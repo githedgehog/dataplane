@@ -289,6 +289,18 @@ impl SourceMac {
     pub const fn inner(self) -> Mac {
         self.0
     }
+
+    /// The MAC that a tap gets until it is given (dressed with) the mac of the port it mirrors.
+    /// This mac is a valid, locally administered unicast address that is accepted by the kernel.
+    /// However, dataplane uses it to informationally distinguish it from the MAC of a port.
+    /// This definition is therefore specific to the dataplane implementation.
+    pub const TAP_UNDRESSED: SourceMac = SourceMac(Mac([0x02, 0, 0, 0, 0, 0]));
+
+    /// Tell if a mac matches [`Self::TAP_UNDRESSED`]
+    #[must_use]
+    pub fn is_tap_undressed(self) -> bool {
+        self == Self::TAP_UNDRESSED
+    }
 }
 
 /// A [`Mac`] which is legal as a destination in an ethernet header.
