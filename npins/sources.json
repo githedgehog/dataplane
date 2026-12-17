@@ -41,9 +41,9 @@
       },
       "branch": "hh/v0.14.0",
       "submodules": false,
-      "revision": "ba75fa4553bb9e4a580746e37c0f811cab47176e",
-      "url": "https://github.com/githedgehog/bolero/archive/ba75fa4553bb9e4a580746e37c0f811cab47176e.tar.gz",
-      "hash": "sha256-RYIfE6ErN6YNLfZsGl2tsYOp25QNs/W8mKeT8t/nsLc=",
+      "revision": "0027b5c5495c9f321fdc69554c0e5bfbbcab8569",
+      "url": "https://github.com/githedgehog/bolero/archive/0027b5c5495c9f321fdc69554c0e5bfbbcab8569.tar.gz",
+      "hash": "sha256-iyiStDUC//jXMhDIY+lrEX3ejijCGAOfN6eL+K63P/8=",
       "frozen": true
     },
     "crate-devlink": {
