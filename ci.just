@@ -76,8 +76,8 @@ sanitize san profile="checked":
 check-each profile="debug":
     just {{ _lab }} profile={{ profile }} check-each-target
 
-# An instrumented link of the whole program is the heaviest the lab runs with or without LTO, and
-# `coverage/checked` kept losing its runner, so every profile gets the smaller link budget.
+# An instrumented link of the whole program is the heaviest the lab runs with or without LTO, so
+# every profile gets the smaller link budget.
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
