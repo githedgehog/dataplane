@@ -14,19 +14,20 @@ const isNotFound = (e: unknown): boolean =>
 // ends early, use the last progress line. Bolero reports generator
 // validity on stdout only when it rejects inputs, so missing reports
 // leave the validity unknown.
+//
+// Classify coverage by execution count after seed replay. The verdict
+// estimates whether growth has stalled. The log records separately
+// whether libFuzzer actually stopped early.
 
+/** Zero disables early stopping. The report still uses two doublings. */
+const QUIET_DOUBLINGS = Number(process.env["FUZZ_PLATEAU_DOUBLINGS"] || 2) ||
+  2;
+/** Minimum executions after seed replay for a plateau verdict. */
+const MIN_RUNS = Number(process.env["FUZZ_PLATEAU_MIN_RUNS"] ?? 16384);
 /** Flag properties below this execution rate as slow. */
 const SLOW_EXEC_PER_SEC = 10;
-/** Classify coverage as climbing if it last grew this late in the run. */
-const CLIMBING_TAIL = 0.8;
-/** A saturated run must reach its plateau before this fraction of the run. */
-const SATURATED_TAIL = 0.5;
-/** Minimum executions for a saturated run. */
-const SATURATED_MIN_EXECS = 1000;
 /** Flag generators with a valid input percentage below this threshold. */
 const LOW_VALID_PCT = 50;
-/** Fraction of total coverage gain that marks the plateau. */
-const PLATEAU_FRACTION = 0.99;
 /**
  * Flag a single late increase that accounts for most of the coverage gain.
  * Background threads can cause this pattern by updating shared counters.
@@ -50,7 +51,10 @@ interface Session {
   progress: Progress[];
   stats: Map<string, number>;
   doneSeconds: number | null;
+  stoppedOnPlateau: boolean;
 }
+
+type Verdict = "discovering" | "plateaued" | "inconclusive";
 
 interface Row {
   binary: string;
@@ -68,8 +72,15 @@ interface Row {
   ft_gain: number | null;
   last_cov_exec: number | null;
   last_ft_exec: number | null;
-  plateau_exec: number | null;
-  tail: number | null;
+  /** Executions after seed replay (INITED). */
+  fuzz_execs: number | null;
+  /** Doublings since the last new edge, or null if coverage never grew. */
+  quiet_doublings: number | null;
+  verdict: Verdict;
+  stopped_on_plateau: boolean;
+  /** Per-property time limit in seconds. */
+  budget_s: number | null;
+  budget_reason: string | null;
   late_jump: number;
   new_units: number | null;
   corpus: number | null;
@@ -90,6 +101,7 @@ const DONE = /^Done (\d+) runs in (\d+) second/;
 const SEED_FILES =
   /^INFO:\s+(?:seed corpus: files: (\d+)|(\d+) files found in)/;
 const GENERATE = /#\d+\tGENERATE\tvalid: \d+ \(([\d.]+)%\)/;
+const PLATEAU_STOP = /^INFO: bolero: .*stopping on a plateau/;
 
 function parseSessions(stderr: string): Session[] {
   const sessions: Session[] = [];
@@ -102,6 +114,7 @@ function parseSessions(stderr: string): Session[] {
         progress: [],
         stats: new Map(),
         doneSeconds: null,
+        stoppedOnPlateau: false,
       };
       sessions.push(current);
       continue;
@@ -136,6 +149,7 @@ function parseSessions(stderr: string): Session[] {
     }
     const d = DONE.exec(line);
     if (d) current.doneSeconds = Number(d[2]);
+    if (PLATEAU_STOP.test(line)) current.stoppedOnPlateau = true;
   }
   return sessions;
 }
@@ -160,6 +174,21 @@ function lastIncrease(progress: Progress[], key: "cov" | "ft"): number | null {
   return last;
 }
 
+/** Count both executions and the last edge gain from the end of seed replay. */
+export function judge(
+  fuzzExecs: number,
+  lastGain: number | null,
+  quietDoublings = QUIET_DOUBLINGS,
+  minRuns = MIN_RUNS,
+): Verdict {
+  const g = lastGain ?? 0;
+  if (fuzzExecs > 0 && g > fuzzExecs / 2) return "discovering";
+  if (fuzzExecs >= minRuns && g <= fuzzExecs / 2 ** quietDoublings) {
+    return "plateaued";
+  }
+  return "inconclusive";
+}
+
 function execsOf(s: Session): number {
   return s.stats.get("number_of_executed_units") ?? s.progress.at(-1)?.execs ??
     0;
@@ -171,6 +200,7 @@ function summarise(
   sessions: Session[],
   validPct: number | null,
   artifacts: number,
+  budget: [number, string] | null,
 ): Row {
   // Use the session with the most executions when a test logs several.
   const main = sessions.reduce((a, b) => (execsOf(b) > execsOf(a) ? b : a));
@@ -181,15 +211,26 @@ function summarise(
 
   const covGain = init && last ? last.cov - init.cov : null;
   const lastCov = lastIncrease(progress, "cov");
-  let plateau: number | null = null;
-  if (init && covGain !== null && covGain > 0) {
-    const target = init.cov + PLATEAU_FRACTION * covGain;
-    plateau = progress.find((p) => p.cov >= target)?.execs ?? null;
-  }
-  const execPerSec = main.stats.get("average_exec_per_sec") ??
-    last?.execPerSec ?? null;
-  const tail = lastCov !== null && execs > 0 ? lastCov / execs : null;
+  // libFuzzer reports whole seconds. A subsecond run has no reliable rate.
+  const execPerSec = main.doneSeconds === null
+    ? main.stats.get("average_exec_per_sec") ?? last?.execPerSec ?? null
+    : main.doneSeconds === 0
+    ? null
+    : Math.round((execs / main.doneSeconds) * 10) / 10;
   const finished = sessions.every((s) => s.stats.size > 0);
+  // Exclude seed replay from the verdict. Without INITED, the verdict
+  // is inconclusive and the execution count after replay is unknown.
+  const inited = progress.find((p) => p.event === "INITED");
+  const fuzzExecs = inited ? Math.max(0, execs - inited.execs) : null;
+  const lastGain = inited && lastCov !== null && lastCov > inited.execs
+    ? lastCov - inited.execs
+    : null;
+  const verdict: Verdict = fuzzExecs === null
+    ? "inconclusive"
+    : judge(fuzzExecs, lastGain);
+  const quiet = fuzzExecs !== null && fuzzExecs > 0 && lastGain !== null
+    ? Math.round(Math.log2(fuzzExecs / lastGain) * 100) / 100
+    : null;
 
   const classes: string[] = [];
   if (artifacts > 0) classes.push("finding");
@@ -198,16 +239,15 @@ function summarise(
     classes.push("slow");
   }
   if (validPct !== null && validPct < LOW_VALID_PCT) classes.push("low-valid");
-  if (covGain === 0) classes.push("flat");
+  // A restored corpus may already cover all reachable edges.
+  // Flag flat coverage only when no seed files were reported.
+  if (covGain === 0 && !(main.seedFiles && main.seedFiles > 0)) {
+    classes.push("flat");
+  }
   const jump = lateJump(progress, execs, LATE_JUMP_WINDOW);
-  const suspect = covGain !== null && covGain > 0 &&
-    jump > LATE_JUMP_SHARE * covGain;
-  if (suspect) classes.push("late-jump");
-  else if (tail !== null && tail >= CLIMBING_TAIL) classes.push("climbing");
-  if (
-    plateau !== null && execs >= SATURATED_MIN_EXECS &&
-    plateau / execs < SATURATED_TAIL
-  ) classes.push("saturated");
+  if (covGain !== null && covGain > 0 && jump > LATE_JUMP_SHARE * covGain) {
+    classes.push("late-jump");
+  }
 
   return {
     binary,
@@ -225,8 +265,12 @@ function summarise(
     ft_gain: init && last ? last.ft - init.ft : null,
     last_cov_exec: lastCov,
     last_ft_exec: lastIncrease(progress, "ft"),
-    plateau_exec: plateau,
-    tail: tail === null ? null : Math.round(tail * 1000) / 1000,
+    fuzz_execs: fuzzExecs,
+    quiet_doublings: quiet,
+    verdict,
+    stopped_on_plateau: main.stoppedOnPlateau,
+    budget_s: budget?.[0] ?? null,
+    budget_reason: budget?.[1] ?? null,
     late_jump: jump,
     new_units: main.stats.get("new_units_added") ?? null,
     corpus: last?.corpus ?? null,
@@ -276,6 +320,12 @@ async function collect(root: string): Promise<Row[]> {
       }
       // Exclude slow inputs from the finding count.
       const artifacts = await countFiles(`${dir}/artifacts`, /^slow-unit-/);
+      // scripts/fuzz-wrapper.sh writes `<seconds>\t<reason>`.
+      const [seconds, reason] = (await readOr(`${dir}/budget`, "")).trimEnd()
+        .split("\t");
+      const budget: [number, string] | null = seconds
+        ? [Number(seconds), reason ?? ""]
+        : null;
       // Prefer the original names recorded by the wrapper.
       const [binary, test] = (await readOr(`${dir}/id`, "")).trimEnd().split(
         "\t",
@@ -287,6 +337,7 @@ async function collect(root: string): Promise<Row[]> {
           sessions,
           validPct,
           artifacts,
+          budget,
         ),
       );
     }
@@ -299,12 +350,16 @@ async function collect(root: string): Promise<Row[]> {
 const COLUMNS: (keyof Row)[] = [
   "binary",
   "test",
+  "verdict",
   "classes",
+  "quiet_doublings",
+  "fuzz_execs",
+  "stopped_on_plateau",
+  "budget_s",
+  "budget_reason",
   "execs",
   "exec_per_sec",
   "cov_gain",
-  "tail",
-  "plateau_exec",
   "late_jump",
   "last_cov_exec",
   "init_cov",
@@ -332,7 +387,16 @@ function cell(v: Row[keyof Row]): string {
 function report(rows: Row[], top: number): string {
   const out: string[] = [];
   const count = (c: string) => rows.filter((r) => r.classes.includes(c));
+  const verdict = (v: Verdict) => rows.filter((r) => r.verdict === v);
   out.push(`${rows.length} properties ran under libFuzzer`);
+  out.push(
+    `  edge coverage (${QUIET_DOUBLINGS} quiet doublings after ${MIN_RUNS} executions):`,
+  );
+  for (const v of ["plateaued", "inconclusive", "discovering"] as const) {
+    out.push(`    ${v.padEnd(13)} ${verdict(v).length}`);
+  }
+  const stopped = rows.filter((r) => r.stopped_on_plateau).length;
+  out.push(`    stopped early on a plateau: ${stopped}`);
   for (
     const c of [
       "finding",
@@ -341,8 +405,6 @@ function report(rows: Row[], top: number): string {
       "low-valid",
       "flat",
       "late-jump",
-      "climbing",
-      "saturated",
     ]
   ) {
     out.push(`  ${c.padEnd(11)} ${count(c).length}`);
@@ -359,8 +421,8 @@ function report(rows: Row[], top: number): string {
   };
   const n = (v: number | null) => (v === null ? "-" : String(v)).padStart(9);
   section(
-    "climbing: coverage still growing at the end, by executions/s",
-    count("climbing").sort((a, b) =>
+    "discovering: edges grew within the last doubling, by executions/s",
+    verdict("discovering").sort((a, b) =>
       (b.exec_per_sec ?? 0) - (a.exec_per_sec ?? 0)
     ),
     (r) => `${n(r.exec_per_sec)}/s gain ${n(r.cov_gain)}`,
@@ -416,4 +478,4 @@ async function main(args: string[]) {
   console.log(`\nwrote ${root}/stats.tsv and ${root}/stats.jsonl`);
 }
 
-await main(process.argv.slice(2));
+if (import.meta.main) await main(process.argv.slice(2));

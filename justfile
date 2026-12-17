@@ -68,6 +68,16 @@ fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
 fuzz_len_control := env("FUZZ_LEN_CONTROL", "0")
 
+# After the minimum run count, stop when executions have doubled this many
+# times without a new edge. Set fuzz_plateau_doublings to 0 to disable early stopping.
+fuzz_plateau_doublings := env("FUZZ_PLATEAU_DOUBLINGS", "2")
+fuzz_plateau_min_runs := env("FUZZ_PLATEAU_MIN_RUNS", "16384")
+
+# Use a previous stats.jsonl to extend the budget for new properties
+# and those with prior findings.
+fuzz_calibration := env("FUZZ_CALIBRATION", "")
+fuzz_new_factor := env("FUZZ_NEW_FACTOR", "4")
+
 # whether to include default cargo features for this workspace (set to "false" to disable)
 default_features := "true"
 
@@ -749,7 +759,7 @@ coverage-archive package="tests.all" *args: _ts (setup-roots)
 
 # Nix instruments Rust and native dependencies such as DPDK. Nextest runs
 # each property in its own process because Bolero exits after fuzzing.
-# The time budget applies per property.
+# The time budget applies per property. Coverage can plateau sooner.
 [doc("Fuzz a whole Nix-built archive under libFuzzer. See development/code/running-tests.md")]
 [script]
 fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
@@ -831,10 +841,31 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
 
     # Let nextest handle parallelism. libFuzzer's -jobs and -fork would
     # restart the test binary outside nextest's filter.
-    #
-    # `-print_final_stats=1` adds the executions, rate, peak RSS and slowest
-    # input to what scripts/fuzz-stats.ts reads back from each property's log.
-    export FUZZ_LIBFUZZER_FLAGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -print_final_stats=1"
+    # Share the plateau thresholds with fuzz-stats. The wrapper sets
+    # -max_total_time separately for each property.
+    export FUZZ_PLATEAU_DOUBLINGS="{{ fuzz_plateau_doublings }}"
+    export FUZZ_PLATEAU_MIN_RUNS="{{ fuzz_plateau_min_runs }}"
+    export FUZZ_LIBFUZZER_FLAGS="-max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -plateau_doublings=${FUZZ_PLATEAU_DOUBLINGS} -plateau_min_runs=${FUZZ_PLATEAU_MIN_RUNS} -print_final_stats=1"
+    export FUZZ_SECONDS="${seconds}"
+
+    # Index the previous report by the wrapper's directory names. Only
+    # extend budgets for new properties and those with findings. Without
+    # a report, every property gets the base budget.
+    declare -i longest="${seconds}"
+    declare -r calibration="{{ fuzz_calibration }}"
+    unset FUZZ_CALIBRATED
+    if [ -n "${calibration}" ] && [ -s "${calibration}" ]; then
+        declare -ri factor="{{ fuzz_new_factor }}"
+        export FUZZ_NEW_FACTOR="${factor}"
+        export FUZZ_CALIBRATED="${campaign_root}/.calibrated"
+        jq -r '[.binary, .test, (if (.classes | index("finding")) then "finding" else "known" end)] | @tsv' "${calibration}" \
+            | LC_ALL=C awk -F '\t' '{ b = $1; t = $2; gsub(/[^A-Za-z0-9_.-]/, "_", b); gsub(/[^A-Za-z0-9_.-]/, "_", t); print b "/" t "\t" $3 }' \
+            > "${FUZZ_CALIBRATED}"
+        longest=$(( seconds * factor ))
+        echo "calibration: ${calibration} ($(wc -l < "${FUZZ_CALIBRATED}") properties); new ones get ${longest}s"
+    elif [ -n "${calibration}" ]; then
+        echo "calibration: ${calibration} is missing or empty; every property gets ${seconds}s"
+    fi
 
     # VM tests need the same host paths as `just test`.
     if [[ -e testroot && -e vmroot ]]; then
@@ -847,7 +878,7 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
 
     # Allow ten extra minutes for seed replay and VM startup and shutdown.
     # Pass the timeout via --tool-config-file because --config goes to Cargo.
-    declare -ri deadline=$(( seconds + 600 ))
+    declare -ri deadline=$(( longest + 600 ))
     declare tool_config
     tool_config="$(mktemp --suffix=.toml)"
     declare -r tool_config
@@ -899,7 +930,8 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
 # Regenerate the report from the saved logs.
 [doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
 fuzz-stats package="tests.all" *args: _ts
-    {{ _node }} scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
+    FUZZ_PLATEAU_DOUBLINGS="{{ fuzz_plateau_doublings }}" FUZZ_PLATEAU_MIN_RUNS="{{ fuzz_plateau_min_runs }}" \
+        {{ _node }} scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]
