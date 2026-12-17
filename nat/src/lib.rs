@@ -23,7 +23,7 @@ mod common;
 mod flow_tracker;
 mod icmp_handler;
 pub mod masquerade;
-mod nat_flows;
+pub mod nat_flows;
 mod port;
 pub mod portfw;
 mod ranges;

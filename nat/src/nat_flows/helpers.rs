@@ -18,7 +18,7 @@ use tracing::debug;
 /// Get the flow keys of a packet, to create a new pair of flows: the initial key, before any
 /// other NAT translation, for the forward flow; and the key for the current headers, from which to
 /// derive the reverse key.
-pub(crate) fn packet_flow_keys<Buf: PacketBufferMut>(
+pub fn packet_flow_keys<Buf: PacketBufferMut>(
     packet: &Packet<Buf>,
 ) -> Result<(FlowKey, FlowKey), FlowKeyError> {
     let current = FlowKey::try_from(packet)?;
@@ -35,15 +35,15 @@ pub(crate) fn packet_flow_keys<Buf: PacketBufferMut>(
 }
 
 /// One half of a pair of flows to install.
-pub(crate) struct HalfFlow<S> {
-    pub(crate) key: FlowKey,
-    pub(crate) state: S,
-    pub(crate) dst_vpcd: VpcDiscriminant,
+pub struct HalfFlow<S> {
+    pub key: FlowKey,
+    pub state: S,
+    pub dst_vpcd: VpcDiscriminant,
 }
 
 /// The forward flow of a pair, after a call to [`install_pair`].
 #[derive(Debug)]
-pub(crate) enum NewFlow {
+pub enum NewFlow {
     /// We installed the pair.
     Installed(Arc<FlowInfo>),
     /// Another pair with the same forward key was in the table already.
@@ -51,7 +51,8 @@ pub(crate) enum NewFlow {
 }
 
 impl NewFlow {
-    pub(crate) fn flow(&self) -> &Arc<FlowInfo> {
+    #[must_use]
+    pub fn flow(&self) -> &Arc<FlowInfo> {
         match self {
             NewFlow::Installed(flow) | NewFlow::Held(flow) => flow,
         }
@@ -59,21 +60,22 @@ impl NewFlow {
 
     /// Invalidate the pair, if we installed it. Only the creator of a pair may invalidate it when
     /// translation fails.
-    pub(crate) fn abandon(&self) {
+    pub fn abandon(&self) {
         if let NewFlow::Installed(flow) = self {
             flow.invalidate_pair();
         }
     }
 
     /// Run `f` on the state of type `S` of the forward flow, if it has one.
-    pub(crate) fn with_state<S: NatData, R>(&self, f: impl FnOnce(&S) -> R) -> Option<R> {
+    #[must_use]
+    pub fn with_state<S: NatData, R>(&self, f: impl FnOnce(&S) -> R) -> Option<R> {
         let locked = self.flow().locked.read();
         S::try_get(&locked).map(f)
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum InstallError {
+pub enum InstallError {
     #[error("the flow pair was not admitted")]
     NotAdmitted,
     #[error("the reverse key already serves a live flow")]
@@ -100,7 +102,7 @@ fn set_up_flow<S: NatData>(flow: &FlowInfo, state: S, dst_vpcd: VpcDiscriminant)
 /// before insertion. It returns the generation to give the pair, or `None` to refuse the pair.
 ///
 /// If the table already holds a flow with the forward key, return this flow instead.
-pub(crate) fn install_pair<S: NatData>(
+pub fn install_pair<S: NatData>(
     table: &WorkerFlowTable,
     meta: &PacketMeta,
     timeout: Duration,
