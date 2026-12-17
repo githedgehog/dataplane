@@ -47,19 +47,35 @@ impl LbId {
     /// The largest id: the top bit stays free to tell ids from VNIs in table keys
     pub const MAX: u32 = (1 << 31) - 1;
 
-    /// Build an id, `None` if `id` is 0 or above [`LbId::MAX`]
-    #[must_use]
-    pub fn new(id: u32) -> Option<Self> {
-        if id > Self::MAX {
-            return None;
+    /// Create a new [`LbId`] from a `u32`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InvalidLbId`] error if the value is 0 or greater than [`LbId::MAX`].
+    pub fn new_checked(id: u32) -> Result<Self, InvalidLbId> {
+        match NonZero::new(id) {
+            None => Err(InvalidLbId::ReservedZero),
+            _ if id > Self::MAX => Err(InvalidLbId::TooLarge(id)),
+            Some(id) => Ok(Self(id)),
         }
-        NonZero::new(id).map(Self)
     }
 
+    /// Get the value of the [`LbId`] as a `u32`.
     #[must_use]
     pub fn as_u32(self) -> u32 {
         self.0.get()
     }
+}
+
+/// Errors that can occur when converting a `u32` to an [`LbId`]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidLbId {
+    /// Zero is not a legal id
+    #[error("Zero is not a legal load-balancer id")]
+    ReservedZero,
+    /// The (illegal) value used, above [`LbId::MAX`]
+    #[error("The value {0} is too large to be a load-balancer id (max is {MAX})", MAX = LbId::MAX)]
+    TooLarge(u32),
 }
 
 impl Display for LbId {
@@ -71,7 +87,7 @@ impl Display for LbId {
 #[cfg(any(test, feature = "bolero"))]
 impl bolero::TypeGenerator for LbId {
     fn generate<D: bolero::Driver>(driver: &mut D) -> Option<Self> {
-        Self::new(driver.produce::<u32>()? % Self::MAX + 1)
+        Self::new_checked(driver.produce::<u32>()? % Self::MAX + 1).ok()
     }
 }
 
@@ -385,20 +401,26 @@ impl Drop for PacketMeta {
 
 #[cfg(test)]
 mod tests {
-    use super::{LbId, VpcDiscriminant};
+    use super::{InvalidLbId, LbId, VpcDiscriminant};
     use crate::vxlan::Vni;
 
     #[test]
     fn a_load_balancer_id_keeps_the_top_bit_free() {
-        assert_eq!(LbId::new(0), None);
-        assert_eq!(LbId::new(1).map(LbId::as_u32), Some(1));
-        assert_eq!(LbId::new(LbId::MAX).map(LbId::as_u32), Some(LbId::MAX));
-        assert_eq!(LbId::new(LbId::MAX + 1), None);
+        assert_eq!(LbId::new_checked(0), Err(InvalidLbId::ReservedZero));
+        assert_eq!(LbId::new_checked(1).map(LbId::as_u32), Ok(1));
+        assert_eq!(
+            LbId::new_checked(LbId::MAX).map(LbId::as_u32),
+            Ok(LbId::MAX)
+        );
+        assert_eq!(
+            LbId::new_checked(LbId::MAX + 1),
+            Err(InvalidLbId::TooLarge(LbId::MAX + 1))
+        );
     }
 
     #[test]
     fn a_load_balancer_has_no_vni() {
-        let lb = VpcDiscriminant::LoadBalancer(LbId::new(7).unwrap());
+        let lb = VpcDiscriminant::LoadBalancer(LbId::new_checked(7).unwrap());
         assert_eq!(Vni::try_from(lb), Err(()));
         assert_eq!(lb.to_string(), "LB(7)");
 
