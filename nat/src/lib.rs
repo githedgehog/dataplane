@@ -30,6 +30,7 @@ mod ranges;
 pub mod static_nat;
 #[cfg(test)]
 mod test;
+pub mod translate;
 
 pub use flow_tracker::{FlowTracker, migrate_tracked_flows};
 pub use icmp_handler::nf::IcmpErrorHandler;
