@@ -218,13 +218,13 @@ impl Display for EthEvent {
 /// The size of the netlink socket used by the interface monitor to listen for events
 const NL_SOCKET_RCVBUF: usize = 4 * 1024 * 1024; // 4 MB
 
-/// Size the receive buffer of the netlink `socket` to `NL_SOCKET_RCVBUF`.
+/// Size the receive buffer of the netlink `socket` to `size` bytes.
 /// "Forcing" it (`SO_RCVBUFFORCE`) requires `CAP_NET_ADMIN`. Without it, the size requested
 /// with `SO_RCVBUF` is capped by `rmem_max`.
-fn set_socket_rcvbuf(socket: &Socket) {
-    if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &NL_SOCKET_RCVBUF) {
+fn set_socket_rcvbuf(socket: &Socket, size: usize) {
+    if let Err(e) = setsockopt(socket, sockopt::RcvBufForce, &size) {
         debug!("Could not force netlink socket receive buffer size: {e}");
-        if let Err(e) = setsockopt(socket, sockopt::RcvBuf, &NL_SOCKET_RCVBUF) {
+        if let Err(e) = setsockopt(socket, sockopt::RcvBuf, &size) {
             warn!("Could not set netlink socket receive buffer size: {e}");
         }
     }
@@ -259,12 +259,26 @@ pub struct InterfaceMonitor {
     /// Whether the monitor has reported the existing links. It subscribes to link events before,
     /// so every later change is reported as an event.
     ready: watch::Sender<bool>,
+    /// The size of the receive buffer of the netlink socket
+    rcvbuf: usize,
 }
 impl InterfaceMonitor {
     #[must_use]
     pub fn new(ct: CancellationToken) -> Self {
         let (ready, _) = watch::channel(false);
-        Self { ct, ready }
+        Self {
+            ct,
+            ready,
+            rcvbuf: NL_SOCKET_RCVBUF,
+        }
+    }
+
+    /// Set the size of the receive buffer of the netlink socket. Tests use it to make it overflow.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_rcvbuf(mut self, rcvbuf: usize) -> Self {
+        self.rcvbuf = rcvbuf;
+        self
     }
 
     /// Wait until the monitor has reported the existing links and is subscribed to link events.
@@ -509,7 +523,7 @@ impl InterfaceMonitor {
             rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
                 .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
 
-        set_socket_rcvbuf(conn.socket_mut().socket_mut());
+        set_socket_rcvbuf(conn.socket_mut().socket_mut(), monitor.rcvbuf);
 
         // connection to pull links
         let (mut pull_conn, pull_handle, _) = rtnetlink::new_connection()
@@ -579,6 +593,7 @@ mod test {
     use net::interface::{InterfaceIndex, InterfaceName};
     use rtnetlink::Handle;
     use rtnetlink::{LinkUnspec, new_connection};
+    use std::collections::HashSet;
     use tokio::sync::mpsc;
     use tokio::time::{Duration, timeout};
     use tokio_util::sync::CancellationToken;
@@ -829,6 +844,50 @@ mod test {
         })
         .await
         .expect("no event for the tap was heard in 5 secs");
+
+        ct.cancel();
+    }
+
+    /// Test that when the netlink socket overflows and events are lost, the monitor still reports
+    /// every link. To force this test, the receive buffer is set to a tiny value.
+    #[n_vm::test]
+    #[traced_test]
+    async fn test_links_are_reported_despite_overrun() {
+        const NUM_TAPS: usize = 64;
+        const TINY_BUF: usize = 1;
+        let ct = CancellationToken::new();
+
+        let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()).with_rcvbuf(TINY_BUF));
+        let (sink, mut events) = mpsc::channel(8);
+
+        // create monitor and tell it to send to the given sink
+        let _monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor.clone(), sink));
+        timeout(Duration::from_secs(5), ifmonitor.wait_ready())
+            .await
+            .expect("monitor not ready in 5 secs");
+
+        // Create NUM_TAPS taps without reading the events: the monitor blocks on the full sink and
+        // stops reading the socket, which overflows.
+        let taps: Vec<_> = (0..NUM_TAPS)
+            .map(|n| {
+                let name = InterfaceName::try_from(format!("otap-{n}")).unwrap();
+                TapDevice::open(&name).unwrap()
+            })
+            .collect();
+
+        // make a list of all of the ifindices of the taps that were created to
+        let mut missing: HashSet<_> = taps.iter().map(TapDevice::index).collect();
+        timeout(Duration::from_secs(10), async {
+            while !missing.is_empty() {
+                let event = events.recv().await.unwrap();
+                if event.op() == EthEventOp::Add {
+                    missing.remove(&event.ifindex());
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{} taps were not reported", missing.len()));
+        assert!(logs_contain("Netlink socket overflowed"));
 
         ct.cancel();
     }
