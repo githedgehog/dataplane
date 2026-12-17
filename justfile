@@ -49,8 +49,8 @@ sanitize := ""
 
 # Native runs use each property's duration or iteration count.
 # A time cap overrides `.with_test_time` and can truncate `.with_iterations`.
-# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime;
-# CI also requests this cap for deep runs. Explicit numeric values take precedence.
+# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime.
+# Explicit numeric values take precedence.
 # Empty or nonnumeric values select the defaults below.
 _bolero_test_time_ms := env("BOLERO_RANDOM_TEST_TIME_MS", "")
 export BOLERO_RANDOM_TEST_TIME_MS := if _bolero_test_time_ms =~ "^[0-9]+$" { _bolero_test_time_ms } else if sanitize != "" { "4000" } else if features != "" { "4000" } else if platform !~ "^x86-64" { "4000" } else { "" }
