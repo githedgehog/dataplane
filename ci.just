@@ -81,7 +81,8 @@ check-each profile="debug":
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
-# The budget applies to each property in the campaign.
+# Use a per-property budget. Labeled PRs can extend it using cached
+# statistics. Scheduled runs give each property the same budget.
 # The .started marker lets pruning and calibration reject stale output.
 [doc("Run a libFuzzer campaign over every bolero property")]
 fuzz time="20s" profile="checked":
