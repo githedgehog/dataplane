@@ -82,10 +82,7 @@ coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
 # The budget applies to each property in the campaign.
-#
-# The corpus carries over between runs in the Actions cache (the `fuzz` jobs in
-# dev.yml and fuzz.yml), so a campaign starts where the last one stopped.  The
-# marker dates this run for `fuzz-prune`.
+# The .started marker lets pruning and calibration reject stale output.
 [doc("Run a libFuzzer campaign over every bolero property")]
 fuzz time="20s" profile="checked":
     mkdir -p "{{ fuzz_campaign }}"
@@ -94,6 +91,23 @@ fuzz time="20s" profile="checked":
 
 # Cache only */*/corpus. Upload crash inputs from artifacts/ separately.
 fuzz_campaign := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") / "tests.all"
+
+# Cache calibration separately so corpus pruning cannot remove it.
+fuzz_calibration_file := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") / "calibration" / "tests.all.jsonl"
+
+# Use only statistics written during this campaign.
+[doc("Keep this campaign's statistics as the next campaigns' calibration")]
+[script]
+fuzz-calibrate:
+    declare -r stats="{{ fuzz_campaign }}/stats.jsonl"
+    declare -r marker="{{ fuzz_campaign }}/.started"
+    if [ ! -s "${stats}" ] || [ ! "${stats}" -nt "${marker}" ]; then
+      >&2 echo "::error::no statistics from this campaign (${stats}); not calibrating"
+      exit 1
+    fi
+    mkdir -p "$(dirname "{{ fuzz_calibration_file }}")"
+    cp "${stats}" "{{ fuzz_calibration_file }}"
+    echo "calibration: $(wc -l < "{{ fuzz_calibration_file }}") properties -> {{ fuzz_calibration_file }}"
 
 # Prune against the archive's test list so interrupted campaigns keep
 # inputs for tests they never reached. Require a fresh list and at least
