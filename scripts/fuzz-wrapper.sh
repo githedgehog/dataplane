@@ -23,6 +23,8 @@ slug() {
 
 declare -r dir="${FUZZ_CAMPAIGN_ROOT}/$(slug "${NEXTEST_BINARY_ID}")/$(slug "${NEXTEST_TEST_NAME}")"
 mkdir -p "${dir}/corpus" "${dir}/artifacts"
+# A local campaign root outlives its runs; drop the last run's records.
+rm -f "${dir}/report.json" "${dir}/minimized" "${dir}/merge.log"
 # Keep the original names for the report.
 printf '%s\t%s\n' "${NEXTEST_BINARY_ID}" "${NEXTEST_TEST_NAME}" > "${dir}/id"
 
@@ -57,8 +59,11 @@ export N_VM_FORWARD_ENV="${N_VM_FORWARD_ENV:+${N_VM_FORWARD_ENV},}RUST_TEST_THRE
 exec 2> >(tee "${dir}/stderr.log" >&2)
 exec > >(tee "${dir}/stdout.log")
 
+# Bolero writes its report when libFuzzer's loop ends normally; fuzz-stats
+# reads the log only for runs without one. Set it for this run alone, so the
+# merge below cannot replace it.
 declare -i status=0
-"$@" || status="$?"
+BOLERO_REPORT="${dir}/report.json" "$@" || status="$?"
 
 # libFuzzer keeps every input that ever added a feature, so a corpus carried
 # over between campaigns only grows, and every replay pays for all of it.

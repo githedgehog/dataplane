@@ -10,48 +10,53 @@ const isNotFound = (e: unknown): boolean =>
 // Run `fuzz-stats.ts <campaign-root> [--top N]` to write stats.tsv and
 // stats.jsonl with one row per property.
 //
-// Read libFuzzer progress and final statistics from stderr. If a run
-// ends early, use the last progress line. Bolero reports generator
-// validity on stdout only when it rejects inputs, so missing reports
-// leave the validity unknown.
+// Each property's directory, as scripts/fuzz-wrapper.sh leaves it, holds:
 //
-// Classify coverage by execution count after seed replay. The verdict
-// estimates whether growth has stalled. The log records separately
-// whether libFuzzer actually stopped early.
+// - report.json: Bolero's report (`BOLERO_REPORT`), written when libFuzzer's
+//   loop ends normally, on its time budget or on a plateau. It carries the
+//   coverage verdict, judged by the same rule that stops a run on a plateau,
+//   so nothing here judges coverage again.
+// - stderr.log: libFuzzer's log. Read only when there is no report: a run that
+//   crashed, timed out or ran out of memory, or a VM guest that could not
+//   write the report. It gives the counters at the last progress line, and no
+//   verdict.
+// - id, budget, minimized and artifacts/: the wrapper's own records.
 
-/** Zero disables early stopping. The report still uses two doublings. */
-const QUIET_DOUBLINGS = Number(process.env["FUZZ_PLATEAU_DOUBLINGS"] || 2) ||
-  2;
-/** Minimum executions after seed replay for a plateau verdict. */
-const MIN_RUNS = Number(process.env["FUZZ_PLATEAU_MIN_RUNS"] ?? 16384);
 /** Flag properties below this execution rate as slow. */
 const SLOW_EXEC_PER_SEC = 10;
 /** Flag generators with a valid input percentage below this threshold. */
 const LOW_VALID_PCT = 50;
 /**
- * Flag a single late increase that accounts for most of the coverage gain.
+ * Flag a single late increase that accounts for most of the edge gain.
  * Background threads can cause this pattern by updating shared counters.
  */
 const LATE_JUMP_WINDOW = 0.05;
 const LATE_JUMP_SHARE = 0.5;
 
-interface Progress {
-  execs: number;
-  event: string;
-  cov: number;
-  ft: number;
-  corpus: number | null;
-  execPerSec: number | null;
-  rssMb: number | null;
+/** The part of Bolero's report (schema 2) read here. */
+interface Report {
+  verdict: Verdict;
+  plateau_doublings: number;
+  plateau_min_runs: number;
+  stopped_on_plateau: boolean;
+  fuzz_runs: number;
+  quiet_doublings: number | null;
+  last_edge_gain: { runs: number } | null;
+  generated: number;
+  valid: number;
+  slowest_input_secs: number | null;
+  start: Snapshot;
+  end: Snapshot;
+  trajectory: { columns: string[]; rows: (number | null)[][] };
 }
 
-/** A libFuzzer session starts with a new seed announcement. */
-interface Session {
-  seedFiles: number | null;
-  progress: Progress[];
-  stats: Map<string, number>;
-  doneSeconds: number | null;
-  stoppedOnPlateau: boolean;
+interface Snapshot {
+  runs: number;
+  elapsed_micros: number;
+  edges: number | null;
+  features: number | null;
+  corpus_units: number | null;
+  peak_rss_mb: number | null;
 }
 
 type Verdict = "discovering" | "plateaued" | "inconclusive";
@@ -59,37 +64,105 @@ type Verdict = "discovering" | "plateaued" | "inconclusive";
 interface Row {
   binary: string;
   test: string;
-  sessions: number;
-  seed_files: number | null;
-  execs: number;
-  exec_per_sec: number | null;
-  seconds: number | null;
-  init_cov: number | null;
-  final_cov: number | null;
-  cov_gain: number | null;
-  init_ft: number | null;
-  final_ft: number | null;
-  ft_gain: number | null;
-  last_cov_exec: number | null;
-  last_ft_exec: number | null;
-  /** Executions after seed replay (INITED). */
-  fuzz_execs: number | null;
-  /** Doublings since the last new edge, or null if coverage never grew. */
+  /** Where the counters came from: Bolero's report, or libFuzzer's log. */
+  source: "report" | "log";
+  /** Null without a report: a run that did not end normally is not judged. */
+  verdict: Verdict | null;
+  classes: string[];
+  /** Doublings since the last new edge; null if no edge was gained. */
   quiet_doublings: number | null;
-  verdict: Verdict;
   stopped_on_plateau: boolean;
-  /** Per-property time limit in seconds. */
+  /** Per-property time limit in seconds, and why it was chosen. */
   budget_s: number | null;
   budget_reason: string | null;
+  /** Executions in all, and those after seed replay. */
+  execs: number;
+  fuzz_execs: number | null;
+  exec_per_sec: number | null;
+  seconds: number | null;
+  edges_start: number | null;
+  edges_end: number | null;
+  edge_gain: number | null;
+  /** Executions after seed replay at which the last edge was gained. */
+  last_edge_exec: number | null;
   late_jump: number;
-  new_units: number | null;
+  features_start: number | null;
+  features_end: number | null;
+  valid_pct: number | null;
   corpus: number | null;
+  /** The corpus merge after the run: inputs before and after, and seconds. */
+  merged_from: number | null;
+  merged_to: number | null;
+  merge_s: number | null;
   slowest_unit_s: number | null;
   peak_rss_mb: number | null;
-  valid_pct: number | null;
-  finished: boolean;
   artifacts: number;
-  classes: string[];
+}
+
+/** The fields that come from the wrapper's files, whatever the source. */
+type Records = Pick<
+  Row,
+  | "binary"
+  | "test"
+  | "budget_s"
+  | "budget_reason"
+  | "merged_from"
+  | "merged_to"
+  | "merge_s"
+  | "artifacts"
+>;
+
+/** The counters a source provides. */
+type Counters = Omit<Row, keyof Records | "classes">;
+
+/** The largest single edge increase in the final `window` of `runs`. */
+function lateJump(curve: [number, number][], runs: number): number {
+  let jump = 0;
+  for (let i = 1; i < curve.length; i++) {
+    if (curve[i][0] >= (1 - LATE_JUMP_WINDOW) * runs) {
+      jump = Math.max(jump, curve[i][1] - curve[i - 1][1]);
+    }
+  }
+  return jump;
+}
+
+const round = (v: number, places = 1) =>
+  Math.round(v * 10 ** places) / 10 ** places;
+
+/** The counters from a report, and the corpus size when fuzzing started. */
+function fromReport(r: Report): [Counters, number | null] {
+  const runsAt = r.trajectory.columns.indexOf("runs");
+  const edgesAt = r.trajectory.columns.indexOf("edges");
+  const curve = r.trajectory.rows
+    .filter((p) => p[edgesAt] !== null)
+    .map((p) => [p[runsAt], p[edgesAt]] as [number, number]);
+  const seconds = r.end.elapsed_micros / 1e6;
+  return [{
+    source: "report",
+    verdict: r.verdict,
+    quiet_doublings: r.quiet_doublings === null
+      ? null
+      : round(r.quiet_doublings, 2),
+    stopped_on_plateau: r.stopped_on_plateau,
+    execs: r.end.runs,
+    fuzz_execs: r.fuzz_runs,
+    // libFuzzer's own rate divides by whole seconds; this does not.
+    exec_per_sec: seconds > 0 ? round(r.end.runs / seconds) : null,
+    seconds: round(seconds),
+    edges_start: r.start.edges,
+    edges_end: r.end.edges,
+    edge_gain: r.start.edges !== null && r.end.edges !== null
+      ? r.end.edges - r.start.edges
+      : null,
+    last_edge_exec: r.last_edge_gain?.runs ?? null,
+    late_jump: lateJump(curve, r.end.runs),
+    features_start: r.start.features,
+    features_end: r.end.features,
+    valid_pct: r.generated > 0 ? round((100 * r.valid) / r.generated) : null,
+    corpus: r.end.corpus_units,
+    slowest_unit_s: r.slowest_input_secs,
+    peak_rss_mb: r.end.peak_rss_mb,
+  }, r.start.corpus_units];
 }
 
 // VM properties forward the guest's streams with a prefix.
@@ -97,190 +170,105 @@ const GUEST_PREFIX = /^\s*\[guest\.(?:err|out)\]\s?/;
 const PROGRESS =
   /^#(\d+)\s+(INITED|NEW|REDUCE|pulse|DONE|RELOAD)\s+cov: (\d+) ft: (\d+)(.*)$/;
 const STAT = /^stat::(\w+):\s+(\d+)/;
-const DONE = /^Done (\d+) runs in (\d+) second/;
-const SEED_FILES =
-  /^INFO:\s+(?:seed corpus: files: (\d+)|(\d+) files found in)/;
-const GENERATE = /#\d+\tGENERATE\tvalid: \d+ \(([\d.]+)%\)/;
-const PLATEAU_STOP = /^INFO: bolero: .*stopping on a plateau/;
 
-function parseSessions(stderr: string): Session[] {
-  const sessions: Session[] = [];
-  let current: Session | null = null;
-  for (const raw of stderr.split("\n")) {
+interface Progress {
+  execs: number;
+  event: string;
+  edges: number;
+  features: number;
+  corpus: number | null;
+  rssMb: number | null;
+}
+
+/**
+ * The counters from the last libFuzzer session in a log, and the corpus size
+ * when fuzzing started; null if libFuzzer never started. libFuzzer prints its
+ * final statistics on a crash too, but not when it is killed.
+ */
+function fromLog(log: string): [Counters, number | null] | null {
+  let progress: Progress[] | null = null;
+  const stats = new Map<string, number>();
+  for (const raw of log.split("\n")) {
     const line = raw.replace(GUEST_PREFIX, "");
+    // Each session announces its seed; keep only the last.
     if (line.startsWith("INFO: Seed:")) {
-      current = {
-        seedFiles: null,
-        progress: [],
-        stats: new Map(),
-        doneSeconds: null,
-        stoppedOnPlateau: false,
-      };
-      sessions.push(current);
+      progress = [];
+      stats.clear();
       continue;
     }
-    if (current === null) continue;
-    const seed = SEED_FILES.exec(line);
-    if (seed) {
-      current.seedFiles = Number(seed[1] ?? seed[2]);
-      continue;
-    }
+    if (progress === null) continue;
     const p = PROGRESS.exec(line);
     if (p) {
-      const rest = p[5];
-      const corp = /corp: (\d+)\//.exec(rest);
-      const eps = /exec\/s: (\d+)/.exec(rest);
-      const rss = /rss: (\d+)Mb/.exec(rest);
-      current.progress.push({
+      const corp = /corp: (\d+)\//.exec(p[5]);
+      const rss = /rss: (\d+)Mb/.exec(p[5]);
+      progress.push({
         execs: Number(p[1]),
         event: p[2],
-        cov: Number(p[3]),
-        ft: Number(p[4]),
+        edges: Number(p[3]),
+        features: Number(p[4]),
         corpus: corp ? Number(corp[1]) : null,
-        execPerSec: eps ? Number(eps[1]) : null,
         rssMb: rss ? Number(rss[1]) : null,
       });
       continue;
     }
     const s = STAT.exec(line);
-    if (s) {
-      current.stats.set(s[1], Number(s[2]));
-      continue;
-    }
-    const d = DONE.exec(line);
-    if (d) current.doneSeconds = Number(d[2]);
-    if (PLATEAU_STOP.test(line)) current.stoppedOnPlateau = true;
+    if (s) stats.set(s[1], Number(s[2]));
   }
-  return sessions;
-}
-
-/** The largest single coverage increase in the final `window` of `execs`. */
-function lateJump(progress: Progress[], execs: number, window: number): number {
-  let jump = 0;
-  for (let i = 1; i < progress.length; i++) {
-    if (progress[i].execs >= (1 - window) * execs) {
-      jump = Math.max(jump, progress[i].cov - progress[i - 1].cov);
-    }
-  }
-  return jump;
-}
-
-/** Execution count at which `key` last increased, or null if it never did. */
-function lastIncrease(progress: Progress[], key: "cov" | "ft"): number | null {
-  let last: number | null = null;
-  for (let i = 1; i < progress.length; i++) {
-    if (progress[i][key] > progress[i - 1][key]) last = progress[i].execs;
-  }
-  return last;
-}
-
-/** Count both executions and the last edge gain from the end of seed replay. */
-export function judge(
-  fuzzExecs: number,
-  lastGain: number | null,
-  quietDoublings = QUIET_DOUBLINGS,
-  minRuns = MIN_RUNS,
-): Verdict {
-  const g = lastGain ?? 0;
-  if (fuzzExecs > 0 && g > fuzzExecs / 2) return "discovering";
-  if (fuzzExecs >= minRuns && g <= fuzzExecs / 2 ** quietDoublings) {
-    return "plateaued";
-  }
-  return "inconclusive";
-}
-
-function execsOf(s: Session): number {
-  return s.stats.get("number_of_executed_units") ?? s.progress.at(-1)?.execs ??
-    0;
-}
-
-function summarise(
-  binary: string,
-  test: string,
-  sessions: Session[],
-  validPct: number | null,
-  artifacts: number,
-  budget: [number, string] | null,
-): Row {
-  // Use the session with the most executions when a test logs several.
-  const main = sessions.reduce((a, b) => (execsOf(b) > execsOf(a) ? b : a));
-  const progress = main.progress;
-  const init = progress.find((p) => p.event === "INITED") ?? progress[0];
-  const last = progress.at(-1);
-  const execs = execsOf(main);
-
-  const covGain = init && last ? last.cov - init.cov : null;
-  const lastCov = lastIncrease(progress, "cov");
-  // libFuzzer reports whole seconds. A subsecond run has no reliable rate.
-  const execPerSec = main.doneSeconds === null
-    ? main.stats.get("average_exec_per_sec") ?? last?.execPerSec ?? null
-    : main.doneSeconds === 0
-    ? null
-    : Math.round((execs / main.doneSeconds) * 10) / 10;
-  const finished = sessions.every((s) => s.stats.size > 0);
-  // Exclude seed replay from the verdict. Without INITED, the verdict
-  // is inconclusive and the execution count after replay is unknown.
+  if (progress === null) return null;
   const inited = progress.find((p) => p.event === "INITED");
-  const fuzzExecs = inited ? Math.max(0, execs - inited.execs) : null;
-  const lastGain = inited && lastCov !== null && lastCov > inited.execs
-    ? lastCov - inited.execs
-    : null;
-  const verdict: Verdict = fuzzExecs === null
-    ? "inconclusive"
-    : judge(fuzzExecs, lastGain);
-  const quiet = fuzzExecs !== null && fuzzExecs > 0 && lastGain !== null
-    ? Math.round(Math.log2(fuzzExecs / lastGain) * 100) / 100
-    : null;
+  const last = progress.at(-1);
+  const execs = stats.get("number_of_executed_units") ?? last?.execs ?? 0;
+  return [{
+    source: "log",
+    verdict: null,
+    quiet_doublings: null,
+    stopped_on_plateau: false,
+    execs,
+    fuzz_execs: inited ? Math.max(0, execs - inited.execs) : null,
+    // libFuzzer divides by whole seconds, so a subsecond run reports 0.
+    exec_per_sec: stats.get("average_exec_per_sec") || null,
+    seconds: null,
+    edges_start: inited?.edges ?? null,
+    edges_end: last?.edges ?? null,
+    edge_gain: inited && last ? last.edges - inited.edges : null,
+    last_edge_exec: null,
+    late_jump: 0,
+    features_start: inited?.features ?? null,
+    features_end: last?.features ?? null,
+    valid_pct: null,
+    corpus: last?.corpus ?? null,
+    slowest_unit_s: stats.get("slowest_unit_time_sec") ?? null,
+    peak_rss_mb: stats.get("peak_rss_mb") ?? last?.rssMb ?? null,
+  }, inited?.corpus ?? null];
+}
 
+/** The classes a row falls in; `seedCorpus` is the corpus size at the start. */
+function classify(row: Omit<Row, "classes">, seedCorpus: number | null) {
   const classes: string[] = [];
-  if (artifacts > 0) classes.push("finding");
-  if (!finished) classes.push("unfinished");
-  if (execPerSec !== null && execPerSec < SLOW_EXEC_PER_SEC) {
+  if (row.artifacts > 0) classes.push("finding");
+  if (row.source === "log") classes.push("no-report");
+  // libFuzzer's time limit runs from the start of seed replay, so a large
+  // corpus of slow inputs can leave none of the budget for fuzzing.
+  if (row.fuzz_execs === 0) classes.push("replay-only");
+  if (row.exec_per_sec !== null && row.exec_per_sec < SLOW_EXEC_PER_SEC) {
     classes.push("slow");
   }
-  if (validPct !== null && validPct < LOW_VALID_PCT) classes.push("low-valid");
-  // A restored corpus may already cover all reachable edges.
-  // Flag flat coverage only when no seed files were reported.
-  if (covGain === 0 && !(main.seedFiles && main.seedFiles > 0)) {
+  if (row.valid_pct !== null && row.valid_pct < LOW_VALID_PCT) {
+    classes.push("low-valid");
+  }
+  // No edge gained from an empty start suggests the property ignores its
+  // input. A restored corpus may already cover every reachable edge, and an
+  // empty corpus still holds libFuzzer's one empty input.
+  if (row.edge_gain === 0 && seedCorpus !== null && seedCorpus <= 1) {
     classes.push("flat");
   }
-  const jump = lateJump(progress, execs, LATE_JUMP_WINDOW);
-  if (covGain !== null && covGain > 0 && jump > LATE_JUMP_SHARE * covGain) {
+  if (
+    row.edge_gain !== null && row.edge_gain > 0 &&
+    row.late_jump > LATE_JUMP_SHARE * row.edge_gain
+  ) {
     classes.push("late-jump");
   }
-
-  return {
-    binary,
-    test,
-    sessions: sessions.length,
-    seed_files: main.seedFiles,
-    execs,
-    exec_per_sec: execPerSec,
-    seconds: main.doneSeconds,
-    init_cov: init?.cov ?? null,
-    final_cov: last?.cov ?? null,
-    cov_gain: covGain,
-    init_ft: init?.ft ?? null,
-    final_ft: last?.ft ?? null,
-    ft_gain: init && last ? last.ft - init.ft : null,
-    last_cov_exec: lastCov,
-    last_ft_exec: lastIncrease(progress, "ft"),
-    fuzz_execs: fuzzExecs,
-    quiet_doublings: quiet,
-    verdict,
-    stopped_on_plateau: main.stoppedOnPlateau,
-    budget_s: budget?.[0] ?? null,
-    budget_reason: budget?.[1] ?? null,
-    late_jump: jump,
-    new_units: main.stats.get("new_units_added") ?? null,
-    corpus: last?.corpus ?? null,
-    slowest_unit_s: main.stats.get("slowest_unit_time_sec") ?? null,
-    peak_rss_mb: main.stats.get("peak_rss_mb") ?? last?.rssMb ?? null,
-    valid_pct: validPct,
-    finished,
-    artifacts,
-    classes,
-  };
+  return classes;
 }
 
 async function readOr(path: string, fallback: string): Promise<string> {
@@ -304,77 +292,85 @@ async function countFiles(dir: string, skip: RegExp): Promise<number> {
   return n;
 }
 
-async function collect(root: string): Promise<Row[]> {
+/** A tab-separated record the wrapper wrote; empty if it wrote none. */
+async function fields(path: string): Promise<string[]> {
+  const text = (await readOr(path, "")).trimEnd();
+  return text ? text.split("\t") : [];
+}
+
+const numberOr = (v: string | undefined) => v ? Number(v) : null;
+
+/** The rows, and the plateau rule the reports were judged by. */
+async function collect(root: string): Promise<[Row[], string | null]> {
   const rows: Row[] = [];
+  let rule: string | null = null;
   for (const bin of await readdir(root, { withFileTypes: true })) {
     if (!bin.isDirectory()) continue;
     for (const t of await readdir(`${root}/${bin.name}`, { withFileTypes: true })) {
       if (!t.isDirectory()) continue;
       const dir = `${root}/${bin.name}/${t.name}`;
-      const sessions = parseSessions(await readOr(`${dir}/stderr.log`, ""));
-      if (sessions.length === 0) continue;
-      let validPct: number | null = null;
-      for (const raw of (await readOr(`${dir}/stdout.log`, "")).split("\n")) {
-        const g = GENERATE.exec(raw.replace(GUEST_PREFIX, ""));
-        if (g) validPct = Number(g[1]);
-      }
-      // Exclude slow inputs from the finding count.
-      const artifacts = await countFiles(`${dir}/artifacts`, /^slow-unit-/);
-      // scripts/fuzz-wrapper.sh writes `<seconds>\t<reason>`.
-      const [seconds, reason] = (await readOr(`${dir}/budget`, "")).trimEnd()
-        .split("\t");
-      const budget: [number, string] | null = seconds
-        ? [Number(seconds), reason ?? ""]
-        : null;
-      // Prefer the original names recorded by the wrapper.
-      const [binary, test] = (await readOr(`${dir}/id`, "")).trimEnd().split(
-        "\t",
-      );
-      rows.push(
-        summarise(
-          binary || bin.name,
-          test || t.name,
-          sessions,
-          validPct,
-          artifacts,
-          budget,
-        ),
-      );
+      const text = await readOr(`${dir}/report.json`, "");
+      const report: Report | null = text ? JSON.parse(text) : null;
+      const counters = report
+        ? fromReport(report)
+        : fromLog(await readOr(`${dir}/stderr.log`, ""));
+      if (counters === null) continue;
+      rule ??= report &&
+        `${report.plateau_doublings} quiet doublings after ${report.plateau_min_runs} executions`;
+      // The wrapper writes `<binary>\t<test>`, `<seconds>\t<reason>` and
+      // `<before>\t<after>\t<seconds>`.
+      const [binary, test] = await fields(`${dir}/id`);
+      const [budget, reason] = await fields(`${dir}/budget`);
+      const [from, to, seconds] = await fields(`${dir}/minimized`);
+      const row = {
+        binary: binary || bin.name,
+        test: test || t.name,
+        budget_s: numberOr(budget),
+        budget_reason: reason ?? null,
+        merged_from: numberOr(from),
+        merged_to: numberOr(to),
+        merge_s: numberOr(seconds),
+        // Slow inputs are not findings.
+        artifacts: await countFiles(`${dir}/artifacts`, /^slow-unit-/),
+        ...counters[0],
+      };
+      rows.push({ ...row, classes: classify(row, counters[1]) });
     }
   }
-  return rows.sort((a, b) =>
+  rows.sort((a, b) =>
     a.binary.localeCompare(b.binary) || a.test.localeCompare(b.test)
   );
+  return [rows, rule];
 }
 
 const COLUMNS: (keyof Row)[] = [
   "binary",
   "test",
+  "source",
   "verdict",
   "classes",
   "quiet_doublings",
-  "fuzz_execs",
   "stopped_on_plateau",
   "budget_s",
   "budget_reason",
   "execs",
+  "fuzz_execs",
   "exec_per_sec",
-  "cov_gain",
+  "seconds",
+  "edges_start",
+  "edges_end",
+  "edge_gain",
+  "last_edge_exec",
   "late_jump",
-  "last_cov_exec",
-  "init_cov",
-  "final_cov",
-  "ft_gain",
-  "last_ft_exec",
+  "features_start",
+  "features_end",
   "valid_pct",
-  "new_units",
   "corpus",
-  "seed_files",
+  "merged_from",
+  "merged_to",
+  "merge_s",
   "slowest_unit_s",
   "peak_rss_mb",
-  "seconds",
-  "sessions",
-  "finished",
   "artifacts",
 ];
 
@@ -384,14 +380,12 @@ function cell(v: Row[keyof Row]): string {
   return String(v);
 }
 
-function report(rows: Row[], top: number): string {
+function summary(rows: Row[], top: number, rule: string | null): string {
   const out: string[] = [];
   const count = (c: string) => rows.filter((r) => r.classes.includes(c));
   const verdict = (v: Verdict) => rows.filter((r) => r.verdict === v);
   out.push(`${rows.length} properties ran under libFuzzer`);
-  out.push(
-    `  edge coverage (${QUIET_DOUBLINGS} quiet doublings after ${MIN_RUNS} executions):`,
-  );
+  out.push(`  edge coverage (${rule ?? "no reports"}):`);
   for (const v of ["plateaued", "inconclusive", "discovering"] as const) {
     out.push(`    ${v.padEnd(13)} ${verdict(v).length}`);
   }
@@ -400,7 +394,8 @@ function report(rows: Row[], top: number): string {
   for (
     const c of [
       "finding",
-      "unfinished",
+      "no-report",
+      "replay-only",
       "slow",
       "low-valid",
       "flat",
@@ -408,6 +403,16 @@ function report(rows: Row[], top: number): string {
     ]
   ) {
     out.push(`  ${c.padEnd(11)} ${count(c).length}`);
+  }
+  const merged = rows.filter((r) => r.merged_from !== null);
+  if (merged.length > 0) {
+    const sum = (k: "merged_from" | "merged_to" | "merge_s") =>
+      merged.reduce((n, r) => n + (r[k] ?? 0), 0);
+    out.push(
+      `  merged      ${merged.length}: ${sum("merged_from")} inputs to ${
+        sum("merged_to")
+      } in ${sum("merge_s")} s`,
+    );
   }
   const section = (title: string, list: Row[], show: (r: Row) => string) => {
     if (list.length === 0) return;
@@ -425,12 +430,22 @@ function report(rows: Row[], top: number): string {
     verdict("discovering").sort((a, b) =>
       (b.exec_per_sec ?? 0) - (a.exec_per_sec ?? 0)
     ),
-    (r) => `${n(r.exec_per_sec)}/s gain ${n(r.cov_gain)}`,
+    (r) => `${n(r.exec_per_sec)}/s gain ${n(r.edge_gain)}`,
+  );
+  section(
+    "no-report: the run did not end normally, so counters come from its log",
+    count("no-report"),
+    (r) => `execs ${n(r.execs)} findings ${n(r.artifacts)}`,
+  );
+  section(
+    "replay-only: seed replay took the whole budget, by seconds",
+    count("replay-only").sort((a, b) => (b.seconds ?? 0) - (a.seconds ?? 0)),
+    (r) => `${n(r.seconds)} s corpus ${n(r.corpus)}`,
   );
   section(
     "late-jump: most growth in one late step, likely another thread",
     count("late-jump").sort((a, b) => b.late_jump - a.late_jump),
-    (r) => `jump ${n(r.late_jump)} of ${n(r.cov_gain)}`,
+    (r) => `jump ${n(r.late_jump)} of ${n(r.edge_gain)}`,
   );
   section(
     "slow: too few executions for a budget to mean much",
@@ -458,7 +473,7 @@ async function main(args: string[]) {
     console.error("usage: fuzz-stats.ts <campaign-root> [--top N]");
     process.exit(2);
   }
-  const rows = await collect(root);
+  const [rows, rule] = await collect(root);
   if (rows.length === 0) {
     console.error(
       `no libFuzzer output under ${root}; was it written by \`just fuzz-archive\`?`,
@@ -474,7 +489,7 @@ async function main(args: string[]) {
     `${root}/stats.jsonl`,
     rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
   );
-  console.log(report(rows, top));
+  console.log(summary(rows, top, rule));
   console.log(`\nwrote ${root}/stats.tsv and ${root}/stats.jsonl`);
 }
 

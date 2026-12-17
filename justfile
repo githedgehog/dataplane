@@ -851,11 +851,8 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
 
     # Let nextest handle parallelism. libFuzzer's -jobs and -fork would
     # restart the test binary outside nextest's filter.
-    # Share the plateau thresholds with fuzz-stats. The wrapper sets
-    # -max_total_time separately for each property.
-    export FUZZ_PLATEAU_DOUBLINGS="{{ fuzz_plateau_doublings }}"
-    export FUZZ_PLATEAU_MIN_RUNS="{{ fuzz_plateau_min_runs }}"
-    export FUZZ_LIBFUZZER_FLAGS="-max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -plateau_doublings=${FUZZ_PLATEAU_DOUBLINGS} -plateau_min_runs=${FUZZ_PLATEAU_MIN_RUNS} -print_final_stats=1"
+    # The wrapper sets -max_total_time separately for each property.
+    export FUZZ_LIBFUZZER_FLAGS="-max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -plateau_doublings={{ fuzz_plateau_doublings }} -plateau_min_runs={{ fuzz_plateau_min_runs }} -print_final_stats=1"
     export FUZZ_SECONDS="${seconds}"
     export FUZZ_MERGE_SECONDS="{{ fuzz_merge_seconds }}"
 
@@ -939,11 +936,10 @@ fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
     fi
     exit "${status}"
 
-# Regenerate the report from the saved logs.
+# Regenerate the summary from the saved reports and logs.
 [doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
 fuzz-stats package="tests.all" *args: _ts
-    FUZZ_PLATEAU_DOUBLINGS="{{ fuzz_plateau_doublings }}" FUZZ_PLATEAU_MIN_RUNS="{{ fuzz_plateau_min_runs }}" \
-        {{ _node }} scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
+    {{ _node }} scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]
