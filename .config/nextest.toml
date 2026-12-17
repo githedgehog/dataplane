@@ -161,6 +161,12 @@ vm = { max-threads = 1 }
 
 # Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
 # limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
+# Replay each property's fuzz corpus, if `FUZZ_REPLAY_ROOT` names one. Other
+# profiles inherit this; `fuzz` replaces it with its own wrapper.
+[[profile.default.scripts]]
+filter = "all()"
+run-wrapper = "corpus-replay"
+
 [profile.scratch]
 slow-timeout = { period = "10s", terminate-after = 1 }
 global-timeout = "300s"
@@ -192,6 +198,10 @@ slow-timeout = { period = "500s" }
 slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 failure-output = "immediate-final"
+
+[scripts.wrapper.corpus-replay]
+command = { command-line = "scripts/corpus-replay-wrapper.sh", relative-to = "workspace-root" }
+target-runner = "within-wrapper"
 
 [scripts.wrapper.fuzz-corpus]
 command = { command-line = "scripts/fuzz-wrapper.sh", relative-to = "workspace-root" }
