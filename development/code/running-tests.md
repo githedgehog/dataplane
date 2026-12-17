@@ -262,7 +262,7 @@ To give new properties and those with previous findings more time, set
 file, all properties get the base budget.
 
 Nextest allows each test ten minutes beyond the longest configured budget for
-seed replay and VM startup and shutdown. For VM tests with `CorpusPolicy::Fuzz`,
+seed replay and VM startup and shutdown, plus `FUZZ_MERGE_SECONDS` for the merge below. For VM tests with `CorpusPolicy::Fuzz`,
 n-vm mounts the corpus and artifact directories writable in the guest and sets
 the VM deadline from the property's budget.
 
@@ -272,6 +272,14 @@ Each property reuses its own inputs under
 `.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
 replaying other tests' inputs. The adjacent `artifacts` directory holds crash
 inputs. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+
+libFuzzer keeps every input that ever added a feature, so a corpus carried over
+between campaigns only grows, and campaigns and test runs replay all of it. After a
+property passes, the wrapper merges its corpus (libFuzzer's `-merge=1`) down to the
+smallest set of inputs with the same features, typically a third of it, and records
+the counts before and after, and the seconds the merge took, in `minimized`. A merge
+that fails or runs out of `FUZZ_MERGE_SECONDS` (600 by default) keeps the corpus as
+it was and leaves its output in `merge.log`; 0 skips the merge.
 
 The wrapper saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`.
 The recipe writes `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.

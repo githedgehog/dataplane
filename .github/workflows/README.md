@@ -222,13 +222,15 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 #### Purpose
 
 Run `just ci::fuzz` to grow the shared corpus and collect per-property
-statistics. The workflow saves both caches only on `main`. Before saving,
+statistics. Each property's corpus is merged down to the inputs that cover
+its features after it runs. The workflow saves both caches only on `main`. Before saving,
 `just ci::fuzz-prune` drops inputs for tests missing from the archive and
 `just ci::fuzz-calibrate` copies the latest statistics.
 
 On PRs labeled `ci:+fuzz/campaign`, `dev.yml` reads both caches. The default
 budget is 20 seconds per property. With cached statistics, new properties
-and those with previous findings get 80 seconds each. Both workflows can
+and those with previous findings get 80 seconds each. It skips the merge,
+since it does not save the corpus. Both workflows can
 stop a property early when edge coverage plateaus. They upload crash
 inputs and the JUnit report as the `fuzz-findings` artifact.
 

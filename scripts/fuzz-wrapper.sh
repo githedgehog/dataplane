@@ -57,4 +57,41 @@ export N_VM_FORWARD_ENV="${N_VM_FORWARD_ENV:+${N_VM_FORWARD_ENV},}RUST_TEST_THRE
 exec 2> >(tee "${dir}/stderr.log" >&2)
 exec > >(tee "${dir}/stdout.log")
 
-exec "$@"
+declare -i status=0
+"$@" || status="$?"
+
+# libFuzzer keeps every input that ever added a feature, so a corpus carried
+# over between campaigns only grows, and every replay pays for all of it.
+# Merge it into the smallest set with the same features. A merge relaunches
+# the test binary, and Bolero's patched libFuzzer passes the test name to the
+# relaunch only when these two variables are set. Keep the old corpus unless
+# libFuzzer reports success: a merge that ran the wrong test, or could not
+# relaunch at all (in a VM guest, say), must not empty it.
+minimize() {
+    local -r merged="${dir}/corpus.merged" scratch="$(mktemp -d)"
+    local -i before after started="${SECONDS}"
+    rm -rf "${merged}"
+    mkdir "${merged}"
+    before="$(find "${dir}/corpus" -type f | wc -l)"
+    if BOLERO_LIBTEST_HARNESS=1 BOLERO_TEST_NAME="${NEXTEST_TEST_NAME}" \
+        BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -merge=1 -artifact_prefix=${scratch}/ ${merged} ${dir}/corpus" \
+        timeout --kill-after=30 "${FUZZ_MERGE_SECONDS:-600}" "$@" > "${dir}/merge.log" 2>&1 \
+        && grep -q '^MERGE-OUTER: successful' "${dir}/merge.log"; then
+        after="$(find "${merged}" -type f | wc -l)"
+        if (( after > 0 )); then
+            rm -rf "${dir}/corpus"
+            mv "${merged}" "${dir}/corpus"
+            printf '%d\t%d\t%d\n' "${before}" "${after}" "$(( SECONDS - started ))" > "${dir}/minimized"
+        fi
+    else
+        >&2 echo "::warning::could not minimize the corpus of ${NEXTEST_TEST_NAME}; keeping it (see ${dir}/merge.log)"
+    fi
+    rm -rf "${merged}" "${scratch}"
+}
+
+# Only a passing property that fuzzed has a corpus worth merging.
+if (( status == 0 )) && (( ${FUZZ_MERGE_SECONDS:-600} > 0 )) \
+    && [ -n "$(find "${dir}/corpus" -type f -print -quit)" ]; then
+    minimize "$@"
+fi
+exit "${status}"

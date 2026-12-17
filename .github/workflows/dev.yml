@@ -697,6 +697,8 @@ jobs:
           # Allow extra time for instrumented VMs to start and shut down.
           N_VM_OVERHEAD_SCALE: "3"
           FUZZ_CALIBRATION: ".fuzz-corpus/calibration/tests.all.jsonl"
+          # This corpus is not saved, so merging it would be wasted time.
+          FUZZ_MERGE_SECONDS: "0"
         with:
           recipe: "ci::fuzz"
 
