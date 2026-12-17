@@ -94,6 +94,10 @@ impl Egress {
         };
         let ifname = &interface.name;
 
+        if interface.attachment.is_none() {
+            packet.done(DoneReason::InterfaceDetached);
+            return;
+        }
         if interface.admin_state == IfState::Down {
             packet.done(DoneReason::InterfaceAdmDown);
             return;
