@@ -669,35 +669,30 @@ jobs:
     steps:
       - *checkout
       - *nix-setup
-      # Restore the newest corpus for this PR or main. Keep the path
-      # and key prefix in sync with fuzz.yml.
+      # Only fuzz.yml on main updates the shared caches. Keep both paths
+      # and key prefixes in sync with that workflow.
       - name: "restore fuzz corpus"
         uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
         with:
           path: ".fuzz-corpus/tests.all/*/*/corpus"
           key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
           restore-keys: "fuzz-corpus-v1-tests.all-"
+      # Give new properties and those with prior findings a longer budget.
+      # A cache miss gives all properties the same budget.
+      - name: "restore fuzz calibration"
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: ".fuzz-corpus/calibration/tests.all.jsonl"
+          key: "fuzz-calibration-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
+          restore-keys: "fuzz-calibration-v1-tests.all-"
       - name: "fuzz-archive"
-        id: "campaign"
         uses: *just
         env:
           # Allow extra time for instrumented VMs to start and shut down.
           N_VM_OVERHEAD_SCALE: "3"
+          FUZZ_CALIBRATION: ".fuzz-corpus/calibration/tests.all.jsonl"
         with:
           recipe: "ci::fuzz"
-      # A failed campaign can still contribute useful inputs.
-      - name: "prune fuzz corpus"
-        id: "prune"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' }}"
-        uses: *just
-        with:
-          recipe: "ci::fuzz-prune"
-      - name: "save fuzz corpus"
-        if: "${{ always() && steps.prune.outcome == 'success' }}"
-        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
-        with:
-          path: ".fuzz-corpus/tests.all/*/*/corpus"
-          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
 
       # Upload reproducers even when the campaign fails. These artifacts
       # are public, including the inputs that triggered each failure.

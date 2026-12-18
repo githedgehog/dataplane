@@ -221,19 +221,26 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 
 #### Purpose
 
-Grow the shared corpus on `main` so labeled PRs can reuse it. A PR
-saves its own inputs in a separate cache. Before saving, `just ci::fuzz-prune`
-drops inputs for tests missing from the archive. The workflow uploads
-crash inputs and the JUnit report as `fuzz-findings`.
+Run `just ci::fuzz` to grow the shared corpus and collect per-property
+statistics. The workflow saves both caches only on `main`. Before saving,
+`just ci::fuzz-prune` drops inputs for tests missing from the archive and
+`just ci::fuzz-calibrate` copies the latest statistics.
+
+On PRs labeled `ci:+fuzz/campaign`, `dev.yml` reads both caches. The default
+budget is 20 seconds per property. With cached statistics, new properties
+and those with previous findings get 80 seconds each. Both workflows can
+stop a property early when edge coverage plateaus. They upload crash
+inputs and the JUnit report as the `fuzz-findings` artifact.
 
 #### Triggers
 
-- Saturdays at 09:00 UTC
-- Manual dispatch (`workflow_dispatch`)
+- Sunday through Friday at 05:00 UTC, 120 seconds per property
+- Saturday at 09:00 UTC, 240 seconds per property
+- Manual dispatch (`workflow_dispatch`) on any branch
 
 #### Manual dispatch options
 
-- `time` - libFuzzer budget for each property (default `60s`)
+- `time` - libFuzzer budget for each property (default `120s`)
 
 ---
 

@@ -226,9 +226,19 @@ the test binary without nextest's filter.
 #### Time budgets
 
 The duration sets the libFuzzer budget for each property. Total runtime depends on
-parallelism, seed replay and VM startup.
+parallelism, seed replay, VM startup and how many properties stop early.
 
-Nextest allows each test ten minutes beyond the fuzz budget for
+By default, libFuzzer stops once it has run at least 16,384 executions after seed
+replay and the execution count has doubled twice without a new edge. Adjust these
+thresholds with `fuzz_plateau_min_runs` and `fuzz_plateau_doublings`. Set
+`fuzz_plateau_doublings=0` to disable early stopping.
+
+To give new properties and those with previous findings more time, set
+`FUZZ_CALIBRATION` to an earlier run's `stats.jsonl`. These properties get
+`fuzz_new_factor` times the base budget (4 by default). Without a calibration
+file, all properties get the base budget.
+
+Nextest allows each test ten minutes beyond the longest configured budget for
 seed replay and VM startup and shutdown. For VM tests with `CorpusPolicy::Fuzz`,
 n-vm mounts the corpus and artifact directories writable in the guest and sets
 the VM deadline from the property's budget.
@@ -245,18 +255,26 @@ The recipe writes `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
 Run `just fuzz-stats [package]` to regenerate them from the logs. Nextest writes
 its JUnit report to `target/nextest/fuzz/junit.xml`.
 
-Each row records the execution rate, coverage growth, generator validity when
-available, corpus size and peak memory. The report flags slow runs, low generator
-validity, flat coverage and large late jumps. Coverage counters are shared across threads, so a late jump can come
+Each row records the budget, execution rate, coverage growth, generator validity
+when available, corpus size and peak memory. The coverage verdict uses executions
+since seed replay.
+
+- `discovering` means coverage grew within the last doubling.
+- `plateaued` means the run met the minimum count and quiet period.
+- `inconclusive` covers other cases, including incomplete seed replay.
+
+Check `stopped_on_plateau` to see whether libFuzzer actually stopped early.
+The report also flags slow runs, low generator validity, flat coverage and large
+late jumps. Coverage counters are shared across threads, so a late jump can come
 from a background task. The wrapper sets `RUST_TEST_THREADS=1` on the host and in
 guests to keep libtest's 60-second warning out of the counts.
 
 #### CI campaigns
 
-Add `ci:+fuzz/campaign` to a PR to run the `fuzz` job. It uploads crash inputs
-and the JUnit report as `fuzz-findings`. The weekly campaign on `main` seeds
-the shared corpus. Each PR saves its own inputs in a separate cache.
-See the [workflow guide](../../.github/workflows/README.md#fuzzing).
+Add `ci:+fuzz/campaign` to a PR to run the `fuzz` job. It restores the shared
+corpus and calibration data, then uploads crash inputs and the JUnit report
+as `fuzz-findings`. The `fuzz.yml` workflow updates the caches only on `main`. See the
+[workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.
 
 ### Sanitizers
 

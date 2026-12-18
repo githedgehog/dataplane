@@ -1,4 +1,6 @@
-# Grow the corpus on main so labeled PRs can reuse its inputs.
+# Only this workflow on main updates the shared corpus and statistics.
+# Labeled PRs restore both in dev.yml to seed tests and set their budgets.
+#
 # Keep the schedule separate from dev.yml, where non-PR events enable
 # all jobs that use ci-gate.
 
@@ -6,7 +8,10 @@ name: "fuzz.yml"
 
 on:
   schedule:
-    # Run when the lab is quiet.
+    # Sunday through Friday, 120 seconds per property.
+    - cron: "0 5 * * 0-5"
+    # Saturday, 240 seconds per property. Keep this cron expression
+    # in sync with the recipe_args condition below.
     - cron: "0 9 * * 6"
   workflow_dispatch:
     inputs:
@@ -14,7 +19,7 @@ on:
         type: "string"
         description: "libFuzzer budget for each property (<n>[s|m|h])"
         required: false
-        default: "60s"
+        default: "120s"
 
 # Serialize campaigns so concurrent saves cannot lose one run's inputs.
 concurrency:
@@ -28,7 +33,7 @@ jobs:
   campaign:
     name: "fuzz/campaign"
     runs-on: "lab"
-    # Allow time for the build and seed replay as well as fuzzing.
+    # Allow time for the longer Saturday run, including builds and seed replay.
     timeout-minutes: 300
     env:
       # Keep these settings in sync with ci-env in dev.yml.
@@ -45,7 +50,7 @@ jobs:
         with:
           cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      # Keep the corpus path and key prefix in sync with dev.yml.
+      # Keep cache paths and key prefixes in sync with dev.yml.
       - name: "restore fuzz corpus"
         uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
         with:
@@ -61,10 +66,12 @@ jobs:
         with:
           recipe: "ci::fuzz"
           # Scheduled runs have no time input.
-          recipe_args: "${{ inputs.time || '60s' }}"
+          recipe_args: "${{ inputs.time || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
+      # A failed run can still produce useful inputs and statistics.
+      # Pruning and calibration each check for fresh data before saving.
       - name: "prune fuzz corpus"
         id: "prune"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' }}"
+        if: "${{ always() && steps.campaign.outcome != 'skipped' && github.ref == 'refs/heads/main' }}"
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::fuzz-prune"
@@ -74,6 +81,18 @@ jobs:
         with:
           path: ".fuzz-corpus/tests.all/*/*/corpus"
           key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: "keep fuzz calibration"
+        id: "calibrate"
+        if: "${{ always() && steps.campaign.outcome != 'skipped' && github.ref == 'refs/heads/main' }}"
+        uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+        with:
+          recipe: "ci::fuzz-calibrate"
+      - name: "save fuzz calibration"
+        if: "${{ always() && steps.calibrate.outcome == 'success' }}"
+        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: ".fuzz-corpus/calibration/tests.all.jsonl"
+          key: "fuzz-calibration-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
       # Crash inputs are public artifacts, as in dev.yml.
       - name: "upload fuzz findings"
         if: "${{ always() }}"

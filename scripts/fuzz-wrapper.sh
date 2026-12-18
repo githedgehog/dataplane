@@ -12,10 +12,11 @@ set -euo pipefail
 
 : "${FUZZ_CAMPAIGN_ROOT:?set by just fuzz-archive: where per-property directories go}"
 : "${FUZZ_LIBFUZZER_FLAGS:?set by just fuzz-archive: libFuzzer flags shared by the run}"
+: "${FUZZ_SECONDS:?set by just fuzz-archive: the time budget for each property}"
 : "${NEXTEST_BINARY_ID:?set by nextest for each test}"
 : "${NEXTEST_TEST_NAME:?set by nextest for each test}"
 
-# Map binary IDs and test names to directory names.
+# Match the directory names used by calibration and pruning in the justfile.
 slug() {
     printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
 }
@@ -25,8 +26,25 @@ mkdir -p "${dir}/corpus" "${dir}/artifacts"
 # Keep the original names for the report.
 printf '%s\t%s\n' "${NEXTEST_BINARY_ID}" "${NEXTEST_TEST_NAME}" > "${dir}/id"
 
+# Without calibration all properties get the base budget. With it,
+# extend the budget for missing keys and entries marked `finding`.
+declare budget="${FUZZ_SECONDS}" reason="uniform" key
+if [ -n "${FUZZ_CALIBRATED:-}" ]; then
+    key="$(slug "${NEXTEST_BINARY_ID}")/$(slug "${NEXTEST_TEST_NAME}")"
+    reason="$(awk -F '\t' -v key="${key}" '$1 == key { print $2; exit }' "${FUZZ_CALIBRATED}")"
+    case "${reason}" in
+        known) ;;
+        finding) budget=$(( FUZZ_SECONDS * ${FUZZ_NEW_FACTOR:?} )) ;;
+        *)
+            reason="new"
+            budget=$(( FUZZ_SECONDS * ${FUZZ_NEW_FACTOR:?} ))
+            ;;
+    esac
+fi
+printf '%s\t%s\n' "${budget}" "${reason}" > "${dir}/budget"
+
 # Bolero splits on spaces. The recipe checks the root and slug handles the rest.
-export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
+export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -max_total_time=${budget} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
 
 # Libtest's 60-second warning can inflate process-wide coverage.
 # Use one test thread on the host and in guests to suppress it.
