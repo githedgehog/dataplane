@@ -1090,8 +1090,7 @@ check-test-targets:
     fi
     echo "no test hides behind test = false"
 
-# Keep the lint recipe, workflow steps, and outcome aggregation aligned; drift
-# in any of the three silently disables a check.
+# Check the CI workflow for missing lint recipes and unused lint outcomes.
 [script]
 check-lint-wiring:
     {{ _just_debuggable_ }}

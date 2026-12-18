@@ -210,7 +210,6 @@ let
       cargo-nextest
       cargo-show-asm
       commitlint-rs
-      deno
       direnv
       duvet
       gateway-crd
@@ -223,6 +222,7 @@ let
       llvmPackages'.llvm # needed for coverage
       markdownlint-cli2
       nixfmt
+      nodejs
       npins
       opengrep
       openssl

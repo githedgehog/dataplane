@@ -1,13 +1,17 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
+import { readFileSync } from "node:fs";
 
 type Metric = { Int: number } | { Float: number };
 
-type Metrics = { Both: [Metric, Metric] } | { Left: Metric } | {
-  Right: Metric;
-};
+type Metrics =
+  | { Both: [Metric, Metric] }
+  | { Left: Metric }
+  | {
+      Right: Metric;
+    };
 
 interface Record_ {
   id: string | null;
@@ -67,15 +71,17 @@ function rows(records: Record_[]): Row[] {
         const m = entry.metrics;
         // Both: [new, baseline]; Left: new only; Right: baseline only.
         // Baseline-only rows currently appear in the "after" column.
-        const now = "Both" in m
-          ? value(m.Both[0])
-          : "Left" in m
-          ? value(m.Left)
-          : value(m.Right);
+        const now =
+          "Both" in m
+            ? value(m.Both[0])
+            : "Left" in m
+              ? value(m.Left)
+              : value(m.Right);
         const before = "Both" in m ? value(m.Both[1]) : null;
-        const pct = before === null || before === 0
-          ? null
-          : ((now - before) / before) * 100;
+        const pct =
+          before === null || before === 0
+            ? null
+            : ((now - before) / before) * 100;
         out.push({ bench, tool: profile.tool, metric, now, before, pct });
       }
     }
@@ -126,14 +132,14 @@ function chart(rs: Row[]): string {
 }
 
 function main() {
-  const args = Deno.args.filter((a) => !a.startsWith("--"));
-  const flags = Deno.args.filter((a) => a.startsWith("--"));
-  const rawThreshold = flags.find((f) => f.startsWith("--threshold="))
-    ?.split("=")[1] ?? "5";
+  const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+  const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
+  const rawThreshold =
+    flags.find((f) => f.startsWith("--threshold="))?.split("=")[1] ?? "5";
   const threshold = Number(rawThreshold);
   if (!Number.isFinite(threshold)) {
     console.error(`error: --threshold=${rawThreshold} is not a number`);
-    Deno.exit(1);
+    process.exit(1);
   }
   const headlineOnly = flags.includes("--headline-only");
 
@@ -141,10 +147,10 @@ function main() {
     console.error(
       "usage: bench-report.ts <run.jsonl> [--threshold=N] [--headline-only]",
     );
-    Deno.exit(2);
+    process.exit(2);
   }
 
-  const records: Record_[] = Deno.readTextFileSync(args[0])
+  const records: Record_[] = readFileSync(args[0], "utf8")
     .split("\n")
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line));
@@ -158,9 +164,10 @@ function main() {
         acc === null || Math.abs(r.pct!) > Math.abs(acc.pct!) ? r : acc,
       null,
     );
-  const worst = worstOf(
-    compared.filter((r) => r.tool === "Callgrind" && r.metric === "Ir"),
-  ) ?? worstOf(compared);
+  const worst =
+    worstOf(
+      compared.filter((r) => r.tool === "Callgrind" && r.metric === "Ir"),
+    ) ?? worstOf(compared);
   const stark = worst !== null && Math.abs(worst.pct!) >= threshold;
 
   const alloc = worstOf(
@@ -169,9 +176,8 @@ function main() {
         r.tool === "DHAT" && r.metric === "TotalBytes" && Math.abs(r.pct!) >= 1,
     ),
   );
-  const allocNote = alloc === null
-    ? ""
-    : `; bytes allocated ${pct(alloc.pct)} (DHAT)`;
+  const allocNote =
+    alloc === null ? "" : `; bytes allocated ${pct(alloc.pct)} (DHAT)`;
 
   if (compared.length === 0) {
     console.log(
