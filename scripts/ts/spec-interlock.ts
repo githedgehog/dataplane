@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 const join = (...parts: string[]) => parts.join("/").replaceAll(/\/+/g, "/");
-const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const REPO = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
 
 const IMPLEMENTATION = "CITATION";
 const TEST = "TEST";
@@ -694,7 +694,7 @@ async function main(): Promise<number> {
       "usage: spec-interlock.ts [--list] [--only <requirement>]... [--jobs N]",
     );
     console.log(
-      "  [--results <path>] records the verdicts as JSON for scripts/duvet-summary.ts",
+      "  [--results <path>] records the verdicts as JSON for scripts/ts/duvet-summary.ts",
     );
     console.log(
       "  results and the instrumented build are kept under target/spec-interlock; the build is",
