@@ -1,7 +1,9 @@
-#!/usr/bin/env -S deno run --allow-read --allow-run --allow-write
+#!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 
 const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
@@ -52,7 +54,8 @@ const EMPTY = (): Stats => ({
 
 function record(stats: Stats, status: Record<string, number | number[]>) {
   const spec = status.spec;
-  const complete = (spec === status.citation && spec === status.test) ||
+  const complete =
+    (spec === status.citation && spec === status.test) ||
     spec === status.implication;
   stats.total += 1;
   if (!status.incomplete && (complete || spec === status.exception)) {
@@ -73,11 +76,12 @@ const SUMMARY_SECTIONS: Record<string, string> = {
 async function summaryRequirements(id: string): Promise<number> {
   const section = SUMMARY_SECTIONS[id];
   if (!section) return 0;
-  const path = `${REPO}/.duvet/requirements/${
-    id.replace(/^https?:\/\//, "")
-  }/${section}.toml`;
+  const path = `${REPO}/.duvet/requirements/${id.replace(
+    /^https?:\/\//,
+    "",
+  )}/${section}.toml`;
   try {
-    const text = await Deno.readTextFile(path);
+    const text = await readText(path);
     return text.split("\n").filter((line) => line === "[[spec]]").length;
   } catch {
     return 0;
@@ -118,14 +122,35 @@ const VERDICT: Record<string, string> = {
   unsupported: "⚠️ unsupported",
 };
 
-async function run(cmd: string, args: string[]): Promise<number> {
-  const { code } = await new Deno.Command(cmd, {
-    args,
-    cwd: REPO,
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  return code;
+const readText = (path: string) => readFile(path, "utf8");
+
+/** Runs `cmd` in the repository, adding `env` to this process's environment. */
+function run(
+  cmd: string,
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: REPO,
+      env: { ...process.env, ...env },
+      // Nothing writes to a stdin pipe, so a command reading it would wait
+      // forever; give it end of file instead.
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    child.stderr.on("data", (b: Buffer) => err.push(b));
+    child.on("error", reject);
+    child.on("close", (code) =>
+      resolve({
+        code: code ?? 1,
+        stdout: Buffer.concat(out).toString(),
+        stderr: Buffer.concat(err).toString(),
+      }),
+    );
+  });
 }
 
 function parseArgs(argv: string[]) {
@@ -161,7 +186,7 @@ function parseArgs(argv: string[]) {
 }
 
 async function main(): Promise<number> {
-  const args = parseArgs(Deno.args);
+  const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log("usage: duvet-summary.ts [--results <path>] [--json <path>]");
     console.log(
@@ -172,11 +197,11 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (await run("duvet", ["report", "--json", args.json])) {
+  if ((await run("duvet", ["report", "--json", args.json])).code) {
     console.error("error: duvet report failed; nothing to summarise");
     return 1;
   }
-  const report: Report = JSON.parse(await Deno.readTextFile(args.json));
+  const report: Report = JSON.parse(await readText(args.json));
 
   const lines: string[] = [];
   const out = (line = "") => lines.push(line);
@@ -196,11 +221,12 @@ async function main(): Promise<number> {
       total[key] += stats[key];
     }
     rows.push(
-      `| [${
-        specName(id)
-      }](${id}) | ${stats.total} | ${stats.complete} | ${stats.citations} | ${stats.tests} | ${stats.todos} | ${stats.exceptions} | ${
-        bar(stats.complete, stats.total)
-      } |`,
+      `| [${specName(
+        id,
+      )}](${id}) | ${stats.total} | ${stats.complete} | ${stats.citations} | ${stats.tests} | ${stats.todos} | ${stats.exceptions} | ${bar(
+        stats.complete,
+        stats.total,
+      )} |`,
     );
   }
 
@@ -219,13 +245,14 @@ async function main(): Promise<number> {
   out("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
   rows.forEach(out);
   out(
-    `| **all** | **${total.total}** | **${total.complete}** | **${total.citations}** | **${total.tests}** | **${total.todos}** | **${total.exceptions}** | ${
-      bar(total.complete, total.total)
-    } |`,
+    `| **all** | **${total.total}** | **${total.complete}** | **${total.citations}** | **${total.tests}** | **${total.todos}** | **${total.exceptions}** | ${bar(
+      total.complete,
+      total.total,
+    )} |`,
   );
   out();
   if (restated) {
-    const share = (100 * restated / total.total).toFixed(0);
+    const share = ((100 * restated) / total.total).toFixed(0);
     out(
       `> ${restated} of the ${total.total} requirements above (${share}%) are the summary-section ` +
         `restatements. They are uncitable by convention -- the ` +
@@ -245,12 +272,10 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const recorded: Recorded[] = JSON.parse(
-    await Deno.readTextFile(args.results),
-  ).requirements ?? [];
-  const rank = (
-    r: Recorded,
-  ) => (r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1);
+  const recorded: Recorded[] =
+    JSON.parse(await readText(args.results)).requirements ?? [];
+  const rank = (r: Recorded) =>
+    r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
   recorded.sort((a, b) => rank(a) - rank(b) || a.index.localeCompare(b.index));
 
   const held = recorded.filter((r) => r.outcome === "held").length;
@@ -261,9 +286,9 @@ async function main(): Promise<number> {
   out("| Requirement | Implementation | Tests | Verdict |");
   out("| --- | --- | --- | --- |");
   for (const r of recorded) {
-    const where = `[${specName(r.spec)} §${
-      sectionName(r.section)
-    }](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
+    const where = `[${specName(r.spec)} §${sectionName(
+      r.section,
+    )}](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
     const code = r.implementations.map((i) => `\`${i}\``).join("<br>");
     const tests = r.tests.map((t) => `\`${t}\``).join("<br>");
     out(
@@ -277,9 +302,9 @@ async function main(): Promise<number> {
     if (r.outcome === "held" && !r.accepted.length) continue;
     if (!notes.length && !r.detail) continue;
     out(
-      `<details><summary>${specName(r.spec)} §${
-        sectionName(r.section)
-      } (requirement ${r.index}) -- ${
+      `<details><summary>${specName(r.spec)} §${sectionName(
+        r.section,
+      )} (requirement ${r.index}) -- ${
         VERDICT[r.outcome] ?? r.outcome
       }</summary>`,
     );
@@ -317,4 +342,4 @@ async function main(): Promise<number> {
   return 0;
 }
 
-if (import.meta.main) Deno.exit(await main());
+process.exitCode = await main();
