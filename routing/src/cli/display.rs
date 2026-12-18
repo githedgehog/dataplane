@@ -608,15 +608,32 @@ fn fmt_interface_addr_heading(f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
     )
 }
 fn fmt_interface_addresses(f: &mut std::fmt::Formatter<'_>, iface: &Interface) -> std::fmt::Result {
-    write!(
-        f,
-        "{}",
-        format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, "")
-    )?;
-    for ifaddr in &iface.addresses {
-        write!(f, " {ifaddr}")?;
+    // ifname and status are only shown for first address
+    for (n, address) in iface.addresses.iter().enumerate() {
+        if n == 0 {
+            writeln!(
+                f,
+                "{}",
+                format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, address)
+            )?;
+        } else {
+            writeln!(
+                f,
+                "{}",
+                format_args!(INTERFACE_ADDR_FMT!(), "", "", address)
+            )?;
+        }
     }
-    writeln!(f)
+
+    // show the interface if it has no address
+    if iface.addresses.is_empty() {
+        return writeln!(
+            f,
+            "{}",
+            format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, "")
+        );
+    }
+    Ok(())
 }
 impl Display for IfTableAddress<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
