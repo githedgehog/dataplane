@@ -685,6 +685,9 @@ mod test {
                 "--nocapture",
             ])
             .env(CHILD_TEST, name)
+            // Under TSan, supervisor signal tests can time out when the child
+            // inherits RUST_TEST_THREADS=1 from the fuzz wrapper.
+            .env_remove("RUST_TEST_THREADS")
             .output()
             .unwrap();
         assert!(

@@ -678,6 +678,9 @@ jobs:
         profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
         exclude:
           - profile: release
+          # The sanitizer jobs already run every test at `checked`, and its
+          # report would match the debug one region for region.
+          - profile: checked
           # Temporarily disabled: coverage/fuzz exhausts runner memory.
           - profile: fuzz
     steps:
