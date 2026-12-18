@@ -81,6 +81,11 @@ fuzz_plateau_min_runs := env("FUZZ_PLATEAU_MIN_RUNS", "16384")
 fuzz_calibration := env("FUZZ_CALIBRATION", "")
 fuzz_new_factor := env("FUZZ_NEW_FACTOR", "4")
 
+# After a campaign, each property's corpus is merged down to the inputs that
+# cover its features (scripts/fuzz-wrapper.sh). This bounds each merge; one
+# that runs out keeps the corpus as it was. 0 disables the merge.
+fuzz_merge_seconds := env("FUZZ_MERGE_SECONDS", "600")
+
 # whether to include default cargo features for this workspace (set to "false" to disable)
 default_features := "true"
 
@@ -1629,6 +1634,7 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
     export FUZZ_PLATEAU_MIN_RUNS="{{ fuzz_plateau_min_runs }}"
     export FUZZ_LIBFUZZER_FLAGS="-max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -plateau_doublings=${FUZZ_PLATEAU_DOUBLINGS} -plateau_min_runs=${FUZZ_PLATEAU_MIN_RUNS} -print_final_stats=1"
     export FUZZ_SECONDS="${seconds}"
+    export FUZZ_MERGE_SECONDS="{{ fuzz_merge_seconds }}"
 
     # Index the previous report by the wrapper's directory names. Only
     # extend budgets for new properties and those with findings. Without
@@ -1658,9 +1664,10 @@ fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
 
     echo "campaign:  ${campaign_root}/<binary>/<test>/{corpus,artifacts}"
 
-    # Allow ten extra minutes for seed replay and VM startup and shutdown.
+    # Allow ten extra minutes for seed replay and VM startup and shutdown,
+    # plus the corpus merge.
     # Pass the timeout via --tool-config-file because --config goes to Cargo.
-    declare -ri deadline=$(( longest + 600 ))
+    declare -ri deadline=$(( longest + 600 + {{ fuzz_merge_seconds }} ))
     declare tool_config
     tool_config="$(mktemp --suffix=.toml)"
     declare -r tool_config
