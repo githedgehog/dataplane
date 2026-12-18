@@ -1520,6 +1520,160 @@ coverage-archive package="tests.all" *args: (setup-roots)
     echo "html report: ${out}/html/index.html"
     exit "${test_status}"
 
+# Nix instruments Rust and native dependencies such as DPDK. Nextest runs
+# each property in its own process because Bolero exits after fuzzing.
+# The time budget applies per property.
+[doc("Fuzz a whole Nix-built archive under libFuzzer. See development/code/running-tests.md")]
+[script]
+fuzz-archive package="tests.all" time="60s" *args: (setup-roots)
+    {{ _just_debuggable_ }}
+    declare -r target="{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}"
+    just \
+        jobs="{{jobs}}" \
+        cores="{{cores}}" \
+        debug_justfile="{{debug_justfile}}" \
+        profile="{{profile}}" \
+        libc="{{libc}}" \
+        sanitize="{{sanitize}}" \
+        features="{{features}}" \
+        default_features="{{default_features}}" \
+        platform="{{platform}}" \
+        nightly="{{nightly}}" \
+        instrument=fuzz \
+        build "${target}"
+    # The fuzz profile excludes the only tests that need the gateway image.
+    unset DATAPLANE_TEST_GATEWAY_ROOTFS
+
+    declare -r root="$(pwd)"
+
+    # Make the count below see zero instead of a literal unmatched glob.
+    shopt -s nullglob
+    declare -ra archives=( "results/${target}"/*.tar.zst )
+    shopt -u nullglob
+    if [ "${#archives[@]}" -ne 1 ]; then
+        >&2 echo "::error::expected exactly one archive in results/${target}, found ${#archives[@]}"
+        exit 1
+    fi
+    declare -r archive="${archives[0]}"
+
+    # Plain archives have the same filename but run Bolero in random mode.
+    # Require the instrumentation stamp from default.nix.
+    declare -r stamp="results/${target}/instrumentation"
+    if [ ! -r "${stamp}" ]; then
+        >&2 echo "::error::${stamp} is missing; ${archive} was not built with instrument=fuzz"
+        exit 1
+    fi
+    if ! grep -qw fuzz "${stamp}"; then
+        >&2 echo "::error::${archive} was instrumented for '$(cat "${stamp}")', not fuzz"
+        exit 1
+    fi
+
+    # Convert common `just fuzz` durations to whole seconds for libFuzzer.
+    declare -r spelled="{{ time }}"
+    declare -i seconds
+    if [[ "${spelled}" =~ ^([0-9]+)(s|sec|secs|m|min|mins|h|hr|hrs)?$ ]]; then
+        declare -ri count="${BASH_REMATCH[1]}"
+        case "${BASH_REMATCH[2]}" in
+            h*) seconds=$(( count * 3600 )) ;;
+            m*) seconds=$(( count * 60 )) ;;
+            *)  seconds="${count}" ;;
+        esac
+    else
+        >&2 echo "::error::time '${spelled}' is not <n>[s|m|h]"
+        exit 1
+    fi
+    if [ "${seconds}" -le 0 ]; then
+        >&2 echo "::error::time '${spelled}' resolves to ${seconds} seconds"
+        exit 1
+    fi
+
+    # The nextest wrapper creates separate corpus and artifact directories
+    # for each property so slow tests avoid replaying unrelated inputs.
+    declare -r campaign_root="{{ fuzz_corpus_root }}/${target}"
+    mkdir -p "${campaign_root}"
+
+    # Bolero splits arguments on spaces without quoting. The wrapper
+    # sanitizes the test name, so check the root here.
+    case "${campaign_root}" in
+        *[[:space:]]*)
+            >&2 echo "::error::${campaign_root} contains whitespace; BOLERO_LIBFUZZER_ARGS cannot quote it"
+            exit 1
+            ;;
+    esac
+    export FUZZ_CAMPAIGN_ROOT="${campaign_root}"
+
+    # Let nextest handle parallelism. libFuzzer's -jobs and -fork would
+    # restart the test binary outside nextest's filter.
+    #
+    # `-print_final_stats=1` adds the executions, rate, peak RSS and slowest
+    # input to what scripts/fuzz-stats.ts reads back from each property's log.
+    export FUZZ_LIBFUZZER_FLAGS="-max_total_time=${seconds} -max_len={{ fuzz_max_input_length }} -len_control={{ fuzz_len_control }} -print_final_stats=1"
+
+    # VM tests need the same host paths as `just test`.
+    if [[ -e testroot && -e vmroot ]]; then
+        export N_VM_TEST_ROOT="${root}/testroot"
+        export N_VM_VM_ROOT="${root}/vmroot"
+    fi
+    cargo fetch --locked
+
+    echo "campaign:  ${campaign_root}/<binary>/<test>/{corpus,artifacts}"
+
+    # Allow ten extra minutes for seed replay and VM startup and shutdown.
+    # Pass the timeout via --tool-config-file because --config goes to Cargo.
+    declare -ri deadline=$(( seconds + 600 ))
+    declare tool_config
+    tool_config="$(mktemp --suffix=.toml)"
+    declare -r tool_config
+    trap 'rm -f "${tool_config}"' EXIT
+    printf '[profile.fuzz]\nslow-timeout = { period = "%ds", terminate-after = 1 }\n' "${deadline}" > "${tool_config}"
+
+    # List tests before running them so ci::fuzz-prune keeps inputs for
+    # tests skipped by an interrupted run. Match the wrapper's slug function.
+    cargo nextest list \
+        --profile fuzz \
+        --archive-file "${archive}" \
+        --workspace-remap "${root}" \
+        --message-format oneline \
+        | LC_ALL=C awk '{ b = $1; t = $2; gsub(/[^A-Za-z0-9_.-]/, "_", b); gsub(/[^A-Za-z0-9_.-]/, "_", t); print b "/" t }' \
+        > "${campaign_root}/.tests"
+
+    declare -i status=0
+    cargo nextest run \
+        --profile fuzz \
+        --tool-config-file "fuzz-archive:${tool_config}" \
+        --archive-file "${archive}" \
+        --workspace-remap "${root}" \
+        --no-tests pass \
+        {{ filter }} {{ args }} || status="$?"
+
+    # Discard logs for tests that never started libFuzzer unless they
+    # have saved inputs or artifacts.
+    declare test_dir
+    while IFS= read -r -d '' test_dir; do
+        if ! grep -q 'INFO: Seed:' "${test_dir}/stderr.log" 2>/dev/null \
+            && [ -z "$(find "${test_dir}" -mindepth 2 -type f -print -quit)" ]; then
+            rm -f "${test_dir}/stderr.log" "${test_dir}/stdout.log" "${test_dir}/id"
+        fi
+    done < <(find "${campaign_root}" -mindepth 2 -maxdepth 2 -type d -print0)
+    find "${campaign_root}" -mindepth 1 -type d -empty -delete
+
+    # Preserve nextest's exit status if reporting fails.
+    ./scripts/fuzz-stats.ts "${campaign_root}" || >&2 echo "::warning::fuzz-stats could not summarise ${campaign_root}"
+
+    # Exclude slow inputs from the list of failure reproducers.
+    declare -a findings=()
+    mapfile -t findings < <(find "${campaign_root}" -path '*/artifacts/*' -type f ! -name 'slow-unit-*' | sort)
+    if (( ${#findings[@]} > 0 )); then
+        printf 'reproducers (BOLERO_LIBFUZZER_ARGS=<file> <test binary> --exact <test>):\n'
+        printf '  %s\n' "${findings[@]}"
+    fi
+    exit "${status}"
+
+# Regenerate the report from the saved logs.
+[doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
+fuzz-stats package="tests.all" *args:
+    ./scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
+
 # Regenerate the dependency graph for the project
 [script]
 depgraph:

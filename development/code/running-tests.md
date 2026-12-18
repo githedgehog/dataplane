@@ -202,6 +202,62 @@ just fuzz 'some::module::tests::some_property' 10min -p some-package -j 60
 Each worker then writes a `fuzz-<n>.log` into the directory you ran from, rather than into
 the corpus directory. Those are gitignored too, and are only worth reading when a run reports a crash.
 
+### Fuzz a Nix test archive
+
+Use `just fuzz-archive` to fuzz the workspace, one package or a selection of tests.
+Nix builds the archive with `instrument=fuzz` so libFuzzer gets coverage feedback
+from Rust and native dependencies such as DPDK.
+
+```shell
+just fuzz-archive                 # Whole workspace, 60 seconds per property
+just fuzz-archive nat 10m         # One package, 10 minutes per property
+just fuzz-archive nat 10m -E 'test(~masquerade)'
+```
+
+Bolero exits the process when libFuzzer finishes. Nextest runs each test in its
+own process. Use nextest for parallelism. libFuzzer's `-jobs` and `-fork` restart
+the test binary without nextest's filter.
+
+> [!NOTE]
+> Use `just fuzz-archive` for fuzz archives. It checks the `instrumentation` file
+> beside the archive and supplies the `BOLERO_LIBFUZZER_ARGS` that each property
+> requires. Plain archives run Bolero in random mode.
+
+#### Time budgets
+
+The duration sets the libFuzzer budget for each property. Total runtime depends on
+parallelism, seed replay and VM startup.
+
+Nextest allows each test ten minutes beyond the fuzz budget for
+seed replay and VM startup and shutdown. For VM tests with `CorpusPolicy::Fuzz`,
+n-vm mounts the corpus and artifact directories writable in the guest and sets
+the VM deadline from the property's budget.
+
+#### Inputs and reports
+
+Each property reuses its own inputs under
+`.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
+replaying other tests' inputs. The adjacent `artifacts` directory holds crash
+inputs. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+
+The wrapper saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`.
+The recipe writes `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
+Run `just fuzz-stats [package]` to regenerate them from the logs. Nextest writes
+its JUnit report to `target/nextest/fuzz/junit.xml`.
+
+Each row records the execution rate, coverage growth, generator validity when
+available, corpus size and peak memory. The report flags slow runs, low generator
+validity, flat coverage and large late jumps. Coverage counters are shared across threads, so a late jump can come
+from a background task. The wrapper sets `RUST_TEST_THREADS=1` on the host and in
+guests to keep libtest's 60-second warning out of the counts.
+
+#### CI campaigns
+
+Add `ci:+fuzz/campaign` to a PR to run the `fuzz` job. It uploads crash inputs
+and the JUnit report as `fuzz-findings`. The weekly campaign on `main` seeds
+the shared corpus. Each PR saves its own inputs in a separate cache.
+See the [workflow guide](../../.github/workflows/README.md#fuzzing).
+
 ### Sanitizers
 
 `cargo bolero` builds with the `checked` profile and links [AddressSanitizer] unless told otherwise, so
