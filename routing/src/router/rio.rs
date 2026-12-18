@@ -1017,6 +1017,42 @@ mod tests {
 
     #[test]
     #[cfg_attr(emulated, ignore = "binds Unix domain sockets")]
+    fn the_cpi_stays_locked_until_a_config_is_applied() {
+        let rio = RunningRio::start();
+        let peer = CpiPeer::attach(&rio.dir);
+        let ctl = rio.handle.get_ctl_tx();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime to drive the ctl channel");
+
+        // a config that is not applied (e.g. it fails) releases its lock
+        runtime.block_on(async {
+            let guard = ctl.lock().await.expect("the cpi should lock");
+            drop(guard);
+            // let the guard send its unlock and wait until the router has processed it
+            tokio::task::yield_now().await;
+            ctl.get_frr_applied_config().await.unwrap();
+        });
+        peer.send(&CpiPeer::connect_request(1, 4242));
+        peer.expect_silence(Duration::from_secs(2));
+
+        // a config is applied while locked
+        runtime.block_on(async {
+            let guard = ctl.lock().await.expect("the cpi should lock");
+            ctl.configure(RouterConfig::new(1)).await.unwrap();
+            drop(guard);
+            tokio::task::yield_now().await;
+        });
+        let RpcMsg::Response(deferred) = peer.recv() else {
+            panic!("the cpi should be attended once a config is applied");
+        };
+        assert_eq!(deferred.seqn, 1);
+        assert_eq!(deferred.rescode, RpcResultCode::Ok);
+    }
+
+    #[test]
+    #[cfg_attr(emulated, ignore = "binds Unix domain sockets")]
     fn a_connect_over_the_cpi_socket_is_answered() {
         let rio = RunningRio::start();
         let peer = CpiPeer::attach(&rio.dir);

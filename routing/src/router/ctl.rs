@@ -209,6 +209,16 @@ fn handle_lock(rio: &mut Rio, lock: bool, reply_to: Option<RouterCtlReplyTx>) {
     }
 }
 
+/// Handle the release of a [`LockGuard`]. The CPI remains locked until a config has been
+/// successfully applied: FRR could otherwise refer to interfaces the router does not know yet.
+fn handle_guarded_unlock(rio: &mut Rio, db: &RoutingDb) {
+    if db.config.is_none() {
+        debug!("The CPI remains locked until a config is applied");
+        return;
+    }
+    handle_lock(rio, false, None);
+}
+
 /// Handle a configure request. This function applies the configuration that
 /// pertains to the router and that of FRR if provided.
 fn handle_configure(
@@ -397,7 +407,7 @@ pub(crate) fn handle_ctl_msg(rio: &mut Rio, db: &mut RoutingDb) {
         match rio.ctl_rx.try_recv() {
             Ok(RouterCtlMsg::Lock(reply_to)) => handle_lock(rio, true, Some(reply_to)),
             Ok(RouterCtlMsg::Unlock(reply_to)) => handle_lock(rio, false, Some(reply_to)),
-            Ok(RouterCtlMsg::GuardedUnlock) => handle_lock(rio, false, None),
+            Ok(RouterCtlMsg::GuardedUnlock) => handle_guarded_unlock(rio, db),
             Ok(RouterCtlMsg::Configure(config, reply_to)) => {
                 handle_configure(rio, config, db, reply_to);
             }
