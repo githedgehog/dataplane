@@ -178,6 +178,25 @@ let
     executable = false;
     destination = "/.clangd";
   };
+  # Read only the manifests so script edits do not rebuild the packages.
+  # Node's ES module resolver ignores NODE_PATH, so `just node-modules`
+  # links the result into scripts/ts/node_modules.
+  scripts-node-modules =
+    let
+      inherit (pkgs.pkgsBuildBuild) importNpmLock nodejs runCommand;
+      package = lib.importJSON ./scripts/ts/package.json;
+      packageLock = lib.importJSON ./scripts/ts/package-lock.json;
+      # Check the requested ranges before importNpmLock replaces them with store paths.
+      matchesLock = key: (package.${key} or { }) == (packageLock.packages."".${key} or { });
+      node-modules = importNpmLock.buildNodeModules { inherit nodejs package packageLock; };
+    in
+    assert lib.assertMsg (lib.all matchesLock [
+      "dependencies"
+      "devDependencies"
+      "optionalDependencies"
+      "peerDependencies"
+    ]) "scripts/ts/package-lock.json is out of date. Run `just npm-lock`.";
+    runCommand "scripts-node-modules" { } "ln -s ${node-modules}/node_modules $out";
   crane = import sources.crane { inherit pkgs; };
   craneLib = crane.craneLib.overrideToolchain pkgs.rust-toolchain;
   devroot = pkgs.symlinkJoin {
@@ -235,6 +254,7 @@ let
       shellcheck
       skopeo
       static-web-server
+      typescript
       valgrind
       wasmtime
       wget
@@ -2205,6 +2225,7 @@ in
     mk-initramfs
     package-list
     pkgs
+    scripts-node-modules
     sources
     src
     sysroot
