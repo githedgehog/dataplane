@@ -78,7 +78,6 @@ jobs:
       check_each: "${{ steps.check-each.outputs.value }}"
       test: "${{ steps.test.outputs.value }}"
       wasm: "${{ steps.wasm.outputs.value }}"
-      bolero_test_time_ms: "${{ steps.bolero-test-time.outputs.value }}"
     steps:
       - name: "Checkout"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -136,14 +135,6 @@ jobs:
         uses: *gate
         with:
           labels: "concurrency"
-
-      # Deep runs use four seconds; `none` selects the justfile defaults.
-      - id: "bolero-test-time"
-        uses: *gate
-        with:
-          labels: "fuzz"
-          on-value: "4000"
-          off-value: "none"
 
       - id: "check-each"
         uses: *gate
@@ -228,7 +219,6 @@ jobs:
       contents: "read"
     env: &ci-env
       USER: "runner"
-      BOLERO_RANDOM_TEST_TIME_MS: "${{ needs.plan.outputs.bolero_test_time_ms }}"
       # The `just` action runs under `set -u`, so this stays defined.
       JUST_VARS: ""
       # These runners are containers on bare metal talking to the host's
@@ -265,6 +255,18 @@ jobs:
         with:
           cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      # Replay what the fuzz campaigns found: each property's corpus counts
+      # against its own iteration budget (scripts/corpus-replay-wrapper.sh).
+      # Only fuzz.yml on main updates this cache. Keep the path and key
+      # prefix in sync with that workflow.
+      - &restore-fuzz-corpus
+        name: "restore fuzz corpus"
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: ".fuzz-corpus/tests.all/*/*/corpus"
+          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
+          restore-keys: "fuzz-corpus-v1-tests.all-"
 
       - name: "clippy"
         if: "${{ matrix.profile != 'debug' }}"
@@ -650,6 +652,7 @@ jobs:
     steps:
       - *checkout
       - *nix-setup
+      - *restore-fuzz-corpus
       - name: "test"
         uses: *just
         with:
@@ -671,12 +674,7 @@ jobs:
       - *nix-setup
       # Only fuzz.yml on main updates the shared caches. Keep both paths
       # and key prefixes in sync with that workflow.
-      - name: "restore fuzz corpus"
-        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
-        with:
-          path: ".fuzz-corpus/tests.all/*/*/corpus"
-          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
-          restore-keys: "fuzz-corpus-v1-tests.all-"
+      - *restore-fuzz-corpus
       # Give new properties and those with prior findings a longer budget.
       # A cache miss gives all properties the same budget.
       - name: "restore fuzz calibration"
@@ -754,6 +752,8 @@ jobs:
     steps:
       - *checkout
       - *nix-setup
+      # The coverage run replays every corpus input, not a sample.
+      - *restore-fuzz-corpus
 
       - name: "coverage-archive"
         uses: *just

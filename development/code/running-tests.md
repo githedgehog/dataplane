@@ -168,6 +168,29 @@ Incomplete samples may skip coverage assertions only when a valid time cap or a 
 Without either override, missing coverage fails even if generation rejected inputs.
 Full samples always enforce coverage.
 
+### Replaying fuzz corpora
+
+`just test`, `just test-each` and `just coverage-archive` replay the corpus a fuzz campaign
+kept for each property, from `.fuzz-corpus/tests.all` (set `FUZZ_REPLAY_ROOT` to another
+campaign, or to an empty string to replay none). A nextest wrapper,
+`scripts/corpus-replay-wrapper.sh`, points Bolero at the property's `corpus` directory
+through `BOLERO_CORPUS_DIRS`.
+
+By default replay takes at most half of the property's own budget: a property that asks
+for 64 iterations runs 64 inputs, up to 32 of them shuffled from its corpus, and a
+time-capped one replays only during the first half of its time. A run costs what it did
+without the corpus, generated inputs keep the other half, and successive runs work through
+a corpus larger than one budget. `just coverage-archive` sets `BOLERO_CORPUS_REPLAY=all`,
+which replays every input without a time limit.
+
+A fuzz corpus is chosen for coverage, not drawn from the generator's distribution, so
+statistics about a generator, such as the rates the generator-health checks assert, should
+count only generated inputs: `bolero::current_context()` names the file a replayed input
+came from.
+
+In CI the `test`, `sanitize` and `coverage` jobs restore the corpus that the nightly
+campaign on `main` saved.
+
 Using [libfuzzer](https://llvm.org/docs/LibFuzzer.html) or [afl](https://github.com/AFLplusplus/AFLplusplus) can
 change this.
 

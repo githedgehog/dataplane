@@ -49,8 +49,8 @@ sanitize := ""
 
 # Native runs use each property's duration or iteration count.
 # A time cap overrides `.with_test_time` and can truncate `.with_iterations`.
-# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime;
-# CI also requests this cap for deep runs. Explicit numeric values take precedence.
+# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime.
+# Explicit numeric values take precedence.
 # Empty or nonnumeric values select the defaults below.
 _bolero_test_time_ms := env("BOLERO_RANDOM_TEST_TIME_MS", "")
 export BOLERO_RANDOM_TEST_TIME_MS := if _bolero_test_time_ms =~ "^[0-9]+$" { _bolero_test_time_ms } else if sanitize != "" { "4000" } else if features != "" { "4000" } else if platform !~ "^x86-64" { "4000" } else { "" }
@@ -63,6 +63,9 @@ features := ""
 fuzz_max_input_length := env("FUZZ_MAX_INPUT_LENGTH", "65536")
 
 fuzz_corpus_root := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus")
+# The campaign whose corpora `test` and `coverage-archive` replay through
+# scripts/corpus-replay-wrapper.sh. Set it empty to replay none.
+fuzz_replay_root := env("FUZZ_REPLAY_ROOT", fuzz_corpus_root / "tests.all")
 
 fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
@@ -252,6 +255,7 @@ test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" 
     # `--locked` means every download is checksum-checked against Cargo.lock,
     # and a warm cache makes this a no-op.
     cargo fetch --locked
+    export FUZZ_REPLAY_ROOT="{{ fuzz_replay_root }}"
     # `--no-tests pass`: a single-package archive whose only test(s) are
     # `#[cfg_attr(emulated, ignore)]` (e.g. n-vm-macros' trybuild test under
     # cross) runs zero tests; treat that as success, matching `test-each`.
@@ -434,6 +438,7 @@ test-each *args: (setup-roots) (build "tests.pkg" args) (_test-gateway "tests.pk
     fi
     just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
     cargo fetch --locked
+    export FUZZ_REPLAY_ROOT="{{ fuzz_replay_root }}"
     declare -a fail=()
     for test_archive in results/tests.pkg*/*.tar.zst; do
         if ! cargo nextest run --archive-file "${test_archive}" --workspace-remap "$(pwd)" --no-tests pass; then
@@ -1441,6 +1446,10 @@ coverage-archive package="tests.all" *args: (setup-roots)
 
     # Nextest changes cwd; `%m` also pools compatible profiles across tests.
     export LLVM_PROFILE_FILE="${profraw}/cov-%m.profraw"
+    # Replay every input of each property's fuzz corpus, not only the ones
+    # that fit its iteration budget.
+    export FUZZ_REPLAY_ROOT="{{ fuzz_replay_root }}"
+    export BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}"
 
     # This recipe -- not `coverage` -- is what CI runs (`ci::coverage`), and it
     # runs the tests on the runner rather than in the nix sandbox, so the

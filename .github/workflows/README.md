@@ -232,6 +232,10 @@ and those with previous findings get 80 seconds each. Both workflows can
 stop a property early when edge coverage plateaus. They upload crash
 inputs and the JUnit report as the `fuzz-findings` artifact.
 
+The `test`, `sanitize` and `coverage` jobs in `dev.yml` also restore the
+corpus and replay it. The `test` and `sanitize` jobs spend at most half of
+each property's budget on it; the `coverage` job replays every input.
+
 #### Triggers
 
 - Sunday through Friday at 05:00 UTC, 120 seconds per property
