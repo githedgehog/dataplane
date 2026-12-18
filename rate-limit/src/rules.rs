@@ -8,7 +8,7 @@ use crate::counts::Counts;
 use crate::drops::Drops;
 use crate::ingress::IngressRules;
 use acl::table::Backend;
-use concurrency::slot::Slot;
+use concurrency::slot::{Slot, SlotGuard};
 use concurrency::sync::{Arc, Mutex};
 use config::ConfigError;
 use config::external::overlay::ValidatedOverlay;
@@ -524,7 +524,7 @@ impl<C> Clone for RateLimitReader<C> {
 impl<C> RateLimitReader<C> {
     /// Current configuration.
     #[must_use]
-    pub fn load(&self) -> Arc<RateLimits<C>> {
-        self.0.load_full()
+    pub fn load(&self) -> SlotGuard<RateLimits<C>> {
+        self.0.load()
     }
 }
