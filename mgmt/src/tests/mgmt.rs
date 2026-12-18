@@ -574,6 +574,7 @@ pub mod test {
         let (control_plane, _) = tokio::sync::watch::channel(ControlPlane::default());
         let processor_config = ConfigProcessorParams {
             router_ctl,
+            iftr_factory: router.get_iftabler_factory(),
             pipeline_data,
             flow_table,
             syn_proxy: syn_proxy::SynProxyControl::new(),

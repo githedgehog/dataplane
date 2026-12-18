@@ -51,7 +51,7 @@ use traffic_control::ControlPlane;
 
 use net::interface::Interface;
 use net::interface::display::MultiIndexInterfaceMapView;
-use routing::{FrrAppliedConfig, RouterConfig, RouterCtlSender};
+use routing::{FrrAppliedConfig, IfTableReaderFactory, RouterConfig, RouterCtlSender};
 
 use stats::VpcMapName;
 use stats::VpcStatsStore;
@@ -85,6 +85,9 @@ pub(crate) struct ConfigProcessor {
 pub struct ConfigProcessorParams {
     // channel to router
     pub router_ctl: RouterCtlSender,
+
+    // access the interface table (a factory so that multiple threads can access it)
+    pub iftr_factory: IfTableReaderFactory,
 
     // access data associated to pipeline
     pub pipeline_data: Arc<PipelineData>,

@@ -1089,6 +1089,7 @@ pub fn main() {
                     .collect(),
                 processor_params: ConfigProcessorParams {
                     router_ctl: setup.router.get_ctl_tx(),
+                    iftr_factory: setup.router.get_iftabler_factory(),
                     pipeline_data,
                     flow_table: setup.flow_table,
                     syn_proxy: setup.syn_proxy,
