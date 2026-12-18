@@ -55,7 +55,7 @@ the other.
 Annotating the normative copy is the convention here, so the summary copies stay uncited forever.
 That is the "permanent floor" note `just duvet-summary` prints under its table — 49 of the 121 requirements currently
 counted are restatements, so the headline percentage can never reach 100%.
-`scripts/duvet-summary.ts` hard-codes which section of each specification is the summary one.
+`scripts/ts/duvet-summary.ts` hard-codes which section of each specification is the summary one.
 
 ## Routine maintenance
 
@@ -143,7 +143,7 @@ nix-shell --run "just duvet-summary --results /tmp/i.json"             # verdict
 ```
 
 It is mutation testing, so it is far too slow for ordinary CI; run it when adding or changing a `type=test` citation.
-Survivors judged equivalent are recorded, with the reasoning, in the `ACCEPTED` list in `scripts/spec-interlock.ts`.
+Survivors judged equivalent are recorded, with the reasoning, in the `ACCEPTED` list in `scripts/ts/spec-interlock.ts`.
 
 [BCP]: https://www.rfc-editor.org/rfc/rfc2026#section-5
 [duvet]: https://awslabs.github.io/duvet/

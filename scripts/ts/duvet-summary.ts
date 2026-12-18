@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
-const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const REPO = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
 
 interface Report {
   specifications: Record<string, { requirements: number[] }>;
@@ -329,7 +329,9 @@ async function main(): Promise<number> {
       r.tolerated,
     );
     if (r.accepted.length) {
-      out("Accepted, with the reason recorded in `scripts/spec-interlock.ts`:");
+      out(
+        "Accepted, with the reason recorded in `scripts/ts/spec-interlock.ts`:",
+      );
       out();
       for (const a of r.accepted) out(`- \`${a.mutant}\` -- ${a.reason}`);
       out();

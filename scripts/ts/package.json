@@ -1,0 +1,8 @@
+{
+  "name": "dataplane-scripts",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "~24.19.5"
+  }
+}
