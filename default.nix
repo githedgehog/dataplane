@@ -188,7 +188,16 @@ let
       packageLock = lib.importJSON ./scripts/ts/package-lock.json;
       # Check the requested ranges before importNpmLock replaces them with store paths.
       matchesLock = key: (package.${key} or { }) == (packageLock.packages."".${key} or { });
-      node-modules = importNpmLock.buildNodeModules { inherit nodejs package packageLock; };
+      node-modules = importNpmLock.buildNodeModules {
+        inherit nodejs package packageLock;
+        # dax's shell reports a child killed by a signal it did not send as
+        # exit 0. Count any signal as a failure. Remove once upstream does.
+        derivationArgs.postInstall = ''
+          substituteInPlace $out/node_modules/@jsr/david__shell/src/spawn.js --replace-fail \
+            'child.on("exit", (code)=>{' \
+            'child.on("exit", (code, signal)=>{ receivedSignal ??= signal;'
+        '';
+      };
     in
     assert lib.assertMsg (lib.all matchesLock [
       "dependencies"
