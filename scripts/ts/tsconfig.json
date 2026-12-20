@@ -10,7 +10,9 @@
     // Reject syntax that requires JavaScript generation.
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
+    // Node needs the extension on relative imports (`./lib/run.ts`).
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["*.ts"]
+  "include": ["**/*.ts"]
 }

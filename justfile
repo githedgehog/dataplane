@@ -1081,7 +1081,7 @@ _ts when="if-stale":
     {{ _just_debuggable_ }}
     declare -r stamp_file="results/.ts-stamp"
     declare stamp
-    stamp="$(cat scripts/ts/package.json scripts/ts/package-lock.json npins/sources.json default.nix | sha256sum)"
+    stamp="$(cat scripts/ts/package.json scripts/ts/package-lock.json scripts/ts/.npmrc npins/sources.json default.nix | sha256sum)"
     if [[ "{{ when }}" != "always" && -x {{ _node }} && -d scripts/ts/node_modules ]] \
         && [[ "$(cat "${stamp_file}" 2>/dev/null)" == "${stamp}" ]]; then
       exit 0
@@ -1106,6 +1106,8 @@ npm-lock *args:
     if [[ -f scripts/ts/package-lock.json ]]; then
       cp scripts/ts/package-lock.json "${tmp}/"
     fi
+    # .npmrc maps the @jsr scope to JSR's npm registry.
+    cp scripts/ts/.npmrc "${tmp}/"
     (cd "${tmp}" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund "$@")
     cp "${tmp}"/package{,-lock}.json scripts/ts/
     just node-modules

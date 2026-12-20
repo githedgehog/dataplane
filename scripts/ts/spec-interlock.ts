@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
+import { $, REPO } from "./lib/run.ts";
+
+/** Runs `cmd` in the repository with `env` added, capturing its output. */
+const run = (
+  cmd: string,
+  args: readonly string[],
+  env: Record<string, string> = {},
+) => $`${cmd} ${args}`.env(env).quiet().noThrow();
+
 const join = (...parts: string[]) => parts.join("/").replaceAll(/\/+/g, "/");
-const REPO = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
 
 const IMPLEMENTATION = "CITATION";
 const TEST = "TEST";
@@ -111,35 +118,6 @@ interface Report {
 }
 
 const readText = (path: string) => readFile(path, "utf8");
-
-/** Runs `cmd` in the repository, adding `env` to this process's environment. */
-function run(
-  cmd: string,
-  args: string[],
-  env: Record<string, string> = {},
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      cwd: REPO,
-      env: { ...process.env, ...env },
-      // Nothing writes to a stdin pipe, so a command reading it would wait
-      // forever; give it end of file instead.
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => err.push(b));
-    child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({
-        code: code ?? 1,
-        stdout: Buffer.concat(out).toString(),
-        stderr: Buffer.concat(err).toString(),
-      }),
-    );
-  });
-}
 
 async function lineCounts(
   pkg: string,
