@@ -257,6 +257,7 @@ let
       oras
       pinact
       pkg-config
+      prettier
       python3Packages.pyflakes
       qemu-user
       rust-toolchain
