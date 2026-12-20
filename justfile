@@ -1112,6 +1112,14 @@ npm-lock *args:
     cp "${tmp}"/package{,-lock}.json scripts/ts/
     just node-modules
 
+[doc("Type-check, test and check formatting of TypeScript scripts")]
+[script]
+lint-ts: _ts
+    {{ _just_debuggable_ }}
+    tsc -p scripts/ts
+    {{ _node }} --test 'scripts/ts/**/*.test.ts'
+    prettier --check scripts/ts
+
 # Cargo skips unit tests in targets with `test = false`. Scan their source
 # directories for common test attributes and Bolero checks.
 [script]
@@ -1262,7 +1270,7 @@ markdownlint *args:
 license-headers:
     {{ _just_debuggable_ }}
     declare -i res=0
-    for f in $(git ls-files '*.rs' '*.sh' justfile); do
+    for f in $(git ls-files '*.rs' '*.sh' '*.ts' justfile); do
         if ! head "${f}" | grep -wq 'SPDX'; then
             echo "::error::Missing SPDX license header in file ${f}"
             res=1
@@ -1307,6 +1315,7 @@ lint: \
     (actionlint) \
     (markdownlint) \
     (nixfmt) \
+    (lint-ts) \
     (check-lint-wiring) \
     (check-test-targets) \
     (check-push-filter) \
