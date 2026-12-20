@@ -263,7 +263,7 @@ tokio-util = { version = "0.7.20", default-features = false, features = [] }
 tokio-vsock = { version = "0.7.3", default-features = false, features = [] }
 tracing = { version = "0.1.45", default-features = false, features = ["release_max_level_debug"] }
 tracing-error = { version = "0.2.1", default-features = false, features = [] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = [] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = [] }
 tracing-test = { version = "0.2.6", default-features = false, features = [] }
 # Held at 1.0.122: 1.0.123 copies the workspace [profile] tables into its generated manifest via serde_json::Value,
 # and with serde_json's `arbitrary_precision` (enabled by dataplane-config) unified into the test build, integers such as
