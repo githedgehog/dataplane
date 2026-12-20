@@ -197,6 +197,22 @@ _nix_feature_args := \
 [private]
 _nix_tag_args := "--argstr tag " + quote(version)
 
+# Pass the justfile's derived settings to TypeScript.
+[private]
+_ts_settings := \
+    "--profile=" + quote(profile) \
+    + " --sanitize=" + quote(sanitize) \
+    + " --instrument=" + quote(instrument) \
+    + " --libc=" + quote(libc) \
+    + " --kernel=" + quote(kernel) \
+    + " --platform=" + quote(platform) \
+    + " --features=" + quote(features) \
+    + " --default-features=" + quote(default_features) \
+    + " --nightly=" + quote(nightly) \
+    + " --tag=" + quote(version) \
+    + " --jobs=" + quote(jobs) \
+    + " --cores=" + quote(cores)
+
 # Build a nix derivation with standard build arguments
 [script]
 build target="containers.dataplane" *args:
