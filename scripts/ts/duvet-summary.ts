@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
-const REPO = new URL("../..", import.meta.url).pathname.replace(/\/$/, "");
+import { $, REPO } from "./lib/run.ts";
 
 interface Report {
   specifications: Record<string, { requirements: number[] }>;
@@ -124,35 +123,6 @@ const VERDICT: Record<string, string> = {
 
 const readText = (path: string) => readFile(path, "utf8");
 
-/** Runs `cmd` in the repository, adding `env` to this process's environment. */
-function run(
-  cmd: string,
-  args: string[],
-  env: Record<string, string> = {},
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      cwd: REPO,
-      env: { ...process.env, ...env },
-      // Nothing writes to a stdin pipe, so a command reading it would wait
-      // forever; give it end of file instead.
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => err.push(b));
-    child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({
-        code: code ?? 1,
-        stdout: Buffer.concat(out).toString(),
-        stderr: Buffer.concat(err).toString(),
-      }),
-    );
-  });
-}
-
 function parseArgs(argv: string[]) {
   // Keep output in this checkout to avoid collisions between concurrent CI jobs
   // sharing the runner's /tmp.
@@ -197,7 +167,7 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if ((await run("duvet", ["report", "--json", args.json])).code) {
+  if ((await $`duvet report --json ${args.json}`.quiet().noThrow()).code) {
     console.error("error: duvet report failed; nothing to summarise");
     return 1;
   }
