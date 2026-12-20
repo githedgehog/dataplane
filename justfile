@@ -214,22 +214,8 @@ _ts_settings := \
     + " --cores=" + quote(cores)
 
 # Build a nix derivation with standard build arguments
-[script]
-build target="containers.dataplane" *args:
-    {{ _just_debuggable_ }}
-    mkdir -p results
-    declare -r target="{{target}}"
-    nix build -f default.nix "${target}" \
-      {{ _nix_args }} \
-      {{ _nix_feature_args }} \
-      {{ _nix_tag_args }} \
-      --print-build-logs \
-      --show-trace \
-      --out-link "results/${target}" \
-      --max-jobs "{{jobs}}" \
-      --cores "{{cores}}" \
-      --keep-failed \
-      {{ args }}
+build target="containers.dataplane" *args: _ts
+    @{{ _node }} scripts/ts/bin/build.ts {{ _ts_settings }} -- {{ quote(target) }} {{ args }}
 
 # run formatters for the code used in this project
 [script]
