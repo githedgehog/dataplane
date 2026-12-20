@@ -257,16 +257,16 @@
     },
     "flatcar-pxe-image": {
       "type": "Url",
-      "url": "https://flatcar.cdn.cncf.io/stable/amd64-usr/4757.2.4/flatcar_production_pxe_image.cpio.gz",
+      "url": "https://flatcar.cdn.cncf.io/stable/amd64-usr/4757.2.6/flatcar_production_pxe_image.cpio.gz",
       "unpack": false,
-      "hash": "sha256-IXY5n3mulOxEx6ofbDHIIA/+w1oCvgMaqD97dBGEsqQ=",
+      "hash": "sha256-dQYqq49Xtj5GImz/S/1XimJQLqVwCiZrIGl3yri8nx8=",
       "frozen": true
     },
     "flatcar-vmlinuz": {
       "type": "Url",
-      "url": "https://flatcar.cdn.cncf.io/stable/amd64-usr/4757.2.4/flatcar_production_pxe.vmlinuz",
+      "url": "https://flatcar.cdn.cncf.io/stable/amd64-usr/4757.2.6/flatcar_production_pxe.vmlinuz",
       "unpack": false,
-      "hash": "sha256-KBqR4cgFH586mhQKXoMe85gkKGmGlBrdhu2w0pQlZXc=",
+      "hash": "sha256-byb9GEm1u6okfMW5Ev7ohzVKOkwBl7Z1RUsFUsKVUt8=",
       "frozen": true
     },
     "frr": {
@@ -345,9 +345,9 @@
     },
     "linux-fancy": {
       "type": "Url",
-      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.69.tar.xz",
       "unpack": true,
-      "hash": "sha256-mU4nAUBsOUKwnsvt0Vs68palO6I9PfqCWHZCf79IC3E=",
+      "hash": "sha256-Y09CS8ypj+zLrbkvoZgIPWpd/crEhjk5y5jRmDN2Stc=",
       "frozen": true
     },
     "mermaid": {
@@ -361,17 +361,17 @@
       "version_upper_bound": null,
       "release_prefix": "mermaid@",
       "submodules": false,
-      "version": "mermaid@12.4.1",
-      "revision": "e010c37358fd1df74777fd093e60168ec98a1c2e",
-      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@12.4.1",
-      "hash": "sha256-BkYPjzGEixf9ya8vZ7Li7lAmujvyzPVNDulEYXuLrw4="
+      "version": "mermaid@13.0.0",
+      "revision": "eb57f67a27a732e77210445999e5228cacbe2e6c",
+      "url": "https://api.github.com/repos/mermaid-js/mermaid/tarball/refs/tags/mermaid@13.0.0",
+      "hash": "sha256-sfYRhjhkD7gkCs+rXjMQB8jGTs/7hiA2mEXSbAcr5Gw="
     },
     "nixpkgs": {
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1140914.5845f98838c9/nixexprs.tar.xz",
-      "hash": "sha256-xAEEzGwcA8fmOi+Ru9FYV3NxOk5dY4TaR9F99weRPB4="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1144026.1e69be93f906/nixexprs.tar.xz",
+      "hash": "sha256-TqYGLvvevR9E1EF4SG3Juq2yTNZ3bhzbSDR5BchNoX4="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "8bf320a9568845b76e7a7c1638131d8c6b2dbade",
-      "url": "https://github.com/linux-rdma/perftest/archive/8bf320a9568845b76e7a7c1638131d8c6b2dbade.tar.gz",
-      "hash": "sha256-2Fov+kTQyIRxoIjRwDbfRXdZV0Xna4Q5YtBEeGER+gE="
+      "revision": "820c15302f1604d9db1b1e66f3c1c901341889bc",
+      "url": "https://github.com/linux-rdma/perftest/archive/820c15302f1604d9db1b1e66f3c1c901341889bc.tar.gz",
+      "hash": "sha256-ih83qm5AnPPSKRBkvXjHi1utWn8F4CcLhtMLJ4oUnZA="
     },
     "rdma-core": {
       "type": "Git",
@@ -441,9 +441,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "620b6d10bec8609fc1978eeab96076a56cbf8221",
-      "url": "https://github.com/oxalica/rust-overlay/archive/620b6d10bec8609fc1978eeab96076a56cbf8221.tar.gz",
-      "hash": "sha256-1UCh4V8vr2l/OrYeVgwVdDHORYG0XsY0PHi1rqJRqpg="
+      "revision": "de366177c8e99842f0abb5cc74fcff8dadda5e9e",
+      "url": "https://github.com/oxalica/rust-overlay/archive/de366177c8e99842f0abb5cc74fcff8dadda5e9e.tar.gz",
+      "hash": "sha256-gPhZtT84P9Pfr4iiGoQPn3jgxgXrdl/mejqc9wBjgiU="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
