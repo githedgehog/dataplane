@@ -25,8 +25,13 @@ If you need to [handle an error][error], follow the guidelines.
 
 See [testing instructions](./running-tests.md)
 
+## Tooling scripts
+
+See [TypeScript scripts] for the logic behind `just` recipes.
+
 [avoid-global-reasoning]: ./avoid-global-reasoning.md
 [property-based tests]: ./property-testing.md
 [duvet]: ./spec-compliance.md
 [benchmarking]: ./benchmarking.md
 [error]: ./error-handling.md
+[TypeScript scripts]: ./scripts.md
