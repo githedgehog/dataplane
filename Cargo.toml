@@ -99,7 +99,7 @@ dpdk = { path = "./dpdk", package = "dataplane-dpdk", features = [] }
 dpdk-sys = { path = "./dpdk-sys", package = "dataplane-dpdk-sys", features = [] }
 dpdk-sysroot-helper = { path = "./dpdk-sysroot-helper", package = "dataplane-dpdk-sysroot-helper", features = [] }
 dpdk-test-macros = { path = "./dpdk-test-macros", package = "dataplane-dpdk-test-macros", features = [] }
-dplane-rpc = { git = "https://github.com/githedgehog/dplane-rpc.git", branch = "hh-master-10.7", features = [] }
+dplane-rpc = { git = "https://github.com/githedgehog/dplane-rpc.git", rev = "45e04e8a5a3d658f384fe1cd0bb1342c1122ab54", features = [] }
 errno = { path = "./errno", package = "dataplane-errno", features = [] }
 fixed-size = { path = "./fixed-size", package = "dataplane-fixed-size", features = [] }
 flow-entry = { path = "./flow-entry", package = "dataplane-flow-entry", features = [] }
@@ -177,7 +177,7 @@ derive_builder = { version = "0.20.2", default-features = false, features = [] }
 doxygen-bindgen = { version = "0.1.4", default-features = false, features = [] }
 etherparse = { version = "0.21.1", default-features = false, features = [] }
 findshlibs = { version = "0.10.2", default-features = false, features = [] }
-fixin = { git = "https://github.com/githedgehog/fixin", branch = "main", features = [] }
+fixin = { git = "https://github.com/githedgehog/fixin", rev = "a78026e22fb64c695414e09b078a20bd576c042b", features = [] }
 futures = { version = "0.3.34", default-features = false, features = [] }
 futures-util = { version = "0.3.34", default-features = false, features = [] }
 gungraun = { version = "0.20.1" }
@@ -231,9 +231,9 @@ regex = { version = "1.13.2", default-features = false, features = [] }
 rkyv = { version = "0.8.18", default-features = false, features = [] }
 roaring = { version = "0.12.0", default-features = false, features = [] }
 # Devlink reload accepts a namespace descriptor for moving mlx5 devices.
-devlink = { git = "https://github.com/githedgehog/devlink.git", branch = "main", default-features = false, features = ["tokio_socket"] }
-rtnetlink = { git = "https://github.com/githedgehog/rtnetlink.git", branch = "hh/tc-actions5", default-features = false, features = [] }
-ethtool2 = { git = "https://github.com/githedgehog/ethtool2.git", branch = "main", default-features = false, features = ["tokio_socket"] }
+devlink = { git = "https://github.com/githedgehog/devlink.git", rev = "11bb53b4a60fe1fbc206b5f48e65ec8127a47216", default-features = false, features = ["tokio_socket"] }
+rtnetlink = { git = "https://github.com/githedgehog/rtnetlink.git", rev = "93f43a949f83d771d6635acc80d83b24587555d9", default-features = false, features = [] }
+ethtool2 = { git = "https://github.com/githedgehog/ethtool2.git", rev = "4138b66a334e17e145bcff89edd0b5133a03f645", default-features = false, features = ["tokio_socket"] }
 rustls = { version = "0.23.49", default-features = false, features = [] }
 schemars = { version = "1", default-features = false, features = [] }
 serde = { version = "1.0.230", default-features = false, features = [] }
@@ -320,6 +320,26 @@ overflow-checks = true
 codegen-units = 8
 # No LTO, to match the linker flags of the `checked` profile in `nix/profiles.nix`.
 lto = false
+
+# Git dependencies are pinned by `rev`, never by `branch`. Nix takes each one's hash from the frozen npins pin
+# `crate-<repo>` at the same revision (`cargoGitOutputHashes` in default.nix), and a `branch` dependency lets any
+# `cargo update` (the weekly bump included) move Cargo.lock to the branch head and away from the pin.
+# This table names the branch each pin follows; `scripts/gen-pins.sh` reads it, since a `rev` source in Cargo.lock
+# does not record one. To move a dependency to its branch head:
+#   npins update --frozen crate-<repo>
+#   then set every `rev` for that repository in this file to the pin's new `revision` and run `cargo update -w`.
+# Not covered: git dependencies of our forks (netlink-packet-{route,devlink,ethtool}, via rtnetlink, devlink and
+# ethtool2) are named by branch in the forks' manifests, and Cargo refuses a `[patch]` to the same repository, so
+# `cargo update` can still move those. Fixing that takes `rev` in the forks.
+[workspace.metadata.git-branches]
+bolero = "hh/v0.14.0"
+devlink = "main"
+dplane-rpc = "hh-master-10.7"
+ethtool2 = "main"
+fixin = "main"
+left-right = "hh/shuttle"
+rtnetlink = "hh/tc-actions5"
+stacker = "psm-0.1.24-miri"
 
 # Some packages have either hardware or os level interactions which make them impossible to test on miri or use in wasm
 # We encode exclusions for our wasm and miri builds into the metadata here.
@@ -581,21 +601,21 @@ wasm = false # miss
 [patch.crates-io]
 # The hh/shuttle fork makes WriteHandle::wait yield to Shuttle. Without it, the writer's
 # sched_yield loop blocks the scheduler thread, preventing the reader from releasing its epoch.
-left-right = { git = "https://github.com/githedgehog/left-right.git", branch = "hh/shuttle" }
+left-right = { git = "https://github.com/githedgehog/left-right.git", rev = "8e8d1eaef4f22220ac115e551541967c706b361f" }
 # The githedgehog fork of bolero, road-tested here before any of it goes upstream: the
 # honggfuzz re-vendor and fixes, afl fixes, and the libafl engine. 0.14.0 is not published.
-# Cargo.lock pins the commit; `cargo update -p bolero` moves to the branch head.
-bolero = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-afl = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-engine = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-generator = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-kani = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
-bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", branch = "hh/v0.14.0" }
+# Follows hh/v0.14.0 (see `[workspace.metadata.git-branches]`); all nine `rev`s move together.
+bolero = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-afl = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-engine = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-generator = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-kani = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
 # pest pins psm = "=0.1.24", one release before upstream taught psm's build script to skip
 # its assembly under Miri (rust-lang/stacker@4045bf9). Without that, cross-target Miri
 # runs try to assemble the target's .s file with the host toolchain. The psm-0.1.24-miri
 # branch is 0.1.24 plus that backport; drop this once pest relaxes the pin.
-psm = { git = "https://github.com/githedgehog/stacker.git", branch = "psm-0.1.24-miri" }
+psm = { git = "https://github.com/githedgehog/stacker.git", rev = "d6ac3abdb7d902e957e9f78232cc11323e3d4137" }

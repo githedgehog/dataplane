@@ -864,7 +864,9 @@ let
         else if matching == { } then
           throw ''
             Cargo.lock locks ${owner}/${repo} at ${rev}, but no npins pin has that revision.
-            If the pin exists and `cargo update` moved the lock to the branch head, move the pin too:
+            If Cargo.toml names ${repo} by `branch`, name it by `rev` and record the branch in
+            `[workspace.metadata.git-branches]`, so `cargo update` cannot move the lock again.
+            If the pin exists and should move to that revision too:
               npins update --frozen crate-${repo}
             Otherwise pin the locked revision:
               npins add github ${owner} ${repo} --branch <branch> --at ${rev} --name crate-${repo} --frozen''

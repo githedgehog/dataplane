@@ -533,7 +533,7 @@ checksum = "b1b08cb4ecbb540b940016b0a0f35b7e48ab0cc372ab88150c351de4cc469959"
 [[package]]
 name = "bolero"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-afl",
  "bolero-engine",
@@ -549,7 +549,7 @@ dependencies = [
 [[package]]
 name = "bolero-afl"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-engine",
  "cc",
@@ -558,7 +558,7 @@ dependencies = [
 [[package]]
 name = "bolero-engine"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "anyhow",
  "bolero-generator",
@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "bolero-generator"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-generator-derive",
  "either",
@@ -583,7 +583,7 @@ dependencies = [
 [[package]]
 name = "bolero-generator-derive"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "indexmap",
  "proc-macro-crate",
@@ -595,7 +595,7 @@ dependencies = [
 [[package]]
 name = "bolero-honggfuzz"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-engine",
 ]
@@ -603,7 +603,7 @@ dependencies = [
 [[package]]
 name = "bolero-kani"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-engine",
 ]
@@ -611,7 +611,7 @@ dependencies = [
 [[package]]
 name = "bolero-libafl"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-engine",
  "libafl",
@@ -622,7 +622,7 @@ dependencies = [
 [[package]]
 name = "bolero-libfuzzer"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?branch=hh%2Fv0.14.0#0027b5c5495c9f321fdc69554c0e5bfbbcab8569"
+source = "git+https://github.com/githedgehog/bolero.git?rev=444c8b957d17b610ce0b56b1492e5f234a4df53d#444c8b957d17b610ce0b56b1492e5f234a4df53d"
 dependencies = [
  "bolero-engine",
  "cc",
@@ -2499,7 +2499,7 @@ dependencies = [
 [[package]]
 name = "devlink"
 version = "0.1.0"
-source = "git+https://github.com/githedgehog/devlink.git?branch=main#11bb53b4a60fe1fbc206b5f48e65ec8127a47216"
+source = "git+https://github.com/githedgehog/devlink.git?rev=11bb53b4a60fe1fbc206b5f48e65ec8127a47216#11bb53b4a60fe1fbc206b5f48e65ec8127a47216"
 dependencies = [
  "futures",
  "genetlink",
@@ -2582,7 +2582,7 @@ dependencies = [
 [[package]]
 name = "dplane-rpc"
 version = "2.0.0"
-source = "git+https://github.com/githedgehog/dplane-rpc.git?branch=hh-master-10.7#45e04e8a5a3d658f384fe1cd0bb1342c1122ab54"
+source = "git+https://github.com/githedgehog/dplane-rpc.git?rev=45e04e8a5a3d658f384fe1cd0bb1342c1122ab54#45e04e8a5a3d658f384fe1cd0bb1342c1122ab54"
 dependencies = [
  "bytes",
  "cbindgen",
@@ -2754,7 +2754,7 @@ dependencies = [
 [[package]]
 name = "ethtool2"
 version = "0.1.0"
-source = "git+https://github.com/githedgehog/ethtool2.git?branch=main#4138b66a334e17e145bcff89edd0b5133a03f645"
+source = "git+https://github.com/githedgehog/ethtool2.git?rev=4138b66a334e17e145bcff89edd0b5133a03f645#4138b66a334e17e145bcff89edd0b5133a03f645"
 dependencies = [
  "futures",
  "genetlink",
@@ -2919,7 +2919,7 @@ dependencies = [
 [[package]]
 name = "fixin"
 version = "0.0.1"
-source = "git+https://github.com/githedgehog/fixin?branch=main#a78026e22fb64c695414e09b078a20bd576c042b"
+source = "git+https://github.com/githedgehog/fixin?rev=a78026e22fb64c695414e09b078a20bd576c042b#a78026e22fb64c695414e09b078a20bd576c042b"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -4087,7 +4087,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "left-right"
 version = "0.11.8"
-source = "git+https://github.com/githedgehog/left-right.git?branch=hh%2Fshuttle#8e8d1eaef4f22220ac115e551541967c706b361f"
+source = "git+https://github.com/githedgehog/left-right.git?rev=8e8d1eaef4f22220ac115e551541967c706b361f#8e8d1eaef4f22220ac115e551541967c706b361f"
 dependencies = [
  "crossbeam-utils",
  "loom",
@@ -5551,7 +5551,7 @@ dependencies = [
 [[package]]
 name = "psm"
 version = "0.1.24"
-source = "git+https://github.com/githedgehog/stacker.git?branch=psm-0.1.24-miri#d6ac3abdb7d902e957e9f78232cc11323e3d4137"
+source = "git+https://github.com/githedgehog/stacker.git?rev=d6ac3abdb7d902e957e9f78232cc11323e3d4137#d6ac3abdb7d902e957e9f78232cc11323e3d4137"
 dependencies = [
  "cc",
 ]
@@ -5976,7 +5976,7 @@ dependencies = [
 [[package]]
 name = "rtnetlink"
 version = "0.23.0"
-source = "git+https://github.com/githedgehog/rtnetlink.git?branch=hh%2Ftc-actions5#93f43a949f83d771d6635acc80d83b24587555d9"
+source = "git+https://github.com/githedgehog/rtnetlink.git?rev=93f43a949f83d771d6635acc80d83b24587555d9#93f43a949f83d771d6635acc80d83b24587555d9"
 dependencies = [
  "futures-channel",
  "futures-util",
