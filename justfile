@@ -176,6 +176,27 @@ docker_sock := "/var/run/docker.sock"
 # so rpaths in the guest are unaffected.
 n_vm_host_share := env("N_VM_HOST_SHARE_DIR", "")
 
+# Shared default.nix arguments for build, setup-roots and shell.
+# quote() escapes each value, so interpolate these variables unquoted.
+#
+# Keep features and tag separate because setup-roots omits both feature
+# arguments and pins the tag to "guest" for testroot and vmroot.
+[private]
+_nix_args := \
+    "--argstr instrumentation " + quote(instrument) \
+    + " --argstr kernel " + quote(kernel) \
+    + " --argstr libc " + quote(libc) \
+    + " --argstr nightly " + quote(nightly) \
+    + " --argstr platform " + quote(platform) \
+    + " --argstr profile " + quote(profile) \
+    + " --argstr sanitize " + quote(sanitize)
+[private]
+_nix_feature_args := \
+    "--argstr default-features " + quote(default_features) \
+    + " --argstr features " + quote(features)
+[private]
+_nix_tag_args := "--argstr tag " + quote(version)
+
 # Build a nix derivation with standard build arguments
 [script]
 build target="containers.dataplane" *args:
@@ -183,16 +204,9 @@ build target="containers.dataplane" *args:
     mkdir -p results
     declare -r target="{{target}}"
     nix build -f default.nix "${target}" \
-      --argstr profile '{{ profile }}' \
-      --argstr sanitize '{{ sanitize }}' \
-      --argstr libc '{{ libc }}' \
-      --argstr kernel '{{ kernel }}' \
-      --argstr features '{{ features }}' \
-      --argstr default-features '{{ default_features }}' \
-      --argstr instrumentation '{{ instrument }}' \
-      --argstr platform '{{ platform }}' \
-      --argstr tag '{{version}}' \
-      --argstr nightly '{{nightly}}' \
+      {{ _nix_args }} \
+      {{ _nix_feature_args }} \
+      {{ _nix_tag_args }} \
       --print-build-logs \
       --show-trace \
       --out-link "results/${target}" \
@@ -515,22 +529,13 @@ setup-roots *args:
           featureargs=()
           tagargs=( --argstr tag guest ) ;;
         *)
-          featureargs=(
-             --argstr default-features '{{ default_features }}'
-             --argstr features '{{ features }}'
-           )
-          tagargs=( --argstr tag '{{version}}' ) ;;
+          featureargs=( {{ _nix_feature_args }} )
+          tagargs=( {{ _nix_tag_args }} ) ;;
       esac
       nix build -f default.nix "${root}" \
         "${featureargs[@]}" \
         "${tagargs[@]}" \
-        --argstr instrumentation '{{ instrument }}' \
-        --argstr kernel '{{ kernel }}' \
-        --argstr libc '{{ libc }}' \
-        --argstr nightly '{{nightly}}' \
-        --argstr platform '{{ platform }}' \
-        --argstr profile '{{ profile }}' \
-        --argstr sanitize '{{ sanitize }}' \
+        {{ _nix_args }} \
         --out-link "${root}" \
         {{ args }}
     done
@@ -1642,14 +1647,4 @@ bump_version version:
 # Enter nix-shell
 [script]
 shell:
-   nix-shell \
-      --argstr default-features '{{ default_features }}' \
-      --argstr features '{{ features }}' \
-      --argstr instrumentation '{{ instrument }}' \
-      --argstr kernel '{{ kernel }}' \
-      --argstr libc '{{ libc }}' \
-      --argstr nightly '{{nightly}}' \
-      --argstr platform '{{ platform }}' \
-      --argstr profile '{{ profile }}' \
-      --argstr sanitize '{{ sanitize }}' \
-      --argstr tag '{{version}}'
+   nix-shell {{ _nix_args }} {{ _nix_feature_args }} {{ _nix_tag_args }}
