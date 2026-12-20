@@ -80,15 +80,22 @@ npins add github KaTeX KaTeX
 # Nix hash of each git source from the npins pin of the same repository at the locked revision (see
 # `cargoGitOutputHashes`).
 # These pins must sit at exactly the revision Cargo.lock locks, so rather than floating they are generated from
-# Cargo.lock and frozen. To move one, run `cargo update -p <crate>` and then `npins update --frozen crate-<repo>`.
-# shellcheck disable=SC2016 # `$src` is a jq variable; the program is single-quoted on purpose
-tomlq -r '
+# Cargo.lock and frozen. Cargo.toml names each direct git dependency by `rev`, so that `cargo update` cannot move the
+# lock away from the pin; `[workspace.metadata.git-branches]` in Cargo.toml records the branch the pin follows, and
+# its comment there says how to move one. Transitive git dependencies (named by branch in our forks' own manifests) still
+# carry their branch in Cargo.lock.
+git_branches="$(tomlq -c '.workspace.metadata."git-branches" // {}' Cargo.toml)"
+# shellcheck disable=SC2016 # `$src` and `$branches` are jq variables; the program is single-quoted on purpose
+tomlq -r --argjson branches "${git_branches}" '
   [.package[].source // empty | select(startswith("git+"))] | unique[]
   | . as $src
-  | (capture("^git\\+https://github\\.com/(?<owner>[^/]+)/(?<repo>[^/?#]+?)(?:\\.git)?\\?branch=(?<branch>[^&#]+)#(?<rev>[0-9a-f]{40})$")
-      // error("Cargo.lock git source \($src) is not a GitHub repository on a branch; pin it by hand"))
-  # Cargo.lock percent-encodes the branch name (e.g. `/` as `%2F`)
-  | [.owner, .repo, (.branch | gsub("%2[Ff]"; "/")), .rev]
+  | (capture("^git\\+https://github\\.com/(?<owner>[^/]+)/(?<repo>[^/?#]+?)(?:\\.git)?\\?(?<kind>branch|rev)=(?<ref>[^&#]+)#(?<rev>[0-9a-f]{40})$")
+      // error("Cargo.lock git source \($src) is not a GitHub repository by branch or rev; pin it by hand"))
+  | .branch = (
+      if .kind == "branch" then .ref | gsub("%2[Ff]"; "/") # Cargo.lock percent-encodes it (e.g. `/` as `%2F`)
+      else $branches[.repo] // error("Cargo.lock git source \($src) has no branch in [workspace.metadata.git-branches]")
+      end)
+  | [.owner, .repo, .branch, .rev]
   | @tsv
 ' Cargo.lock | while IFS=$'\t' read -r owner repo branch rev; do
   npins add github "${owner}" "${repo}" --branch "${branch}" --at "${rev}" --name "crate-${repo}" --frozen
