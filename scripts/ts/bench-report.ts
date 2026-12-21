@@ -20,25 +20,25 @@ import {
 
 // One metric value. Serde writes a non-finite float as null.
 const Value = z
-  .union([
-    z.object({ Int: z.number() }),
-    z.object({ Float: z.number().nullable() }),
-  ])
-  .transform((v) => ("Int" in v ? v.Int : (v.Float ?? NaN)));
+  .number()
+  .nullable()
+  .transform((v) => v ?? NaN);
 
-// Both: [new, baseline]; Left: new only; Right: baseline only.
-// Baseline-only rows currently appear in the "after" column.
-const Metrics = z.union([
-  z
-    .object({ Both: z.tuple([Value, Value]) })
-    .transform(({ Both: [now, before] }) => ({ now, before })),
-  z
-    .object({ Left: Value })
-    .transform(({ Left }) => ({ now: Left, before: null })),
-  z
-    .object({ Right: Value })
-    .transform(({ Right }) => ({ now: Right, before: null })),
-]);
+// A metric's value in this run (`new`) and in the baseline (`old`): both when
+// comparing, `new` alone when recording a baseline. Baseline-only rows
+// currently appear in the "after" column.
+const Values = z
+  .object({ new: Value.optional(), old: Value.optional() })
+  .transform(({ new: now, old }, ctx) => {
+    if (now !== undefined) {
+      return { now, before: old ?? null };
+    }
+    if (old !== undefined) {
+      return { now: old, before: null };
+    }
+    ctx.addIssue({ code: "custom", message: "neither new nor old" });
+    return z.NEVER;
+  });
 
 // Every tool gungraun can run, so that turning one on does not break the report.
 export const Tool = z.enum([
@@ -54,22 +54,21 @@ export const Tool = z.enum([
 ]);
 export type Tool = z.infer<typeof Tool>;
 
+// gungraun's summary schema 7 (gungraun-runner 0.20).
 const Profile = z.object({
   tool: Tool,
-  summaries: z.object({
+  data: z.object({
     total: z.object({
-      // tool -> metric -> entry
-      summary: z.record(
-        z.string(),
-        z.record(z.string(), z.object({ metrics: Metrics })),
-      ),
+      // metric -> values
+      metrics: z.record(z.string(), z.object({ values: Values })),
     }),
   }),
 });
 
 // One line of gungraun's `--output-format=json`, as far as it is read here.
 export const BenchRecord = z.object({
-  id: z.string().nullable(),
+  // Omitted for a benchmark without one.
+  id: z.string().nullish(),
   function_name: z.string(),
   profiles: z.array(Profile),
 });
@@ -98,25 +97,31 @@ export interface Row {
   pct: number | null;
 }
 
+/**
+ * The change from `before` to `now`, in percent; null when there is no
+ * baseline, or either value or the change is not a finite number (serde
+ * writes a non-finite float as null), which would otherwise poison every
+ * bar, chart and headline built from it.
+ */
+export const change = (now: number, before: number | null): number | null => {
+  if (before === null || before === 0) {
+    return null;
+  }
+  const pct = ((now - before) / before) * 100;
+  return Number.isFinite(pct) ? pct : null;
+};
+
 export const benchRows = (record: BenchRecord): Row[] => {
   const bench = record.id
     ? `${record.function_name} ${record.id}`
     : record.function_name;
   const out: Row[] = [];
-  for (const { tool, summaries } of record.profiles) {
-    const summary =
-      summaries.total.summary[tool] ??
-      Object.values(summaries.total.summary)[0];
-    if (!summary) continue;
+  for (const { tool, data } of record.profiles) {
     for (const metric of HEADLINE[tool]) {
-      const entry = summary[metric];
+      const entry = data.total.metrics[metric];
       if (!entry) continue;
-      const { now, before } = entry.metrics;
-      const pct =
-        before === null || before === 0
-          ? null
-          : ((now - before) / before) * 100;
-      out.push({ bench, tool, metric, now, before, pct });
+      const { now, before } = entry.values;
+      out.push({ bench, tool, metric, now, before, pct: change(now, before) });
     }
   }
   return out;
