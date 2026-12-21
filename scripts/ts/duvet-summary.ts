@@ -3,35 +3,12 @@
 // Copyright Open Network Fabric Authors
 
 import { readFile } from "node:fs/promises";
+import { parseArgs } from "node:util";
 
-import { $, REPO } from "./lib/run.ts";
-
-interface Report {
-  specifications: Record<string, { requirements: number[] }>;
-  annotations: {
-    target_path: string;
-    target_section: string;
-    level?: string;
-  }[];
-  statuses: Record<string, Record<string, number | number[]>>;
-}
-
-interface Recorded {
-  index: string;
-  spec: string;
-  section: string;
-  outcome: string;
-  detail?: string;
-  implementations: string[];
-  tests: string[];
-  caught: number;
-  missed: string[];
-  unreached: string[];
-  tolerated: string[];
-  accepted: { mutant: string; reason: string }[];
-  unviable: number;
-  timeout: number;
-}
+import { duvetReport, type Report, type Status } from "./lib/duvet.ts";
+import { type Outcome, type Recorded, Results } from "./lib/interlock.ts";
+import { readJson } from "./lib/json.ts";
+import { REPO } from "./lib/run.ts";
 
 interface Stats {
   total: number;
@@ -51,7 +28,7 @@ const EMPTY = (): Stats => ({
   todos: 0,
 });
 
-const record = (stats: Stats, status: Record<string, number | number[]>) => {
+const record = (stats: Stats, status: Status) => {
   const spec = status.spec;
   const complete =
     (spec === status.citation && spec === status.test) ||
@@ -110,7 +87,7 @@ const specName = (id: string): string => {
 const sectionName = (id: string) =>
   id.replace(/^section-/, "").replace(/^appendix-/, "");
 
-const VERDICT: Record<string, string> = {
+const VERDICT = {
   held: "✅ held",
   decorative: "❌ decorative",
   uncovered: "❌ uncovered",
@@ -119,44 +96,26 @@ const VERDICT: Record<string, string> = {
   error: "⚠️ error",
   "no-mutants": "⚠️ no mutants",
   unsupported: "⚠️ unsupported",
-};
+} satisfies Record<Outcome, string>;
 
 const readText = (path: string) => readFile(path, "utf8");
 
-const parseArgs = (argv: string[]) => {
-  // Keep output in this checkout to avoid collisions between concurrent CI jobs
-  // sharing the runner's /tmp.
-  const args = {
-    json: `${REPO}/target/duvet-summary.json`,
-    results: "",
-    help: false,
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    const value = () => {
-      const next = argv[++i];
-      if (next === undefined) throw new Error(`${flag} needs a value`);
-      return next;
-    };
-    switch (flag) {
-      case "--json":
-        args.json = value();
-        break;
-      case "--results":
-        args.results = value();
-        break;
-      case "--help":
-        args.help = true;
-        break;
-      default:
-        throw new Error(`unknown argument ${flag}`);
-    }
-  }
-  return args;
+const options = (argv: string[]) => {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      // Keep output in this checkout to avoid collisions between concurrent
+      // CI jobs sharing the runner's /tmp.
+      json: { type: "string", default: `${REPO}/target/duvet-summary.json` },
+      results: { type: "string", default: "" },
+      help: { type: "boolean", default: false },
+    },
+  });
+  return values;
 };
 
 const main = async (): Promise<number> => {
-  const args = parseArgs(process.argv.slice(2));
+  const args = options(process.argv.slice(2));
   if (args.help) {
     console.log("usage: duvet-summary.ts [--results <path>] [--json <path>]");
     console.log(
@@ -167,11 +126,13 @@ const main = async (): Promise<number> => {
     return 0;
   }
 
-  if ((await $`duvet report --json ${args.json}`.quiet().noThrow()).code) {
-    console.error("error: duvet report failed; nothing to summarise");
+  let report: Report;
+  try {
+    report = await duvetReport(args.json);
+  } catch (e) {
+    console.error(`error: ${(e as Error).message}\nnothing to summarise`);
     return 1;
   }
-  const report: Report = JSON.parse(await readText(args.json));
 
   const lines: string[] = [];
   const out = (line = "") => lines.push(line);
@@ -242,8 +203,7 @@ const main = async (): Promise<number> => {
     return 0;
   }
 
-  const recorded: Recorded[] =
-    JSON.parse(await readText(args.results)).requirements ?? [];
+  const recorded = (await readJson(Results, args.results)).requirements;
   const rank = (r: Recorded) =>
     r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
   recorded.sort((a, b) => rank(a) - rank(b) || a.index.localeCompare(b.index));
@@ -261,9 +221,7 @@ const main = async (): Promise<number> => {
     )}](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
     const code = r.implementations.map((i) => `\`${i}\``).join("<br>");
     const tests = r.tests.map((t) => `\`${t}\``).join("<br>");
-    out(
-      `| ${where} | ${code} | ${tests} | ${VERDICT[r.outcome] ?? r.outcome} |`,
-    );
+    out(`| ${where} | ${code} | ${tests} | ${VERDICT[r.outcome]} |`);
   }
   out();
 
@@ -274,9 +232,7 @@ const main = async (): Promise<number> => {
     out(
       `<details><summary>${specName(r.spec)} §${sectionName(
         r.section,
-      )} (requirement ${r.index}) -- ${
-        VERDICT[r.outcome] ?? r.outcome
-      }</summary>`,
+      )} (requirement ${r.index}) -- ${VERDICT[r.outcome]}</summary>`,
     );
     out();
     if (r.detail) {
