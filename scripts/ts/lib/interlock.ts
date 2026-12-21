@@ -34,7 +34,7 @@ export const Recorded = z.object({
   unreached: z.array(z.string()),
   tolerated: z.array(z.string()),
   accepted: z.array(
-    // The reason is Markdown written in spec-interlock.ts.
+    // The reason is Markdown, from .duvet/accepted-mutants.toml.
     z.object({ mutant: z.string(), reason: Markdown }),
   ),
   unviable: z.number().int().nonnegative(),
