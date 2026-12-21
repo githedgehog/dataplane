@@ -7,6 +7,8 @@ import { parseArgs } from "node:util";
 
 import * as z from "zod";
 
+import { Fatal } from "./main.ts";
+
 export const PROFILES = ["debug", "release", "checked"] as const;
 export type Profile = (typeof PROFILES)[number];
 
@@ -31,8 +33,9 @@ export const KERNELS = ["linux", "wasip1"] as const;
 export type Kernel = (typeof KERNELS)[number];
 
 /** A setting `just` passed that the build cannot use. */
-export class SettingsError extends Error {
+export class SettingsError extends Fatal {
   override name = "SettingsError";
+  override readonly status = 2;
 }
 
 /** A comma-separated list, as default.nix splits it (on runs of commas). */

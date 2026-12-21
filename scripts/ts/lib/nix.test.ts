@@ -7,10 +7,16 @@ import { test } from "node:test";
 import * as fc from "fast-check";
 
 import { evaluate, words } from "./justfile.testing.ts";
-import { nixArgs, nixBuildArgs } from "./nix.ts";
+import {
+  builtPaths,
+  nixArgs,
+  nixBuildArgs,
+  nixBuildOutputs,
+  requestedOutput,
+} from "./nix.ts";
 import { $ } from "./run.ts";
 import { arbitrarySettings } from "./settings.arbitrary.ts";
-import { parseSettings } from "./settings.ts";
+import { SettingsError, parseSettings } from "./settings.ts";
 
 /** The `--argstr` names and values in `args`, in order. */
 const argstrs = (args: readonly string[]): [string, string][] => {
@@ -60,6 +66,44 @@ test("nix build gets the target, its out-link, and the extra arguments last", as
   );
 });
 
+test("nix build leaves stdout alone unless asked", () => {
+  fc.assert(
+    fc.property(arbitrarySettings, (settings) => {
+      const args = nixBuildArgs(settings, "x");
+      assert.ok(!args.includes("--print-out-paths"));
+      assert.ok(!args.includes("--json"));
+    }),
+  );
+});
+
+const drv = (outputs: Record<string, string>) => ({
+  drvPath: "/nix/store/d.drv",
+  outputs,
+});
+
+test("builtPaths lists every output of every derivation, in order", () => {
+  const stdout = `${JSON.stringify([
+    drv({ out: "/nix/store/a" }),
+    drv({ out: "/nix/store/b", dev: "/nix/store/b-dev" }),
+  ])}\n`;
+  assert.deepEqual(builtPaths(stdout), [
+    "/nix/store/a",
+    "/nix/store/b",
+    "/nix/store/b-dev",
+  ]);
+});
+
+test("builtPaths skips the lines --print-out-paths adds", () => {
+  const stdout = `${JSON.stringify([drv({ out: "/nix/store/a" })])}\n/nix/store/a\n`;
+  assert.deepEqual(builtPaths(stdout), ["/nix/store/a"]);
+});
+
+test("builtPaths refuses output without one result line", () => {
+  assert.throws(() => builtPaths("/nix/store/a\n"), /expected one result/);
+  assert.throws(() => builtPaths("[]\n[]\n"), /expected one result/);
+  assert.throws(() => builtPaths('[{"outputs": 1}]'), /unexpected shape/);
+});
+
 const cases: Record<string, string>[] = [
   {},
   { profile: "release", sanitize: "address,leak", features: "shuttle" },
@@ -86,3 +130,24 @@ for (const sets of cases) {
     assert.equal(nixArgs(settings).length, justArgs.length);
   });
 }
+
+test("only the output the caller asked for is passed on", () => {
+  const json = JSON.stringify([drv({ out: "/nix/store/a" })]);
+  const both = `${json}\n/nix/store/a\n`;
+  assert.equal(requestedOutput([], json), "");
+  assert.equal(requestedOutput(["--json"], json), `${json}\n`);
+  assert.equal(requestedOutput(["--print-out-paths"], both), "/nix/store/a\n");
+  assert.equal(requestedOutput(["--json", "--print-out-paths"], both), both);
+});
+
+test("a build whose outputs are used refuses --dry-run", async () => {
+  await fc.assert(
+    fc.asyncProperty(arbitrarySettings, async (settings) => {
+      await assert.rejects(
+        nixBuildOutputs(settings, "pkgs.hello", ["--dry-run", "--no-link"]),
+        SettingsError,
+      );
+    }),
+    { numRuns: 1 },
+  );
+});
