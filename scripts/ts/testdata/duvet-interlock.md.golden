@@ -16,7 +16,7 @@ Survivors the tests run straight through -- give them a different assertion:
 
 - `` nat/src/alloc.rs:14:9: replace `x` with `y` ``
 
-Accepted, with the reason recorded in `scripts/ts/spec-interlock.ts`:
+Accepted, with the reason recorded in `.duvet/accepted-mutants.toml`:
 
 - `nat/src/alloc.rs: replace < with <= in f` -- Equivalent: `ones == 128` cannot occur.
 
