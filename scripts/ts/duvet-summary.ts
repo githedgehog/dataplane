@@ -5,7 +5,18 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
-import { duvetReport, type Report, type Status } from "./lib/duvet.ts";
+import * as z from "zod";
+
+import {
+  duvetReport,
+  entries,
+  type Report,
+  requirementsDir,
+  SectionId,
+  SpecId,
+  specSource,
+  type Status,
+} from "./lib/duvet.ts";
 import { type Outcome, type Recorded, Results } from "./lib/interlock.ts";
 import { readJson } from "./lib/json.ts";
 import {
@@ -53,19 +64,18 @@ const record = (stats: Stats, status: Status) => {
   if (status.todo) stats.todos += 1;
 };
 
-const SUMMARY_SECTIONS: Record<string, string> = {
+// The section of each specification that restates its requirements as a
+// summary. Parsed so that a mistyped URL or section fails as the script loads.
+const SUMMARY_SECTIONS = z.record(SpecId, SectionId).parse({
   "https://www.rfc-editor.org/rfc/rfc4787": "section-12",
   "https://www.rfc-editor.org/rfc/rfc5382": "section-8",
   "https://www.rfc-editor.org/rfc/rfc5508": "section-9",
-};
+});
 
-const summaryRequirements = async (id: string): Promise<number> => {
+const summaryRequirements = async (id: SpecId): Promise<number> => {
   const section = SUMMARY_SECTIONS[id];
   if (!section) return 0;
-  const path = `${REPO}/.duvet/requirements/${id.replace(
-    /^https?:\/\//,
-    "",
-  )}/${section}.toml`;
+  const path = `${REPO}/${requirementsDir(id)}/${section}.toml`;
   try {
     const text = await readText(path);
     return text.split("\n").filter((line) => line === "[[spec]]").length;
@@ -79,7 +89,7 @@ const BANDS = [
   { from: 0.5, cell: "🟨" },
   { from: 0.25, cell: "🟧" },
   { from: 0, cell: "🟥" },
-];
+] as const;
 
 const bar = (part: number, whole: number): string => {
   const ratio = whole ? part / whole : 0;
@@ -89,12 +99,47 @@ const bar = (part: number, whole: number): string => {
   return `${cell.repeat(filled)}${"⬜".repeat(10 - filled)} ${percent}%`;
 };
 
-const specName = (id: string): string => {
-  const rfc = /rfc(\d+)$/.exec(id);
-  return rfc ? `RFC ${rfc[1]}` : id.replace(/^https?:\/\//, "");
+/**
+ * A specification's name: an RFC's number, a Markdown specification's title
+ * if known, or else where the specification lives.
+ */
+const specName = (id: SpecId, title?: string): string => {
+  const source = specSource(id);
+  if (source.kind === "file") return title ?? source.path;
+  const rfc = /rfc(\d+)$/.exec(source.url.pathname);
+  if (rfc) return `RFC ${rfc[1]}`;
+  return title ?? `${source.url.host}${source.url.pathname}`;
 };
 
-const sectionName = (id: string) =>
+/**
+ * Where a GitHub Actions run's files can be read, or null outside one. A
+ * relative link in a job summary leads nowhere, so a Markdown specification
+ * is linked at the commit the run checked out.
+ */
+export const blobBase = (env: NodeJS.ProcessEnv): string | null => {
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_SHA } = env;
+  return GITHUB_SERVER_URL && GITHUB_REPOSITORY && GITHUB_SHA
+    ? `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}`
+    : null;
+};
+
+/** A link to a specification, or one of its sections. */
+const specHref = (
+  id: SpecId,
+  section: SectionId | null,
+  blob: string | null,
+): string => {
+  const source = specSource(id);
+  const where =
+    source.kind === "url"
+      ? id
+      : blob === null
+        ? source.path
+        : `${blob}/${source.path}`;
+  return section === null ? where : `${where}#${section}`;
+};
+
+const sectionName = (id: SectionId) =>
   id.replace(/^section-/, "").replace(/^appendix-/, "");
 
 const VERDICT = {
@@ -106,7 +151,7 @@ const VERDICT = {
   error: "⚠️ error",
   "no-mutants": "⚠️ no mutants",
   unsupported: "⚠️ unsupported",
-} satisfies Record<Outcome, string>;
+} as const satisfies Record<Outcome, string>;
 
 const readText = (path: string) => readFile(path, "utf8");
 
@@ -151,22 +196,26 @@ const statsCells = (stats: Stats, wrap: (n: number) => Markdown) => [
  */
 export const complianceSection = async (
   report: Report,
+  blob: string | null = blobBase(process.env),
 ): Promise<Markdown | null> => {
   const total = EMPTY();
   const rows: Markdown[][] = [];
   let restated = 0;
-  for (const [id, spec] of Object.entries(report.specifications)) {
+  for (const [id, spec] of entries(report.specifications)) {
     restated += await summaryRequirements(id);
     const stats = EMPTY();
     for (const requirement of spec.requirements) {
-      const status = report.statuses[String(requirement)];
+      const status = report.statuses[requirement];
       if (status) record(stats, status);
     }
     if (!stats.total) continue;
     for (const key of Object.keys(stats) as (keyof Stats)[]) {
       total[key] += stats[key];
     }
-    rows.push([link(text(specName(id)), id), ...statsCells(stats, text)]);
+    rows.push([
+      link(text(specName(id, spec.title)), specHref(id, null, blob)),
+      ...statsCells(stats, text),
+    ]);
   }
   if (!total.total) return null;
   rows.push([markup`**all**`, ...statsCells(total, (n) => markup`**${n}**`)]);
@@ -240,7 +289,10 @@ const details = (r: Recorded): Markdown | null => {
 };
 
 /** The interlock section: whether each requirement's cited tests notice a change to its cited code. */
-export const interlockSection = (recorded: readonly Recorded[]): Markdown => {
+export const interlockSection = (
+  recorded: readonly Recorded[],
+  blob: string | null = blobBase(process.env),
+): Markdown => {
   const rank = (r: Recorded) =>
     r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
   const sorted = [...recorded].sort(
@@ -248,7 +300,7 @@ export const interlockSection = (recorded: readonly Recorded[]): Markdown => {
   );
   const held = sorted.filter((r) => r.outcome === "held").length;
   const rows = sorted.map((r) => [
-    markup`${link(where(r), `${r.spec}#${r.section}`)}<br>${code(`--only ${r.index}`)}`,
+    markup`${link(where(r), specHref(r.spec, r.section, blob))}<br>${code(`--only ${r.index}`)}`,
     join(r.implementations.map(code), "<br>"),
     join(r.tests.map(code), "<br>"),
     text(VERDICT[r.outcome]),

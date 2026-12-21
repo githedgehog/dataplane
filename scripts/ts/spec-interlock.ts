@@ -7,7 +7,14 @@ import { parseArgs } from "node:util";
 
 import * as z from "zod";
 
-import { duvetReport, type Report } from "./lib/duvet.ts";
+import {
+  duvetReport,
+  entries,
+  type Report,
+  type RequirementId,
+  type SectionId,
+  type SpecId,
+} from "./lib/duvet.ts";
 import { type Outcome, type Recorded, type Results } from "./lib/interlock.ts";
 import { parseJson, readJson } from "./lib/json.ts";
 import { authored, type Markdown } from "./lib/markdown.ts";
@@ -98,9 +105,9 @@ interface Region {
 const showRegion = (r: Region) => `${r.path}:${r.start}-${r.end - 1}`;
 
 interface Triple {
-  index: string;
-  spec: string;
-  section: string;
+  index: RequirementId;
+  spec: SpecId;
+  section: SectionId;
   implementations: Region[];
   tests: string[];
   testSites: Region[];
@@ -264,7 +271,7 @@ const testName = async (
 
 const collect = async (report: Report): Promise<Triple[]> => {
   const triples: Triple[] = [];
-  for (const [index, status] of Object.entries(report.statuses)) {
+  for (const [index, status] of entries(report.statuses)) {
     if (status.citation === undefined || status.test === undefined) continue;
     let triple: Triple | undefined;
     for (const j of status.related) {
