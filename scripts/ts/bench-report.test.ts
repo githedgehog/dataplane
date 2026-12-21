@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   BenchRecord,
   benchRows,
+  change,
   chart,
   headline,
   render,
@@ -18,16 +19,11 @@ import {
 import { $, REPO } from "./lib/run.ts";
 
 // A gungraun record with one callgrind profile, trimmed to what is read.
-const record = (metrics: Record<string, unknown>, id: string | null = "x") => {
+const record = (metrics: Record<string, unknown>, id?: string) => {
   return BenchRecord.parse({
-    id,
+    ...(id === undefined ? {} : { id }),
     function_name: "lookup",
-    profiles: [
-      {
-        tool: "Callgrind",
-        summaries: { total: { summary: { Callgrind: metrics } } },
-      },
-    ],
+    profiles: [{ tool: "Callgrind", data: { total: { metrics } } }],
   });
 };
 
@@ -43,11 +39,14 @@ const row = (r: Partial<Row>): Row => ({
 
 test("a record yields one row per headline metric it has", () => {
   const rows = benchRows(
-    record({
-      Ir: { metrics: { Both: [{ Int: 110 }, { Int: 100 }] } },
-      EstimatedCycles: { metrics: { Left: { Int: 300 } } },
-      D1MissRate: { metrics: { Both: [{ Float: 0 }, { Float: 0 }] } },
-    }),
+    record(
+      {
+        Ir: { values: { new: 110, old: 100 } },
+        EstimatedCycles: { values: { new: 300 } },
+        D1MissRate: { values: { new: 0, old: 0 } },
+      },
+      "x",
+    ),
   );
   assert.deepEqual(
     rows.map((r) => [r.bench, r.metric, r.now, r.before]),
@@ -61,29 +60,82 @@ test("a record yields one row per headline metric it has", () => {
 });
 
 test("a benchmark without an id is named by its function", () => {
-  const [r] = benchRows(
-    record({ Ir: { metrics: { Left: { Int: 1 } } } }, null),
-  );
+  const [r] = benchRows(record({ Ir: { values: { new: 1 } } }));
   assert.equal(r.bench, "lookup");
 });
 
-test("a non-finite float reads as NaN instead of failing the record", () => {
-  const [r] = benchRows(
-    record({ Ir: { metrics: { Both: [{ Float: null }, { Int: 1 }] } } }),
-  );
+test("a non-finite value reads as NaN, with no change, instead of failing", () => {
+  for (const values of [
+    { new: null, old: 1 },
+    { new: 1, old: null },
+  ]) {
+    const [r] = benchRows(record({ Ir: { values } }, "x"));
+    assert.equal(r.pct, null, JSON.stringify(values));
+  }
+  const [r] = benchRows(record({ Ir: { values: { new: null, old: 1 } } }, "x"));
   assert.ok(Number.isNaN(r.now));
+});
+
+test("a change is a finite percentage or none", () => {
+  assert.equal(change(110, 100), 10);
+  assert.equal(change(1, null), null);
+  assert.equal(change(1, 0), null);
+  assert.equal(change(NaN, 1), null);
+  assert.equal(change(1, NaN), null);
+  assert.equal(change(Infinity, 1), null);
+});
+
+test("a metric with neither a new nor an old value is rejected", () => {
+  const empty = { values: {} };
+  assert.throws(() =>
+    BenchRecord.parse({
+      function_name: "f",
+      profiles: [
+        { tool: "Callgrind", data: { total: { metrics: { Ir: empty } } } },
+      ],
+    }),
+  );
+});
+
+test("gungraun-runner 0.20's own records parse", async () => {
+  const lines = (
+    await readFile(
+      `${REPO}/scripts/ts/testdata/bench-run-gungraun-0.20.1.jsonl`,
+      "utf8",
+    )
+  )
+    .split("\n")
+    .filter((line) => line !== "");
+  const rows = lines.flatMap((line) =>
+    benchRows(BenchRecord.parse(JSON.parse(line))),
+  );
+  assert.deepEqual(
+    rows
+      .filter((r) => r.bench === "enter_only guard_only" && r.metric === "Ir")
+      .map((r) => [r.now, r.before, r.pct]),
+    [
+      [27, 27, 0],
+      [27, null, null],
+    ],
+  );
+  // Callgrind, Cachegrind and DHAT each give their headline metrics.
+  assert.deepEqual(
+    [...new Set(rows.map((r) => `${r.tool} ${r.metric}`))].sort(),
+    [
+      "Cachegrind EstimatedCycles",
+      "Cachegrind Ir",
+      "Callgrind EstimatedCycles",
+      "Callgrind Ir",
+      "DHAT TotalBlocks",
+      "DHAT TotalBytes",
+    ],
+  );
 });
 
 test("a tool without headline metrics parses and yields no rows", () => {
   const rec = BenchRecord.parse({
-    id: null,
     function_name: "f",
-    profiles: [
-      {
-        tool: "Helgrind",
-        summaries: { total: { summary: { Helgrind: {} } } },
-      },
-    ],
+    profiles: [{ tool: "Helgrind", data: { total: { metrics: {} } } }],
   });
   assert.deepEqual(benchRows(rec), []);
 });
@@ -91,9 +143,8 @@ test("a tool without headline metrics parses and yields no rows", () => {
 test("an unknown tool is rejected", () => {
   assert.throws(() =>
     BenchRecord.parse({
-      id: null,
       function_name: "f",
-      profiles: [{ tool: "Lackey", summaries: { total: { summary: {} } } }],
+      profiles: [{ tool: "Lackey", data: { total: { metrics: {} } } }],
     }),
   );
 });
