@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import * as z from "zod";
 
 import { Fatal } from "./main.ts";
+import { shellWords } from "./words.ts";
 
 export const PROFILES = ["debug", "release", "checked"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -89,12 +90,32 @@ const Flags = z
     jobs: z.union([z.literal("auto"), Count]),
     // Threads each derivation may use; 0 means every core.
     cores: Count,
+    // The nextest filter the features call for (empty for none), as shell
+    // words (see `shellWords`). Derived by the justfile from `features`.
+    filter: z.string().superRefine((filter, ctx) => {
+      try {
+        shellWords(filter);
+      } catch (e) {
+        ctx.addIssue({ code: "custom", message: (e as Error).message });
+      }
+    }),
+    // Where to copy the tests' Nix closure so a Docker daemon can read it;
+    // empty for nowhere. See `n_vm_host_share` in the justfile.
+    "n-vm-host-share": z
+      .string()
+      .refine(
+        (path) => path === "" || path.startsWith("/"),
+        "not an absolute path",
+      ),
   })
   .strict()
-  .transform(({ "default-features": defaultFeatures, ...rest }) => ({
-    ...rest,
-    defaultFeatures,
-  }));
+  .transform(
+    ({
+      "default-features": defaultFeatures,
+      "n-vm-host-share": nVmHostShare,
+      ...rest
+    }) => ({ ...rest, defaultFeatures, nVmHostShare }),
+  );
 
 type Parsed = z.output<typeof Flags>;
 
@@ -153,4 +174,6 @@ export const settingsArgs = (settings: Settings): string[] => [
   `--tag=${settings.tag}`,
   `--jobs=${settings.jobs}`,
   `--cores=${settings.cores}`,
+  `--filter=${settings.filter}`,
+  `--n-vm-host-share=${settings.nVmHostShare}`,
 ];

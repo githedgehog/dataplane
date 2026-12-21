@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import * as z from "zod";
 
 import { REPO } from "./run.ts";
+import type { Settings } from "./settings.ts";
 
 /** The default.nix attribute holding the test archive for `pkg`. */
 export const testTarget = (pkg: string): string =>
@@ -15,16 +16,24 @@ export const testTarget = (pkg: string): string =>
 
 /**
  * The environment `#[n_vm::test]` tests need to find the scratch-container
- * roots `just setup-roots` built. Empty for a tree where setup-roots was
- * skipped: the tests then fail loudly, which is clearer than skipping.
+ * roots `just setup-roots` built, and the host share it exported them to.
+ * No roots for a tree where setup-roots was skipped: the tests then fail
+ * loudly, which is clearer than skipping. The share is the settings', not
+ * whatever this process inherited, so that `just n_vm_host_share=...`
+ * reaches the tests as it reaches the export.
  */
-export const testRootsEnv = (root = REPO): Record<string, string> =>
-  existsSync(`${root}/testroot`) && existsSync(`${root}/vmroot`)
+export const testRootsEnv = (
+  { nVmHostShare }: Pick<Settings, "nVmHostShare">,
+  root = REPO,
+): Record<string, string | undefined> => ({
+  N_VM_HOST_SHARE_DIR: nVmHostShare === "" ? undefined : nVmHostShare,
+  ...(existsSync(`${root}/testroot`) && existsSync(`${root}/vmroot`)
     ? {
         N_VM_TEST_ROOT: `${root}/testroot`,
         N_VM_VM_ROOT: `${root}/vmroot`,
       }
-    : {};
+    : {}),
+});
 
 /** The fields of an extracted archive's `binaries-metadata.json` we read. */
 export const BinariesMetadata = z.object({

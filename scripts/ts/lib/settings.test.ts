@@ -81,6 +81,7 @@ const rejected: [string, string][] = [
   ["jobs", "99999999999999999999"],
   ["cores", "99999999999999999999"],
   ["cores", ""],
+  ["n-vm-host-share", "relative/share"],
 ];
 for (const [flag, value] of rejected) {
   test(`rejects ${flag}=${JSON.stringify(value)}`, async () => {
