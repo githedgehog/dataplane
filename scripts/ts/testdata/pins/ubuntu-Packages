@@ -1,0 +1,299 @@
+Package: accountsservice
+Priority: optional
+Section: gnome
+Installed-Size: 536
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 23.13.9-8ubuntu5.2
+Recommends: default-logind | logind, polkitd
+Suggests: gnome-control-center
+Depends: default-dbus-system-bus | dbus-system-bus, libaccountsservice0 (= 23.13.9-8ubuntu5.2), libc6 (>= 2.34), libglib2.0-0t64 (>= 2.83.0), libpolkit-gobject-1-0 (>= 0.99)
+Filename: pool/main/a/accountsservice/accountsservice_23.13.9-8ubuntu5.2_amd64.deb
+Size: 72650
+MD5sum: 807c69e443e56acad4e0512c39bf860e
+SHA1: 82fb20f38a5c622304a3d2c19a2259ade9374d12
+SHA256: f4aa92d98b523787aab1582487b7099448cd01ad56cabdbb596f3ea20f09d072
+SHA512: 55ea10ba9e4df9ebb3f5a4d2dd4498474cb2a4021083acec8d0a6541f7e82724efd97f325f7f4c0b6799e42c3decd279774af943d3d6a5c0cd653ce2d2f80c62
+Homepage: https://www.freedesktop.org/wiki/Software/AccountsService/
+Description: query and manipulate user account information
+Description-md5: 8aeed0a03c7cd494f0c4b8d977483d7e
+Original-Maintainer: Debian freedesktop.org maintainers <pkg-freedesktop-maintainers@lists.alioth.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: adsys
+Priority: optional
+Section: admin
+Installed-Size: 26356
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 0.16.4ubuntu1.4
+Recommends: ubuntu-advantage-desktop-daemon
+Suggests: curlftpfs, ubuntu-proxy-manager, python3-cepces
+Depends: libc6 (>= 2.34), libglib2.0-0t64 (>= 2.16.0), libkrb5-3 (>= 1.6.dfsg.2), libpam0g (>= 0.99.7.1), libsmbclient0 (>= 2:4.0.3+dfsg1), libwbclient0 (>= 2:4.0.3+dfsg1), python3, python3-samba, samba-dsdb-modules, sssd | winbind, sssd | krb5-user, sssd-dbus | winbind, apparmor, cifs-utils, nfs-common, gvfs
+Filename: pool/main/a/adsys/adsys_0.16.4ubuntu1.4_amd64.deb
+Size: 6879300
+MD5sum: 271e44f1ff0ec585466dab20c1110c80
+SHA1: f452a171f0a3a20245bada5af84bcfb972723e50
+SHA256: b50212ed50443e511f7bcbf63c19b3a87539bf7ae564fa5d5a0dc561d20e9642
+SHA512: 7fb003e58d3da3fe373ebc9178ee1cc72293f9b4f73a8836db47769def2b0557c57a1b0ecb9ce2c126e80dc3bb6328d4fb7002e3bf769e979d03df474c5ede6a
+Homepage: https://github.com/ubuntu/adsys
+Description: AD SYStem integration
+Description-md5: 9cb0b39321e000a2d2b61ddc74cad714
+Built-Using: golang-1.26 (= 1.26.8-1~ubuntu0.26.04.2)
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-buildinfo-7.0.0-15-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 3021
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-15.15
+Filename: pool/main/l/linux/linux-buildinfo-7.0.0-15-generic_7.0.0-15.15_amd64.deb
+Size: 502834
+MD5sum: 75d78a2e5c3b66469afa1388bfdeebc9
+SHA1: 4dafaa9010311a56322aaefe37cb4f8cbb13e219
+SHA256: d10c94c159094646cb2e5523a8fcda0ffb9688a54bc027e8fd64bf7a6ae859d0
+SHA512: 419f0d6da465d3adedc422689566ceb4aa7517d2f7b5aeadc8508ac866ee8162ee1f243a02ec84d842c25fdf95e3d0a3b99d911d7cb42ad070022254b3204e50
+Description: Linux kernel buildinfo for version 7.0.0
+Description-md5: 0222e553748a3d594e0b1f3ef6a02ad4
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-buildinfo-7.0.0-43-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 3358
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-43.43
+Filename: pool/main/l/linux/linux-buildinfo-7.0.0-43-generic_7.0.0-43.43_amd64.deb
+Size: 838692
+MD5sum: 81887ea7eb0cffa78c17fa91b2390e29
+SHA1: b288aef09ae4ca3bbe315285e3484ce0c89844db
+SHA256: 6437cbc2b2c2f7dbb6cd5b22fe4c6a2c3f8ccf85aec1898b92bba3515c0a7ec5
+SHA512: d257f08d84f6c84bfa1fc1822da6f0dbea2943c5184648f91af973571f30f342c6c5f0b89c221b19d12a8118e9bd80b6c35479f79f552cc2b645a877e84ddc67
+Description: Linux kernel buildinfo for version 7.0.0
+Description-md5: 0222e553748a3d594e0b1f3ef6a02ad4
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-buildinfo-7.0.0-44-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 3367
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-44.44
+Filename: pool/main/l/linux/linux-buildinfo-7.0.0-44-generic_7.0.0-44.44_amd64.deb
+Size: 846026
+MD5sum: 5b273e3025b8fa9b4506439264a02ede
+SHA1: b2c4889d81af979866209dc343a33128e1f32808
+SHA256: b5596cdbe436286c29923b6a19a5dbdd6174c64bc2e371ae84dd19a5005858a4
+SHA512: 6e9a74bbfd320599a5d3d4afe2a00c9cbcad2089917a66d8e3259c61a4da5101ddd7a0b507c5a084d822fc5f16bb174dc3aaa868ba23eece32b6b299c9bf9b90
+Description: Linux kernel buildinfo for version 7.0.0
+Description-md5: 0222e553748a3d594e0b1f3ef6a02ad4
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-buildinfo-7.0.0-48-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 3419
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-48.48
+Filename: pool/main/l/linux/linux-buildinfo-7.0.0-48-generic_7.0.0-48.48_amd64.deb
+Size: 828464
+MD5sum: 8b0b30e09ea5097ddc91c1f005247caa
+SHA1: 5889923b180bc6745174b295c1a5eb32e8867ccd
+SHA256: 89f64f91c1a60ab4bc96263b6ba54b4cea651427a10bb2d94796da96fb6ecab3
+SHA512: 0865accb893b3389554c0cc059bf4c5ca0244db62578ead6ac7346a552d2f40b40d10dea868353edb228b6b807704bf8d6e5a9cdaa5448b0c6f0cdfcedfb1350
+Description: Linux kernel buildinfo for version 7.0.0
+Description-md5: 0222e553748a3d594e0b1f3ef6a02ad4
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-image-unsigned-7.0.0-15-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 17016
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-15.15
+Recommends: grub-pc | grub-efi-amd64 | grub-efi-ia32 | grub | lilo, dracut | linux-initramfs-tool
+Suggests: bpftool, linux-perf, linux-tools, linux-headers-7.0.0-15-generic
+Provides: fuse-module, ivtv-modules, kvm-api-4, linux-image, redhat-cluster-modules, virtualbox-guest-modules
+Depends: kmod, linux-base (>= 4.5ubuntu1~16.04.1), linux-modules-7.0.0-15-generic
+Conflicts: linux-image-7.0.0-15-generic
+Filename: pool/main/l/linux/linux-image-unsigned-7.0.0-15-generic_7.0.0-15.15_amd64.deb
+Size: 17316032
+MD5sum: 14e604fe86f4c60f87d9f8123c08d8d8
+SHA1: 92876552c3b45625d5a7b1e398142d48856bf99c
+SHA256: 6a9109bc809b35f07b2f96cfe42e452d54165ba4cc3d18c9653c542039c3fd83
+SHA512: 17bcecac1d4c00e5e82a422ac305a51dfed0cf153f593409662e90e0a98feae26de74e2e78fe721c0652e8e895b1aaed8f57022d968ea2c48395d7b9580c013e
+Description: Linux kernel image for version 7.0.0
+Description-md5: 40e4e0c15c805ba0256fdc17664c5808
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-image-unsigned-7.0.0-43-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 17421
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-43.43
+Recommends: grub-pc | grub-efi-amd64 | grub-efi-ia32 | grub | lilo, dracut | linux-initramfs-tool
+Suggests: bpftool, linux-perf, linux-tools, linux-headers-7.0.0-43-generic
+Provides: fuse-module, ivtv-modules, kvm-api-4, linux-image, redhat-cluster-modules, virtualbox-guest-modules
+Depends: kmod, linux-base (>= 4.5ubuntu1~16.04.1), linux-modules-7.0.0-43-generic
+Conflicts: linux-image-7.0.0-43-generic
+Filename: pool/main/l/linux/linux-image-unsigned-7.0.0-43-generic_7.0.0-43.43_amd64.deb
+Size: 17725632
+MD5sum: 7ff2e2538ded786024db5544cd6ed4b4
+SHA1: 02f64056712eae32d310c4353464dfdf38b0cae7
+SHA256: d656776ab06ed6f053ee58392c4b5b9b470b7bcae2d30ea8ee10412e8d3c5d26
+SHA512: ebfc9b3b6e10e98caea21beb6686b8987ec1ed19949cf7d35c74cb6ce09b9bc026cfa6f969cf47bb76352b2ed2705094db019254be957d0cfdfa7ee6ae3abb1d
+Description: Linux kernel image for version 7.0.0
+Description-md5: 40e4e0c15c805ba0256fdc17664c5808
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-image-unsigned-7.0.0-44-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 17437
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-44.44
+Recommends: grub-pc | grub-efi-amd64 | grub-efi-ia32 | grub | lilo, dracut | linux-initramfs-tool
+Suggests: bpftool, linux-perf, linux-tools, linux-headers-7.0.0-44-generic
+Provides: fuse-module, ivtv-modules, kvm-api-4, linux-image, redhat-cluster-modules, virtualbox-guest-modules
+Depends: kmod, linux-base (>= 4.5ubuntu1~16.04.1), linux-modules-7.0.0-44-generic
+Conflicts: linux-image-7.0.0-44-generic
+Filename: pool/main/l/linux/linux-image-unsigned-7.0.0-44-generic_7.0.0-44.44_amd64.deb
+Size: 17735872
+MD5sum: 9ccacf1fde38afff69b49b614ffabcd6
+SHA1: b9e7896142f63936aa8ab938d0ff685280e6b60e
+SHA256: 14f76a15ade308c767be79bf2833f0a4a9460b5e4fc077cee18ac99902ee06d5
+SHA512: b1704955abd7331c2afd78ebfc4785f8c2df0d77c5a925b4b69bf0306a34cb2c609daa017f5396a868520050a360344de8f4dbaecfb874fcf63aa7a7147ed5ac
+Description: Linux kernel image for version 7.0.0
+Description-md5: 40e4e0c15c805ba0256fdc17664c5808
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-image-unsigned-7.0.0-48-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 17501
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-48.48
+Recommends: grub-pc | grub-efi-amd64 | grub-efi-ia32 | grub | lilo, dracut | linux-initramfs-tool
+Suggests: bpftool, linux-perf, linux-tools, linux-headers-7.0.0-48-generic
+Provides: fuse-module, ivtv-modules, kvm-api-4, linux-image, redhat-cluster-modules, virtualbox-guest-modules
+Depends: kmod, linux-base (>= 4.5ubuntu1~16.04.1), linux-modules-7.0.0-48-generic
+Conflicts: linux-image-7.0.0-48-generic
+Filename: pool/main/l/linux/linux-image-unsigned-7.0.0-48-generic_7.0.0-48.48_amd64.deb
+Size: 17735872
+MD5sum: bcee6b9b8b326d0634f4947a62212f82
+SHA1: 4be11a9f506663a8e6b1702fb3f63c9503dc0256
+SHA256: c995ae110306d1f771496210556af90885080bb851d1b9943d5cead7390eb4cd
+SHA512: 70c56fc32b5fe56374869c3125234f6b192571fc1708d1c1e3440aab41d1a98a1a57e7f25de01c2571fde1355dedb47ecf8894b471b15a7aa33ddb1320677b14
+Description: Linux kernel image for version 7.0.0
+Description-md5: 40e4e0c15c805ba0256fdc17664c5808
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-modules-7.0.0-15-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 163387
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-15.15
+Depends: linux-main-modules-zfs-7.0.0-15-generic, wireless-regdb
+Filename: pool/main/l/linux/linux-modules-7.0.0-15-generic_7.0.0-15.15_amd64.deb
+Size: 169216192
+MD5sum: 8b2bad20208838b832781a68c17d1715
+SHA1: db76e3eaa9a48b0df5deca87fcda34758613f7e8
+SHA256: e2994923c51d81fb0e4f48d56b8527cc5f86e3b3fbf9d210f11d6da6c71f93f5
+SHA512: e1d24714c987abb1383015bf0a6fae2de648bea550c32a680971c89acabf854a8d2bcb70d80d049135479806e971b6afd9b10b54bb682ab090c3564f4639a921
+Description: Linux kernel modules for version 7.0.0
+Description-md5: a02d3ab9bae753cdbf933c595a9b3909
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-modules-7.0.0-43-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 163733
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-43.43
+Depends: linux-main-modules-zfs-7.0.0-43-generic, linux-main-modules-v4l2loopback-7.0.0-43-generic, wireless-regdb
+Filename: pool/main/l/linux/linux-modules-7.0.0-43-generic_7.0.0-43.43_amd64.deb
+Size: 169584832
+MD5sum: 718e6839e1d055023fec5a2a664c5d77
+SHA1: 49c702afc8a2d145c7a5563093710f0c0704c0ab
+SHA256: e10dbe69cf2d9638f83541e429794524e397671cb00e4bf9c7f25aea9c2a0ad8
+SHA512: dcb495cdd5c01be4efc24e5e7547f41d6f0d276d268bef5d89e81bc4912777e2e0f3cde75fbbda4abbe58b974af59a1c0a39fdca4070a68c0065fcb1af01fb54
+Description: Linux kernel modules for version 7.0.0
+Description-md5: a02d3ab9bae753cdbf933c595a9b3909
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-modules-7.0.0-44-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 163836
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-44.44
+Depends: linux-main-modules-zfs-7.0.0-44-generic, linux-main-modules-v4l2loopback-7.0.0-44-generic, wireless-regdb
+Filename: pool/main/l/linux/linux-modules-7.0.0-44-generic_7.0.0-44.44_amd64.deb
+Size: 169687232
+MD5sum: 8fce5ab979ce5ad032f9fa1c4c239baf
+SHA1: 76f01f245098505942262276b2a8245937e50571
+SHA256: f337c0089e5cf7dcb9bc8bd5fd42bafac09a24cfdf24b6b3edebe0fd82714df2
+SHA512: 2996515ad871360ffed739fc0ba595607ac320c0fa843a14883b7de74bff9cfb8fdbc8e164aa6386f6c49c771990b5c7e2cfef57a3dd77741017b3f6f3277a41
+Description: Linux kernel modules for version 7.0.0
+Description-md5: a02d3ab9bae753cdbf933c595a9b3909
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: linux-modules-7.0.0-48-generic
+Source: linux
+Priority: optional
+Section: kernel
+Installed-Size: 163970
+Maintainer: Ubuntu Kernel Team <kernel-team@lists.ubuntu.com>
+Architecture: amd64
+Version: 7.0.0-48.48
+Depends: linux-main-modules-zfs-7.0.0-48-generic, linux-main-modules-v4l2loopback-7.0.0-48-generic, wireless-regdb
+Filename: pool/main/l/linux/linux-modules-7.0.0-48-generic_7.0.0-48.48_amd64.deb
+Size: 169738432
+MD5sum: 61e212692b07276ce16b05410a724125
+SHA1: e17a5263360602868f007fbc53c85bd94ba26d1a
+SHA256: 0f87d62c2a7204e4e27e7b7f7a3915d39b920fc1fac145fc315564b2d3a0f39b
+SHA512: 849c6dae0031d5eb69382f3232a9f0061711f02b15320467534009f01e990ce12e0160ef33d9a23f7e682b8caa8b31ba08f23ebaa76540e16b7c8cb43a40200e
+Description: Linux kernel modules for version 7.0.0
+Description-md5: a02d3ab9bae753cdbf933c595a9b3909
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
