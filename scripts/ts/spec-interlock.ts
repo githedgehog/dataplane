@@ -75,11 +75,11 @@ const ACCEPTED: Accepted[] = [
   },
 ];
 
-function stableName(mutant: string): string {
+const stableName = (mutant: string): string => {
   const match = MUTANT_LINE.exec(mutant);
   if (!match) return mutant;
   return `${match[1]}: ${mutant.slice(match[0].length)}`;
-}
+};
 
 interface Region {
   path: string;
@@ -119,13 +119,13 @@ interface Report {
 
 const readText = (path: string) => readFile(path, "utf8");
 
-async function lineCounts(
+const lineCounts = async (
   pkg: string,
   tests: string[],
   paths: string[],
   outDir: string,
   sharedTarget: string,
-): Promise<Map<string, number> | null> {
+): Promise<Map<string, number> | null> => {
   const env = {
     LLVM_COV: join(REPO, "devroot", "bin", "llvm-cov"),
     LLVM_PROFDATA: join(REPO, "devroot", "bin", "llvm-profdata"),
@@ -177,15 +177,15 @@ async function lineCounts(
     }
   }
   return counts;
-}
+};
 
-async function duvetReport(jsonPath: string): Promise<Report> {
+const duvetReport = async (jsonPath: string): Promise<Report> => {
   const { code } = await run("duvet", ["report", "--json", jsonPath]);
   if (code !== 0) throw new Error("duvet report failed");
   return JSON.parse(await readText(jsonPath));
-}
+};
 
-function skipCitationBlock(lines: string[], start: number): number {
+const skipCitationBlock = (lines: string[], start: number): number => {
   let i = start;
   while (i < lines.length) {
     const line = lines[i];
@@ -202,9 +202,9 @@ function skipCitationBlock(lines: string[], start: number): number {
     break;
   }
   return i;
-}
+};
 
-function itemExtent(lines: string[], start: number): number {
+const itemExtent = (lines: string[], start: number): number => {
   let depth = 0;
   let opened = false;
   let i = start;
@@ -218,25 +218,25 @@ function itemExtent(lines: string[], start: number): number {
     if (!opened && code.trimEnd().endsWith(";")) return i;
   }
   return i;
-}
+};
 
-async function readLines(path: string): Promise<string[]> {
+const readLines = async (path: string): Promise<string[]> => {
   return (await readText(path)).split("\n");
-}
+};
 
-async function implementationRegion(
+const implementationRegion = async (
   source: string,
   line: number,
-): Promise<Region> {
+): Promise<Region> => {
   const lines = await readLines(join(REPO, source));
   const start = skipCitationBlock(lines, line - 1);
   return { path: source, start: start + 1, end: itemExtent(lines, start) + 1 };
-}
+};
 
-async function testName(
+const testName = async (
   source: string,
   line: number,
-): Promise<[string, Region]> {
+): Promise<[string, Region]> => {
   const lines = await readLines(join(REPO, source));
   const start = skipCitationBlock(lines, line - 1);
   for (let i = start; i < Math.min(start + 5, lines.length); i += 1) {
@@ -255,9 +255,9 @@ async function testName(
   throw new Error(
     `${source}:${line}: a type=test citation does not precede a function`,
   );
-}
+};
 
-async function collect(report: Report): Promise<Triple[]> {
+const collect = async (report: Report): Promise<Triple[]> => {
   const triples: Triple[] = [];
   for (const [index, status] of Object.entries(report.statuses)) {
     if (status.citation === undefined || status.test === undefined) continue;
@@ -288,9 +288,9 @@ async function collect(report: Report): Promise<Triple[]> {
     }
   }
   return triples;
-}
+};
 
-async function packageOf(path: string): Promise<string> {
+const packageOf = async (path: string): Promise<string> => {
   const manifest = join(REPO, path.split("/")[0], "Cargo.toml");
   for (const line of (await readText(manifest)).split("\n")) {
     if (line.startsWith("name")) {
@@ -298,9 +298,9 @@ async function packageOf(path: string): Promise<string> {
     }
   }
   throw new Error(`${manifest}: no package name`);
-}
+};
 
-function mutantFilter(regions: Region[]): string {
+const mutantFilter = (regions: Region[]): string => {
   const byFile = new Map<string, Set<number>>();
   for (const region of regions) {
     const lines = byFile.get(region.path) ?? new Set<number>();
@@ -312,9 +312,9 @@ function mutantFilter(regions: Region[]): string {
     return `${escaped}:(${[...lines].sort((a, b) => a - b).join("|")}):`;
   });
   return `^(?:${parts.join("|")})`;
-}
+};
 
-function selectRegions(mutants: string[], regions: Region[]): string[] {
+const selectRegions = (mutants: string[], regions: Region[]): string[] => {
   return mutants.filter((mutant) => {
     const match = MUTANT_LINE.exec(mutant);
     if (!match) return false;
@@ -323,20 +323,20 @@ function selectRegions(mutants: string[], regions: Region[]): string[] {
       (r) => r.path === path && r.start <= Number(line) && Number(line) < r.end,
     );
   });
-}
+};
 
-function testFilterset(tests: string[]): string {
+const testFilterset = (tests: string[]): string => {
   return tests.map((name) => `test(/(^|::)${name}$/)`).join(" + ");
-}
+};
 
 interface Suite {
   testcases?: Record<string, { "filter-match"?: { status?: string } }>;
 }
 
-async function missingTests(
+const missingTests = async (
   pkg: string,
   tests: string[],
-): Promise<string[] | null> {
+): Promise<string[] | null> => {
   const { code, stdout } = await run("cargo", [
     "nextest",
     "list",
@@ -364,7 +364,7 @@ async function missingTests(
     (name) =>
       !selected.some((full) => full === name || full.endsWith(`::${name}`)),
   );
-}
+};
 
 const TERMINAL = new Set([
   "CaughtMutant",
@@ -380,11 +380,11 @@ interface Outcome {
   summary: string;
 }
 
-async function auditMutants(
+const auditMutants = async (
   outDir: string,
   code: number,
   tests: string[],
-): Promise<Result | null> {
+): Promise<Result | null> => {
   const readJson = async (name: string) => {
     try {
       return JSON.parse(await readText(join(outDir, "mutants.out", name)));
@@ -439,7 +439,7 @@ async function auditMutants(
     };
   }
   return null;
-}
+};
 
 interface Result {
   outcome:
@@ -461,12 +461,12 @@ interface Result {
   timeout?: string[];
 }
 
-async function runTriple(
+const runTriple = async (
   triple: Triple,
   output: string,
   jobs: number,
   used: Set<Accepted>,
-): Promise<Result> {
+): Promise<Result> => {
   const pkg = await packageOf(triple.implementations[0].path);
   const testPackages = new Set(
     await Promise.all(triple.testSites.map((s) => packageOf(s.path))),
@@ -600,7 +600,7 @@ async function runTriple(
     unviable,
     timeout,
   };
-}
+};
 
 interface Recorded {
   index: string;
@@ -619,7 +619,7 @@ interface Recorded {
   timeout: number;
 }
 
-function parseArgs(argv: string[]) {
+const parseArgs = (argv: string[]) => {
   const args = {
     list: false,
     help: false,
@@ -663,9 +663,9 @@ function parseArgs(argv: string[]) {
     }
   }
   return args;
-}
+};
 
-async function main(): Promise<number> {
+const main = async (): Promise<number> => {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
@@ -843,6 +843,6 @@ async function main(): Promise<number> {
     }/${triples.length} requirements hold their citations`,
   );
   return failures ? 1 : 0;
-}
+};
 
 process.exitCode = await main();

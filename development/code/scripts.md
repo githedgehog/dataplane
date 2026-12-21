@@ -16,6 +16,16 @@ Import local modules with their extension (`./lib/run.ts`).
 Node skips type checking, so `just lint-ts` runs `tsc`.
 The `erasableSyntaxOnly` setting rejects syntax that requires JavaScript generation, such as enums and parameter properties.
 
+## Style
+
+Define functions as arrow functions bound to `const`, such as `const total = (rows: Row[]) => ...`.
+Use a `function` declaration only where an arrow function cannot express the definition:
+
+- a function called before its definition while the module loads;
+- overload signatures;
+- an assertion function (`asserts value is T`), which as a `const` needs an explicit type annotation;
+- a generator (`function*`).
+
 ## Tests
 
 Put tests beside the module in `name.test.ts` using `node:test` and `node:assert`.
