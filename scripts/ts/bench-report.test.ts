@@ -136,7 +136,7 @@ test("the headline notes a change in bytes allocated", () => {
 test("the table has one line per row under a header and an alignment line", () => {
   const lines = table([row({ pct: 10, now: 1100, before: 1000 })]).split("\n");
   assert.equal(lines.length, 3);
-  assert.equal(lines[1], "|---|---|---|---:|---:|---:|---|");
+  assert.equal(lines[1], "| --- | --- | --- | ---: | ---: | ---: | --- |");
   assert.equal(
     lines[2],
     "| lookup x | Callgrind | Ir | 1,000 | 1,100 | +10.00% | ▰▰▰▰▰▰▰▰▰▰ |",

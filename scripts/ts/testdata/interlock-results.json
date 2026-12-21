@@ -1,0 +1,30 @@
+{
+  "requirements": [
+    {
+      "index": "7",
+      "spec": "https://www.rfc-editor.org/rfc/rfc4787",
+      "section": "section-4.1",
+      "outcome": "decorative",
+      "detail": "the guard in IpAllocator<I> is never false",
+      "implementations": ["nat/src/alloc.rs:10-20"],
+      "tests": ["a_test_name"],
+      "caught": 3,
+      "missed": [
+        "nat/src/alloc.rs:12:5: replace || with && in IpAllocator<I>::allocate",
+        "nat/src/alloc.rs:14:9: replace `x` with `y`"
+      ],
+      "unreached": [
+        "nat/src/alloc.rs:12:5: replace || with && in IpAllocator<I>::allocate"
+      ],
+      "tolerated": ["nat/src/alloc.rs:14:9: replace `x` with `y`"],
+      "accepted": [
+        {
+          "mutant": "nat/src/alloc.rs: replace < with <= in f",
+          "reason": "Equivalent: `ones == 128` cannot occur."
+        }
+      ],
+      "unviable": 0,
+      "timeout": 0
+    }
+  ]
+}

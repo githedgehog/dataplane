@@ -4,7 +4,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { join, markup, mermaid, text } from "./markdown.ts";
+import {
+  authored,
+  code,
+  htmlText,
+  join,
+  link,
+  Markdown,
+  markup,
+  mermaid,
+  table,
+  text,
+} from "./markdown.ts";
 
 test("text escapes what would format, link or split a table cell", () => {
   assert.equal(
@@ -39,4 +50,49 @@ test("join keeps the separator as given", () => {
 test("mermaid fences the diagram and refuses a fence inside it", () => {
   assert.equal(mermaid("pie"), "```mermaid\npie\n```");
   assert.throws(() => mermaid("pie\n```\nx"));
+});
+
+test("code fences past the longest run of backticks inside", () => {
+  assert.equal(code("a_b"), "`a_b`");
+  assert.equal(code("replace `x` with `y`"), "`` replace `x` with `y` ``");
+  assert.equal(code("``"), "``` `` ```");
+});
+
+test("link percent-encodes what would end the destination", () => {
+  assert.equal(
+    link(text("x"), "https://e.org/a b(c)"),
+    "[x](https://e.org/a%20b%28c%29)",
+  );
+});
+
+test("link percent-encodes non-ASCII whitespace as UTF-8", () => {
+  assert.equal(
+    link(text("x"), "https://e.org/a\u00a0b\u2003c"),
+    "[x](https://e.org/a%C2%A0b%E2%80%83c)",
+  );
+  assert.equal(decodeURI("a%C2%A0b%E2%80%83c"), "a\u00a0b\u2003c");
+});
+
+test("htmlText escapes for an HTML block, not with backslashes", () => {
+  assert.equal(
+    htmlText("IpAllocator<I> & co"),
+    "IpAllocator&lt;I&gt; &amp; co",
+  );
+});
+
+test("a table escapes a pipe inside a code span in a cell", () => {
+  const t = table(
+    [{ head: "mutant" }, { head: "n", align: "right" }],
+    [[code("a || b"), text(1)]],
+  );
+  assert.equal(t, "| mutant | n |\n| --- | ---: |\n| `a \\|\\| b` | 1 |");
+});
+
+test("a table refuses a row with the wrong number of cells", () => {
+  assert.throws(() => table([{ head: "a" }], [[text(1), text(2)]]));
+});
+
+test("authored Markdown and the Markdown schema keep text as written", () => {
+  assert.equal(authored("`x` *y*"), "`x` *y*");
+  assert.equal(Markdown.parse("`x` *y*"), "`x` *y*");
 });
