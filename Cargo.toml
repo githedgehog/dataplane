@@ -194,7 +194,7 @@ kanal = { version = "0.1.1", default-features = false, features = [] }
 kube = { version = "5.3.0", default-features = false, features = [] }
 kube-core = { version = "5.3.0", default-features = false, features = [] }
 left-right = { version = "0.11.8", default-features = false, features = [] }
-libc = { version = "0.2.191", default-features = false, features = [] }
+libc = { version = "0.2.192", default-features = false, features = [] }
 linkme = { version = "0.3.40", default-features = false, features = [] }
 loom = { version = "0.7.3", default-features = false, features = [] }
 memmap2 = { version = "0.9.12", default-features = false, features = [] }
