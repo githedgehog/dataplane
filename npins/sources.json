@@ -345,9 +345,9 @@
     },
     "linux-fancy": {
       "type": "Url",
-      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.69.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz",
       "unpack": true,
-      "hash": "sha256-Y09CS8ypj+zLrbkvoZgIPWpd/crEhjk5y5jRmDN2Stc=",
+      "hash": "sha256-xo0ksaaSpJFvt9rburiBpRz8J8XVlxuHJv2lslpwXZc=",
       "frozen": true
     },
     "mermaid": {
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "820c15302f1604d9db1b1e66f3c1c901341889bc",
-      "url": "https://github.com/linux-rdma/perftest/archive/820c15302f1604d9db1b1e66f3c1c901341889bc.tar.gz",
-      "hash": "sha256-ih83qm5AnPPSKRBkvXjHi1utWn8F4CcLhtMLJ4oUnZA="
+      "revision": "a4047d9e5695c6787cd7ba47cd44769367ee8284",
+      "url": "https://github.com/linux-rdma/perftest/archive/a4047d9e5695c6787cd7ba47cd44769367ee8284.tar.gz",
+      "hash": "sha256-B/9PnPYhhhNCDndPu+qjWgwCEr1hpvU22fUeO4Fk+oI="
     },
     "rdma-core": {
       "type": "Git",
@@ -441,9 +441,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "de366177c8e99842f0abb5cc74fcff8dadda5e9e",
-      "url": "https://github.com/oxalica/rust-overlay/archive/de366177c8e99842f0abb5cc74fcff8dadda5e9e.tar.gz",
-      "hash": "sha256-gPhZtT84P9Pfr4iiGoQPn3jgxgXrdl/mejqc9wBjgiU="
+      "revision": "61811966f23788444354669db4eaaa843e5a45fb",
+      "url": "https://github.com/oxalica/rust-overlay/archive/61811966f23788444354669db4eaaa843e5a45fb.tar.gz",
+      "hash": "sha256-7OztTGEjvu6ZBxzPvShvTuGO+hN85R8HHRMrDNWEkFQ="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
