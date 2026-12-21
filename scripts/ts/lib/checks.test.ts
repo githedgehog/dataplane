@@ -9,10 +9,16 @@ import * as fc from "fast-check";
 
 import { cargoFeatureFlags } from "./cargo.ts";
 import {
+  argBatches,
   denyErrors,
   holdsTests,
+  imageBase,
+  isImageArtifact,
   lintWiringProblems,
+  pushFilter,
+  referencedDerivations,
   splitKnown,
+  unfiltered,
   untestedTargets,
 } from "./checks.ts";
 import { evaluate, words } from "./justfile.testing.ts";
@@ -208,4 +214,95 @@ test("feature flags name every feature, and drop the defaults only when asked", 
       assert.equal(flags.includes("--features"), settings.features.length > 0);
     }),
   );
+});
+
+const HASH = "0123456789abcdfghijklmnpqrsvwxyz";
+
+test("the push filter is read from the nix-shell action", async () => {
+  const filter = pushFilter(
+    await readFile(`${REPO}/.github/actions/nix-shell/action.yml`, "utf8"),
+  );
+  assert.ok(filter !== null);
+  const deps = `/nix/store/${HASH}-dataplane-deps-0.42.0`;
+  const paths = [
+    `/nix/store/${HASH}-dataplane-volatile-dataplane.tar.gz`,
+    `/nix/store/${HASH}-dataplane-conf.json`,
+    `/nix/store/${HASH}-stream-dataplane`,
+    `/nix/store/${HASH}-debug-tools-env`,
+    deps,
+  ];
+  assert.deepEqual(await unfiltered(filter, paths), [deps]);
+});
+
+test("the push filter is applied as grep -E applies it", async () => {
+  const base = `/nix/store/${HASH}-dataplane-base.json`;
+  // JavaScript reads (?:...) as a group; GNU grep -E reads (:base|conf).
+  assert.deepEqual(await unfiltered("-(?:base|conf)\\.json$", [base]), [base]);
+  assert.deepEqual(await unfiltered("-(base|conf)\\.json$", [base]), []);
+});
+
+test("long argument lists are split into batches under the limit", () => {
+  const args = Array.from({ length: 10 }, (_, i) => `arg-${i}`);
+  const batches = argBatches(args, 20);
+  assert.deepEqual(batches.flat(), args);
+  for (const batch of batches) {
+    assert.ok(batch.join(" ").length + 1 <= 20, batch.join(" "));
+  }
+  assert.deepEqual(argBatches([]), []);
+});
+
+test("an action without a push filter has none", () => {
+  const action =
+    "runs:\n  steps:\n    - uses: x\n    - with:\n        name: y\n";
+  assert.equal(pushFilter(action), null);
+});
+
+test("an image's base name drops the hash, volatile prefix and archive suffix", () => {
+  assert.equal(
+    imageBase(`/nix/store/${HASH}-dataplane-volatile-dataplane.tar.gz`),
+    "dataplane",
+  );
+  assert.equal(imageBase(`/nix/store/${HASH}-frr.tar.gz`), "frr");
+  assert.equal(imageBase(`/nix/store/${HASH}-debug-tools`), "debug-tools");
+});
+
+test("only an image's own dockerTools artifacts are candidates", () => {
+  const path = (name: string) => `/nix/store/${HASH}-${name}`;
+  for (const name of [
+    "dataplane-base.json",
+    "dataplane-conf.json",
+    "dataplane-customisation-layer",
+    "dataplane-env",
+    "stream-dataplane",
+  ]) {
+    assert.ok(isImageArtifact(path(name), "dataplane"), name);
+  }
+  for (const name of [
+    "dataplane-debugger-env",
+    "dataplane-deps-0.42.0",
+    "stream-dataplane-debugger",
+    "dataplane",
+  ]) {
+    assert.ok(!isImageArtifact(path(name), "dataplane"), name);
+  }
+});
+
+test("a derivation's references to a dependency build are found, deduplicated and sorted", () => {
+  const drv = (h: string, name: string) =>
+    `/nix/store/${h.repeat(32)}-${name}.drv`;
+  const text = [
+    drv("b", "dataplane-deps-0.42.0"),
+    drv("a", "dataplane-deps-0.42.0"),
+    drv("b", "dataplane-deps-0.42.0"),
+    drv("c", "dataplane-tests-deps-0.42.0"),
+    drv("d", "dataplane-deps.sh"),
+  ]
+    .map((path) => `("out","${path}")`)
+    .join(",");
+  assert.deepEqual(referencedDerivations(text, "dataplane-deps"), [
+    drv("a", "dataplane-deps-0.42.0"),
+    drv("b", "dataplane-deps-0.42.0"),
+    drv("d", "dataplane-deps.sh"),
+  ]);
+  assert.deepEqual(referencedDerivations(text, "dataplane.deps"), []);
 });

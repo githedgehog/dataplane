@@ -7,12 +7,16 @@
 //   check.ts <settings flags> -- test-targets
 //   check.ts <settings flags> -- lint-wiring
 //   check.ts <settings flags> -- advisories <base> <all>
+//   check.ts <settings flags> -- push-filter
+//   check.ts <settings flags> -- deps-reuse
 //
 // Each exits 1 if it reported a problem.
 
 import {
   checkAdvisories,
+  checkDepsReuse,
   checkLintWiring,
+  checkPushFilter,
   checkTestTargets,
 } from "../lib/checks.ts";
 import { runMain } from "../lib/main.ts";
@@ -36,6 +40,14 @@ await runMain("check", async () => {
       noArgs();
       problems = await checkLintWiring();
       break;
+    case "push-filter":
+      noArgs();
+      problems = await checkPushFilter();
+      break;
+    case "deps-reuse":
+      noArgs();
+      problems = await checkDepsReuse();
+      break;
     case "advisories": {
       const [base, all] = args;
       if (
@@ -50,7 +62,7 @@ await runMain("check", async () => {
     }
     default:
       throw new SettingsError(
-        `unknown check ${JSON.stringify(check ?? "")}: use test-targets, lint-wiring or advisories`,
+        `unknown check ${JSON.stringify(check ?? "")}: use test-targets, lint-wiring, advisories, push-filter or deps-reuse`,
       );
   }
   return problems === 0 ? 0 : 1;
