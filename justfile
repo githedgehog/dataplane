@@ -759,6 +759,10 @@ depgraph:
 pin-kernels *kernels: _ts
     {{ _node }} scripts/ts/bin/pins.ts {{ kernels }}
 
+# Regenerate the rustdoc header for the pinned KaTeX and Mermaid versions.
+update-doc-headers: _ts
+    {{ _node }} scripts/ts/bin/doc-headers.ts
+
 [script]
 bump-actions:
     {{ _just_debuggable_ }}
