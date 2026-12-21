@@ -2,487 +2,59 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+// Check that each requirement's cited tests notice a change to its cited
+// code: mutate the code with cargo-mutants and see which mutants the tests
+// catch. See interlock/ for the parts.
+
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { parse as parseToml } from "smol-toml";
-import * as z from "zod";
-
 import {
-  duvetReport,
-  entries,
-  type Report,
-  type RequirementId,
-  type SectionId,
-  type SpecId,
-} from "./lib/duvet.ts";
-import { type Outcome, type Recorded, type Results } from "./lib/interlock.ts";
-import { parseJson, readJson } from "./lib/json.ts";
-import { Markdown } from "./lib/markdown.ts";
-import { $, REPO } from "./lib/run.ts";
+  type Accepted,
+  loadAccepted,
+  showRequirement,
+} from "./interlock/accepted.ts";
+import { lineCounts, missingTests, packageOf } from "./interlock/cargo.ts";
+import { mutate } from "./interlock/mutants.ts";
+import {
+  type CitedRequirement,
+  citedRequirements,
+  showRegion,
+  testNames,
+} from "./interlock/source.ts";
+import {
+  classify,
+  describe,
+  type Failure,
+  isFailure,
+  type Result,
+  toRecorded,
+  uncovered,
+} from "./interlock/verdict.ts";
+import { duvetReport } from "./lib/duvet.ts";
+import type { Recorded, Results } from "./lib/interlock.ts";
+import { REPO } from "./lib/run.ts";
 
-/** Runs `cmd` in the repository with `env` added, capturing its output. */
-const run = (
-  cmd: string,
-  args: readonly string[],
-  env: Record<string, string> = {},
-) => $`${cmd} ${args}`.env(env).quiet().noThrow();
-
-const join = (...parts: string[]) => parts.join("/").replaceAll(/\/+/g, "/");
-
-const CITATION_LINE = /^\s*\/\/[=#]/;
-const ATTRIBUTE_LINE = /^\s*#\[/;
-const FN_LINE = /\bfn\s+([A-Za-z_][A-Za-z0-9_]*)/;
-const MUTANT_LINE = /^([^:]+):(\d+):(\d+): /;
-
-interface Accepted {
-  /** `<specification>#<section>`, as in a duvet citation. */
-  requirement: string;
-  /** cargo-mutants' description of the mutant, without line and column. */
-  mutant: string;
-  /** Why the surviving mutant is acceptable, in Markdown. */
-  reason: Markdown;
-}
-
-const ACCEPTED_FILE = join(REPO, ".duvet", "accepted-mutants.toml");
-
-const AcceptedFile = z.object({
-  accepted: z.array(
-    z.object({
-      requirements: z.array(z.string()).min(1),
-      mutant: z.string(),
-      // One paragraph, wrapped in the file; line breaks read as spaces.
-      reason: z
-        .string()
-        .transform((reason) => reason.replace(/\s+/g, " ").trim())
-        .pipe(Markdown),
-    }),
-  ),
-});
-
-/** The accepted mutants, one entry per requirement an entry names. */
-const loadAccepted = async (): Promise<Accepted[]> => {
-  let file: z.infer<typeof AcceptedFile>;
-  try {
-    file = AcceptedFile.parse(parseToml(await readText(ACCEPTED_FILE)));
-  } catch (e) {
-    throw new Error(`${ACCEPTED_FILE}: ${(e as Error).message}`);
-  }
-  return file.accepted.flatMap(({ requirements, mutant, reason }) =>
-    requirements.map((requirement) => ({ requirement, mutant, reason })),
-  );
-};
-
-const stableName = (mutant: string): string => {
-  const match = MUTANT_LINE.exec(mutant);
-  if (!match) return mutant;
-  return `${match[1]}: ${mutant.slice(match[0].length)}`;
-};
-
-// TODO: this likely wants a zod type.  Not sure
-interface Region {
-  path: string;
-  start: number;
-  end: number;
-}
-
-const showRegion = (r: Region) => `${r.path}:${r.start}-${r.end - 1}`;
-
-interface Triple {
-  index: RequirementId;
-  spec: SpecId;
-  section: SectionId;
-  implementations: Region[];
-  tests: string[];
-  testSites: Region[];
-}
-
-const readText = (path: string) => readFile(path, "utf8");
-
-// The parts of `cargo llvm-cov report --json` (llvm-cov export) read here.
-const CoverageReport = z.object({
-  data: z
-    .array(
-      z.object({
-        files: z.array(
-          z.object({
-            filename: z.string(),
-            // [line, column, count, has count, region entry, gap region]
-            segments: z.array(
-              z.tuple(
-                [z.number().int(), z.number().int(), z.number(), z.boolean()],
-                z.unknown(),
-              ),
-            ),
-          }),
-        ),
-      }),
-    )
-    .min(1),
-});
-
-// TODO: needs a doc comment
-const lineCounts = async (
-  pkg: string,
-  tests: string[],
-  paths: string[],
-  outDir: string,
-  sharedTarget: string,
-): Promise<Map<string, number> | null> => {
-  const env = {
-    LLVM_COV: join(REPO, "devroot", "bin", "llvm-cov"),
-    LLVM_PROFDATA: join(REPO, "devroot", "bin", "llvm-profdata"),
-    CARGO_TARGET_DIR: sharedTarget,
-  };
-  await mkdir(outDir, { recursive: true });
-
-  const step = async (args: string[]) => {
-    const { code, stderr } = await run("cargo", args, env);
-    if (code !== 0) {
-      console.log(`    warning: coverage step \`${args.join(" ")}\` failed`);
-      const tail = stderr.trim().split("\n").slice(-3).join("\n        ");
-      if (tail) console.log(`        ${tail}`);
-    }
-    return code === 0;
-  };
-
-  const jsonPath = join(outDir, "coverage.json");
-  const ok =
-    (await step(["llvm-cov", "clean", "--workspace", "--profraw-only"])) &&
-    (await step([
-      "llvm-cov",
-      "--no-report",
-      "--branch",
-      "nextest",
-      "-p",
-      pkg,
-      "-E",
-      testFilterset(tests),
-    ])) &&
-    (await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]));
-  if (!ok) return null;
-
-  const counts = new Map<string, number>();
-  let report: z.infer<typeof CoverageReport>;
-  try {
-    report = await readJson(CoverageReport, jsonPath);
-  } catch (e) {
-    console.log(`    warning: coverage report unreadable: ${e}`);
-    return null;
-  }
-  for (const file of report.data[0].files) {
-    const match = paths.find((p) => file.filename.endsWith(p));
-    if (!match) continue;
-    for (const [line, _col, count, hasCount] of file.segments) {
-      if (!hasCount) continue;
-      const key = `${match}:${line}`;
-      counts.set(key, Math.max(counts.get(key) ?? 0, count));
-    }
-  }
-  return counts;
-};
-
-const skipCitationBlock = (lines: string[], start: number): number => {
-  let i = start;
-  while (i < lines.length) {
-    const line = lines[i];
-    const stripped = line.trim();
-    if (
-      stripped === "" ||
-      CITATION_LINE.test(line) ||
-      stripped.startsWith("//") ||
-      ATTRIBUTE_LINE.test(line)
-    ) {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  return i;
-};
-
-const itemExtent = (lines: string[], start: number): number => {
-  let depth = 0;
-  let opened = false;
-  let i = start;
-  while (i < lines.length) {
-    const code = lines[i].split("//")[0];
-    const opens = (code.match(/\{/g) ?? []).length;
-    depth += opens - (code.match(/\}/g) ?? []).length;
-    if (opens > 0) opened = true;
-    i += 1;
-    if (opened && depth <= 0) return i;
-    if (!opened && code.trimEnd().endsWith(";")) return i;
-  }
-  return i;
-};
-
-const readLines = async (path: string): Promise<string[]> => {
-  return (await readText(path)).split("\n");
-};
-
-const implementationRegion = async (
-  source: string,
-  line: number,
-): Promise<Region> => {
-  const lines = await readLines(join(REPO, source));
-  const start = skipCitationBlock(lines, line - 1);
-  return { path: source, start: start + 1, end: itemExtent(lines, start) + 1 };
-};
-
-const testName = async (
-  source: string,
-  line: number,
-): Promise<[string, Region]> => {
-  const lines = await readLines(join(REPO, source));
-  const start = skipCitationBlock(lines, line - 1);
-  for (let i = start; i < Math.min(start + 5, lines.length); i += 1) {
-    const match = FN_LINE.exec(lines[i]);
-    if (match) {
-      return [
-        match[1],
-        {
-          path: source,
-          start: i + 1,
-          end: itemExtent(lines, i) + 1,
-        },
-      ];
-    }
-  }
-  throw new Error(
-    `${source}:${line}: a type=test citation does not precede a function`,
-  );
-};
-
-const collect = async (report: Report): Promise<Triple[]> => {
-  const triples: Triple[] = [];
-  for (const [index, status] of entries(report.statuses)) {
-    if (status.citation === undefined || status.test === undefined) continue;
-    let triple: Triple | undefined;
-    for (const j of status.related) {
-      const annotation = report.annotations[j];
-      triple ??= {
-        index,
-        spec: annotation.target_path,
-        section: annotation.target_section,
-        implementations: [],
-        tests: [],
-        testSites: [],
-      };
-      if (annotation.type === "CITATION") {
-        triple.implementations.push(
-          await implementationRegion(annotation.source, annotation.line),
-        );
-      } else if (annotation.type === "TEST") {
-        const [name, site] = await testName(annotation.source, annotation.line);
-        triple.tests.push(name);
-        triple.testSites.push(site);
-      }
-    }
-    if (triple && triple.implementations.length && triple.tests.length) {
-      triples.push(triple);
-    }
-  }
-  return triples;
-};
-
-const packageOf = async (path: string): Promise<string> => {
-  const manifest = join(REPO, path.split("/")[0], "Cargo.toml");
-  for (const line of (await readText(manifest)).split("\n")) {
-    if (line.startsWith("name")) {
-      return line.split("=")[1].trim().replaceAll('"', "");
-    }
-  }
-  throw new Error(`${manifest}: no package name`);
-};
-
-const mutantFilter = (regions: Region[]): string => {
-  const byFile = new Map<string, Set<number>>();
-  for (const region of regions) {
-    const lines = byFile.get(region.path) ?? new Set<number>();
-    for (let n = region.start; n < region.end; n += 1) lines.add(n);
-    byFile.set(region.path, lines);
-  }
-  const parts = [...byFile.entries()].sort().map(([path, lines]) => {
-    const escaped = path.replaceAll(".", "\\.");
-    return `${escaped}:(${[...lines].sort((a, b) => a - b).join("|")}):`;
-  });
-  return `^(?:${parts.join("|")})`;
-};
-
-const selectRegions = (mutants: string[], regions: Region[]): string[] => {
-  return mutants.filter((mutant) => {
-    const match = MUTANT_LINE.exec(mutant);
-    if (!match) return false;
-    const [, path, line] = match;
-    return regions.some(
-      (r) => r.path === path && r.start <= Number(line) && Number(line) < r.end,
-    );
-  });
-};
-
-const testFilterset = (tests: string[]): string => {
-  return tests.map((name) => `test(/(^|::)${name}$/)`).join(" + ");
-};
-
-// The parts of `cargo nextest list --message-format json` read here.
-const TestList = z.object({
-  "rust-suites": z.record(
-    z.string(),
-    z.object({
-      testcases: z.record(
-        z.string(),
-        z.object({ "filter-match": z.object({ status: z.string() }) }),
-      ),
-    }),
-  ),
-});
-
-const missingTests = async (
-  pkg: string,
-  tests: string[],
-): Promise<string[] | null> => {
-  const { code, stdout } = await run("cargo", [
-    "nextest",
-    "list",
-    "-p",
-    pkg,
-    "-E",
-    testFilterset(tests),
-    "--message-format",
-    "json",
-  ]);
-  if (code !== 0) return null;
-  let suites: z.infer<typeof TestList>["rust-suites"];
-  try {
-    suites = parseJson(TestList, stdout, "cargo nextest list")["rust-suites"];
-  } catch (e) {
-    console.log(`    warning: ${(e as Error).message}`);
-    return null;
-  }
-  const selected: string[] = [];
-  for (const suite of Object.values(suites)) {
-    for (const [name, testcase] of Object.entries(suite.testcases)) {
-      if (testcase["filter-match"].status === "matches") selected.push(name);
-    }
-  }
-  return tests.filter(
-    (name) =>
-      !selected.some((full) => full === name || full.endsWith(`::${name}`)),
-  );
-};
-
-const TERMINAL = new Set([
-  "CaughtMutant",
-  "MissedMutant",
-  "Timeout",
-  "Unviable",
-]);
-
-const COMPLETED = new Set([0, 2, 3]);
-
-// The parts of cargo-mutants' mutants.out read here.
-const MutantOutcomes = z.object({
-  outcomes: z.array(
-    z.object({
-      // "Baseline", or an object describing the mutant.
-      scenario: z.unknown(),
-      summary: z.string(),
-    }),
-  ),
-});
-const GeneratedMutants = z.array(z.unknown());
-
-const auditMutants = async (
-  outDir: string,
-  code: number,
-  tests: string[],
-): Promise<Result | null> => {
-  const read = <T extends z.ZodType>(schema: T, name: string) =>
-    readJson(schema, join(outDir, "mutants.out", name));
-  let all: z.infer<typeof MutantOutcomes>["outcomes"];
-  let generated: unknown[];
-  try {
-    all = (await read(MutantOutcomes, "outcomes.json")).outcomes;
-    generated = await read(GeneratedMutants, "mutants.json");
-  } catch (e) {
-    return {
-      outcome: "error",
-      detail: `cargo mutants exited ${code} without writing a readable mutants.out (${(e as Error).message}); nothing was measured`,
-    };
-  }
-  const baseline = all.find((o) => o.scenario === "Baseline");
-  if (!baseline) {
-    return {
-      outcome: "error",
-      detail: `cargo mutants exited ${code} without recording a baseline; nothing was measured`,
-    };
-  }
-  if (baseline.summary !== "Success") {
-    return {
-      outcome: "failing",
-      detail: `${tests.join(
-        ", ",
-      )} do not pass against unmutated code (baseline ${baseline.summary}); no mutant says anything until they do`,
-    };
-  }
-  const tested = all.filter((o) => o.scenario !== "Baseline");
-  if (tested.length !== generated.length) {
-    return {
-      outcome: "error",
-      detail: `cargo mutants exited ${code} having tested ${tested.length} of the ${generated.length} mutants it generated; the buckets are a partial run`,
-    };
-  }
-  const unclassified = tested.filter((o) => !TERMINAL.has(o.summary));
-  if (unclassified.length) {
-    return {
-      outcome: "error",
-      detail: `cargo mutants left ${unclassified.length} mutants in ${[
-        ...new Set(unclassified.map((o) => o.summary)),
-      ].join(", ")}, which is not a result this tool knows how to read`,
-    };
-  }
-  if (!COMPLETED.has(code)) {
-    return {
-      outcome: "error",
-      detail: `cargo mutants exited ${code}, which does not mean a completed run; the buckets are not evidence`,
-    };
-  }
-  return null;
-};
-
-interface Result {
-  outcome: Outcome;
-  detail?: string;
-  caught?: string[];
-  missed?: string[];
-  accepted?: Accepted[];
-  unreached?: string[];
-  tolerated?: string[];
-  unviable?: string[];
-  timeout?: string[];
-}
-
-const runTriple = async (
-  triple: Triple,
-  output: string,
-  jobs: number,
-  known: readonly Accepted[],
-  used: Set<Accepted>,
-): Promise<Result> => {
-  const pkg = await packageOf(triple.implementations[0].path);
+/**
+ * The package holding both the cited code and the cited tests, or why the
+ * requirement cannot be checked: the interlock mutates one package at a
+ * time, and the tests must exist.
+ */
+const checkedPackage = async (
+  requirement: CitedRequirement,
+): Promise<string | Failure> => {
+  const pkg = await packageOf(requirement.implementations[0].path);
   const testPackages = new Set(
-    await Promise.all(triple.testSites.map((s) => packageOf(s.path))),
+    await Promise.all(requirement.tests.map((t) => packageOf(t.region.path))),
   );
   if (testPackages.size !== 1 || !testPackages.has(pkg)) {
     return {
       outcome: "unsupported",
-      detail: `implementation in ${pkg}, tests in ${[...testPackages].join(
-        ", ",
-      )}`,
+      detail: `implementation in ${pkg}, tests in ${[...testPackages].join(", ")}`,
     };
   }
-  const missing = await missingTests(pkg, triple.tests);
+  const missing = await missingTests(pkg, testNames(requirement));
   if (missing === null) {
     return {
       outcome: "error",
@@ -495,115 +67,66 @@ const runTriple = async (
       detail: `${pkg} has no test named ${missing.join(", ")}`,
     };
   }
+  return pkg;
+};
 
-  const outDir = join(output, `requirement-${triple.index}`);
-  const files = [...new Set(triple.implementations.map((r) => r.path))].sort();
-
+/** Check one requirement: its package, coverage, then mutants. */
+const check = async (
+  requirement: CitedRequirement,
+  options: { output: string; jobs: number; known: readonly Accepted[] },
+): Promise<Result> => {
+  const pkg = await checkedPackage(requirement);
+  if (typeof pkg !== "string") return pkg;
+  const outDir = join(options.output, `requirement-${requirement.index}`);
+  const tests = testNames(requirement);
+  const regions = requirement.implementations;
   const counts = await lineCounts(
     pkg,
-    triple.tests,
-    files,
+    tests,
+    [...new Set(regions.map((r) => r.path))].sort(),
     outDir,
-    join(output, "cov-target"),
+    join(options.output, "cov-target"),
   );
-  const regionLines = triple.implementations.flatMap((r) =>
-    Array.from(
-      { length: r.end - r.start },
-      (_, i) => `${r.path}:${r.start + i}`,
-    ),
-  );
-  const executable = regionLines.filter((key) => counts?.has(key));
-  const executed = executable.filter((key) => (counts?.get(key) ?? 0) > 0);
-  if (counts && executable.length && !executed.length) {
-    return {
-      outcome: "uncovered",
-      detail: `${triple.tests.join(", ")} never executes ${triple.implementations
-        .map(showRegion)
-        .join(", ")}; the citation cannot be testing this requirement`,
-    };
-  }
-  const mutation = await run("cargo", [
-    "mutants",
-    "--package",
+  const notRun = uncovered(requirement, counts);
+  if (notRun) return notRun;
+  const buckets = await mutate({
     pkg,
-    "--test-tool",
-    "nextest",
-    ...files.flatMap((path) => ["--file", path]),
-    "--re",
-    mutantFilter(triple.implementations),
-    "--output",
+    regions,
+    tests,
     outDir,
-    "--jobs",
-    String(jobs),
-    "--no-times",
-    "--",
-    "-E",
-    testFilterset(triple.tests),
-  ]);
-  const failure = await auditMutants(outDir, mutation.code, triple.tests);
-  if (failure) return failure;
-
-  const read = async (name: string): Promise<string[]> => {
-    const path = join(outDir, "mutants.out", `${name}.txt`);
-    let text: string;
-    try {
-      text = await readText(path);
-    } catch {
-      return [];
-    }
-    return selectRegions(
-      text.split("\n").filter((l) => l.trim() !== ""),
-      triple.implementations,
-    );
-  };
-
-  const [caught, survived, unviable, timeout] = await Promise.all(
-    ["caught", "missed", "unviable", "timeout"].map(read),
-  );
-
-  const accepted: Accepted[] = [];
-  const missed = survived.filter((mutant) => {
-    const entry = known.find(
-      (a) =>
-        a.requirement === `${triple.spec}#${triple.section}` &&
-        a.mutant === stableName(mutant),
-    );
-    if (entry) {
-      accepted.push(entry);
-      used.add(entry);
-      return false;
-    }
-    return true;
+    jobs: options.jobs,
   });
-  if (!caught.length && !missed.length && !accepted.length) {
-    const why =
-      unviable.length || timeout.length
-        ? `${unviable.length} unviable and ${timeout.length} timed out, so none could be tested`
-        : "generated no mutants";
-    return {
-      outcome: "no-mutants",
-      detail: `the cited region ${triple.implementations
-        .map(showRegion)
-        .join(", ")} ${why}; the citation cannot be checked this way`,
-      unviable,
-      timeout,
-    };
-  }
-  const reached = (mutant: string) => {
-    const match = MUTANT_LINE.exec(mutant);
-    return match ? (counts!.get(`${match[1]}:${match[2]}`) ?? 0) > 0 : false;
-  };
-  return {
-    outcome: missed.length ? "decorative" : "held",
-    caught,
-    missed,
-    accepted,
-    unreached: counts ? missed.filter((m) => !reached(m)) : [],
-    tolerated: counts ? missed.filter(reached) : [],
-    unviable,
-    timeout,
-  };
+  if (isFailure(buckets)) return buckets;
+  return classify(requirement, buckets, counts, options.known);
 };
+
+const heading = (r: CitedRequirement) =>
+  `${r.spec}#${r.section} (requirement ${r.index})`;
+
+const printList = (requirements: CitedRequirement[]) => {
+  for (const r of requirements) {
+    console.log(`${r.spec}#${r.section}  (requirement ${r.index})`);
+    for (const region of r.implementations) {
+      console.log(`    implementation  ${showRegion(region)}`);
+    }
+    for (const test of r.tests) {
+      console.log(
+        `    test            ${test.name}  [${showRegion(test.region)}]`,
+      );
+    }
+    console.log();
+  }
+  console.log(
+    `${requirements.length} requirements carry both an implementation and a test`,
+  );
+};
+
+const USAGE = [
+  "usage: spec-interlock.ts [--list] [--only <requirement>]... [--jobs N]",
+  "  [--results <path>] records the verdicts as JSON for scripts/ts/duvet-summary.ts",
+  "  results and the instrumented build are kept under target/spec-interlock; the build is",
+  "  the expensive part of a run and every requirement in a package reuses it",
+];
 
 const options = (argv: string[]) => {
   const { values } = parseArgs({
@@ -634,60 +157,28 @@ const options = (argv: string[]) => {
 const main = async (): Promise<number> => {
   const args = options(process.argv.slice(2));
   if (args.help) {
-    console.log(
-      "usage: spec-interlock.ts [--list] [--only <requirement>]... [--jobs N]",
-    );
-    console.log(
-      "  [--results <path>] records the verdicts as JSON for scripts/ts/duvet-summary.ts",
-    );
-    console.log(
-      "  results and the instrumented build are kept under target/spec-interlock; the build is",
-    );
-    console.log(
-      "  the expensive part of a run and every requirement in a package reuses it",
-    );
+    USAGE.forEach((line) => console.log(line));
     return 0;
   }
 
-  const report = await duvetReport(args.json);
-  let triples = await collect(report);
+  let requirements = await citedRequirements(await duvetReport(args.json));
   if (args.only.length) {
-    triples = triples.filter((t) => args.only.includes(t.index));
+    requirements = requirements.filter((r) => args.only.includes(r.index));
     const unmatched = args.only.filter(
-      (id) => !triples.some((t) => t.index === id),
+      (id) => !requirements.some((r) => r.index === id),
     );
     if (unmatched.length) {
       console.error(
-        `error: no requirement carrying both citations is numbered ${unmatched.join(
-          ", ",
-        )}; \`--list\` prints the numbers`,
+        `error: no requirement carrying both citations is numbered ${unmatched.join(", ")}; \`--list\` prints the numbers`,
       );
       return 1;
     }
   }
-
   if (args.list) {
-    for (const triple of triples) {
-      console.log(
-        `${triple.spec}#${triple.section}  (requirement ${triple.index})`,
-      );
-      for (const region of triple.implementations) {
-        console.log(`    implementation  ${showRegion(region)}`);
-      }
-      triple.tests.forEach((name, i) => {
-        console.log(
-          `    test            ${name}  [${showRegion(triple.testSites[i])}]`,
-        );
-      });
-      console.log();
-    }
-    console.log(
-      `${triples.length} requirements carry both an implementation and a test`,
-    );
+    printList(requirements);
     return 0;
   }
-
-  if (!triples.length) {
+  if (!requirements.length) {
     console.error(
       "error: no requirement carries both an implementation and a test citation; there is nothing to check",
     );
@@ -699,94 +190,24 @@ const main = async (): Promise<number> => {
   const used = new Set<Accepted>();
   const recorded: Recorded[] = [];
   let failures = 0;
-  for (const triple of triples) {
-    console.log(
-      `==> ${triple.spec}#${triple.section} (requirement ${triple.index})`,
-    );
-    const result = await runTriple(triple, args.output, args.jobs, known, used);
-    if (result.outcome === "held") {
-      console.log(
-        `    held: ${result.caught!.length} of ${
-          result.caught!.length + result.accepted!.length
-        } mutants in the cited region caught by ${triple.tests.join(", ")}${
-          result.accepted!.length
-            ? `, ${result.accepted!.length} accepted below`
-            : ""
-        }`,
-      );
-    } else if (result.outcome === "decorative") {
-      failures += 1;
-      console.log(
-        `    DECORATIVE: ${result.missed!.length} mutants survive ${triple.tests.join(
-          ", ",
-        )}`,
-      );
-      if (result.unreached?.length) {
-        console.log(
-          `      unreached (${result.unreached.length}) -- the test never runs these lines, so`,
-        );
-        console.log(
-          `      closing them means changing what it feeds, not what it asserts:`,
-        );
-        for (const mutant of result.unreached) console.log(`        ${mutant}`);
-      }
-      if (result.tolerated?.length) {
-        console.log(
-          `      tolerated (${result.tolerated.length}) -- the test runs these lines and passes`,
-        );
-        console.log(
-          `      anyway, so either an assertion is missing or the mutant is equivalent:`,
-        );
-        for (const mutant of result.tolerated) console.log(`        ${mutant}`);
-      }
-      if (!result.unreached?.length && !result.tolerated?.length) {
-        console.log(`      (unclassified -- coverage was not collected)`);
-        for (const mutant of result.missed!) console.log(`        ${mutant}`);
-      }
-    } else {
-      failures += 1;
-      console.log(`    ${result.outcome.toUpperCase()}: ${result.detail}`);
-    }
-    const skipped =
-      (result.unviable?.length ?? 0) + (result.timeout?.length ?? 0);
-    if (skipped && result.outcome !== "no-mutants") {
-      console.log(
-        `    (${skipped} unviable or timed out, not counted either way)`,
-      );
-    }
-    recorded.push({
-      index: triple.index,
-      spec: triple.spec,
-      section: triple.section,
-      outcome: result.outcome,
-      detail: result.detail,
-      implementations: triple.implementations.map(showRegion),
-      tests: triple.tests,
-      caught: result.caught?.length ?? 0,
-      missed: result.missed ?? [],
-      unreached: result.unreached ?? [],
-      tolerated: result.tolerated ?? [],
-      accepted: (result.accepted ?? []).map(({ mutant, reason }) => ({
-        mutant,
-        reason,
-      })),
-      unviable: result.unviable?.length ?? 0,
-      timeout: result.timeout?.length ?? 0,
-    });
-    for (const entry of result.accepted ?? []) {
-      console.log(`    accepted: ${entry.mutant}`);
-      console.log(`        ${entry.reason}`);
-    }
+  for (const requirement of requirements) {
+    console.log(`==> ${heading(requirement)}`);
+    const result = await check(requirement, { ...args, known });
+    if (result.outcome !== "held") failures += 1;
+    if ("accepted" in result) result.accepted.forEach((e) => used.add(e));
+    describe(requirement, result).forEach((line) => console.log(line));
+    recorded.push(toRecorded(requirement, result));
   }
 
+  // An entry no survivor matched excuses nothing; only a run over every
+  // requirement can tell.
   const stale = known.filter((entry) => !used.has(entry));
-  const checkedAll = !args.only.length;
-  if (stale.length && checkedAll) {
+  if (stale.length && !args.only.length) {
     failures += stale.length;
     console.log();
     for (const entry of stale) {
       console.log(`STALE ACCEPT: no surviving mutant matches`);
-      console.log(`    requirement ${entry.requirement}`);
+      console.log(`    requirement ${showRequirement(entry)}`);
       console.log(`    mutant      ${entry.mutant}`);
     }
   }
@@ -798,9 +219,7 @@ const main = async (): Promise<number> => {
 
   console.log();
   console.log(
-    `${
-      triples.length - failures
-    }/${triples.length} requirements hold their citations`,
+    `${requirements.length - failures}/${requirements.length} requirements hold their citations`,
   );
   return failures ? 1 : 0;
 };
