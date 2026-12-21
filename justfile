@@ -211,7 +211,9 @@ _ts_settings := \
     + " --nightly=" + quote(nightly) \
     + " --tag=" + quote(version) \
     + " --jobs=" + quote(jobs) \
-    + " --cores=" + quote(cores)
+    + " --cores=" + quote(cores) \
+    + " --filter=" + quote(filter) \
+    + " --n-vm-host-share=" + quote(n_vm_host_share)
 
 # Build a nix derivation with standard build arguments
 build target="containers.dataplane" *args: _ts
@@ -1433,7 +1435,7 @@ duvet-summary *args: _ts
 
 # Run a test archive with coverage and write reports to target/coverage.
 coverage-archive package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ filter }} {{ args }}
+    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]

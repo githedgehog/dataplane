@@ -48,7 +48,7 @@ build target *args: _ts
 To run a step with one setting changed, call its function with `{ ...settings, instrument: ["coverage"] }` rather than running `just` again:
 a nested `just` gets only the settings passed to it by hand.
 
-While bash recipes remain, the justfile computes the derived settings (`libc`, `kernel`, the tag) and passes them in, so that logic is not written twice.
+While bash recipes remain, the justfile computes the derived settings (`libc`, `kernel`, the tag, `filter`) and passes them in, so that logic is not written twice.
 
 ## Tests
 

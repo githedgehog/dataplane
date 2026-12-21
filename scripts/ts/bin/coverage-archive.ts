@@ -38,6 +38,7 @@ import {
 import { nixBuildOutputs } from "../lib/nix.ts";
 import { $, REPO } from "../lib/run.ts";
 import { SettingsError, parseSettings } from "../lib/settings.ts";
+import { shellWords } from "../lib/words.ts";
 
 await runMain("coverage-archive", async () => {
   const { settings, rest } = parseSettings(process.argv.slice(2));
@@ -73,9 +74,9 @@ await runMain("coverage-archive", async () => {
 
   // Report partial coverage before passing on a test failure.
   const tested =
-    await $`cargo nextest run --archive-file ${archive} --extract-to ${extract} --workspace-remap ${REPO} ${nextestArgs}`
+    await $`cargo nextest run --archive-file ${archive} --extract-to ${extract} --workspace-remap ${REPO} ${shellWords(settings.filter)} ${nextestArgs}`
       .env({
-        ...testRootsEnv(),
+        ...testRootsEnv(settings),
         // Nextest changes cwd; `%m` also pools compatible profiles across tests.
         LLVM_PROFILE_FILE: `${profraw}/cov-%m.profraw`,
       })
