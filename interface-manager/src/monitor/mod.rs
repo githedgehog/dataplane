@@ -18,7 +18,7 @@ use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::packet_route::link::{
     InfoKind, LinkAttribute, LinkFlags, LinkInfo, LinkLayerType, LinkMessage, State,
 };
-use rtnetlink::sys::{AsyncSocket, Socket};
+use rtnetlink::sys::{AsyncSocket, Socket, SocketAddr};
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -26,6 +26,13 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use tracing::{debug, error, info, warn};
+
+/// The netlink connection to receive events
+type EventsConnection = rtnetlink::proto::Connection<RouteNetlinkMessage>;
+
+/// The link events received from a netlink connection
+type LinkEvents =
+    futures::channel::mpsc::UnboundedReceiver<(NetlinkMessage<RouteNetlinkMessage>, SocketAddr)>;
 
 /// Whether an [`EthEvent`] reports a link that was added (or changed) or deleted
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,6 +509,18 @@ impl InterfaceMonitor {
         Ok(())
     }
 
+    /// Subscribe to the link events, with a socket receive buffer of `rcvbuf` bytes. Returns the
+    /// connection and the channel the events are received from. The connection is not spawned:
+    /// it must be polled to receive events.
+    fn subscribe(rcvbuf: usize) -> std::io::Result<(EventsConnection, LinkEvents)> {
+        let (mut conn, _, messages) = rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
+            .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+
+        // size the recv buffer of the socket
+        set_socket_rcvbuf(conn.socket_mut().socket_mut(), rcvbuf);
+        Ok((conn, messages))
+    }
+
     /// Start an interface monitor to track the tap and loopback devices and send their events to
     /// `sink`. Events about other links are ignored.
     /// This task opens two connections: one for events (multicast group subscription); and
@@ -512,18 +531,36 @@ impl InterfaceMonitor {
     /// The second connection is needed because the kernel refuses to start a dump on a socket
     /// whose rx buffer is full, as would happen in an overrun.
     ///
+    /// On an overrun, the connection for events is replaced by a new one before pulling: the
+    /// events left in the old socket may be older than the dump, and replaying them after it would
+    /// override the state the dump reported, with no later event to correct it.
+    ///
     /// # Errors
     ///
     /// This method fails if a netlink connection cannot be created or fails, if the initial set of
     /// links cannot be pulled, or if the event sink is gone.
     pub async fn run<S: EthEventSink>(monitor: Arc<Self>, sink: S) -> std::io::Result<()> {
         info!("Starting interface monitor");
-        // connection to receive events from the groups subscribed
-        let (mut conn, _, mut messages) =
-            rtnetlink::new_multicast_connection(&[MulticastGroup::Link])
-                .inspect_err(|e| error!("Failed to open netlink connection: {e}"))?;
+        // all of the work is raced against cancellation, as reporting may block on a full sink
+        let work = Self::report_links(&monitor, &sink);
 
-        set_socket_rcvbuf(conn.socket_mut().socket_mut(), monitor.rcvbuf);
+        let result = monitor
+            .ct
+            .run_until_cancelled(work)
+            .await
+            .unwrap_or_else(|| {
+                info!("Interface monitor got cancelled");
+                Ok(())
+            });
+
+        info!("Interface monitor is shutting down now");
+        result
+    }
+
+    /// Report the links that exist and their changes to `sink`, until an error occurs
+    async fn report_links<S: EthEventSink>(monitor: &Self, sink: &S) -> std::io::Result<()> {
+        // connection to receive events from the groups subscribed
+        let (mut events_conn, mut messages) = Self::subscribe(monitor.rcvbuf)?;
 
         // connection to pull links
         let (mut pull_conn, pull_handle, _) = rtnetlink::new_connection()
@@ -531,8 +568,6 @@ impl InterfaceMonitor {
 
         // forward the end of the dumps (Done), so that we know if a dump was interrupted or completed
         pull_conn.set_forward_done(true);
-
-        tokio::spawn(conn);
         tokio::spawn(pull_conn);
 
         // the set of links known by this interface manager. Initially empty.
@@ -545,42 +580,39 @@ impl InterfaceMonitor {
         // over, so the last report of every link is always the most recent. Any event queued before
         // the dump may report an older state than the dump, but the event of the change the dump saw
         // comes after it and restores the latest state.
-        Self::report_current_links(&pull_handle, &sink, &mut known).await?;
+        Self::report_current_links(&pull_handle, sink, &mut known).await?;
 
         monitor.ready.send_replace(true);
 
-        let ct = monitor.ct.clone();
         loop {
-            tokio::select! {
-                nlmsg = messages.recv() => {
-                    match nlmsg {
-                        Ok((msg, _)) => {
-                            if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
-                                // the socket overflowed and events were lost: report the links again
-                                warn!("Netlink socket overflowed: reporting the existing links again");
-                                Self::report_current_links(&pull_handle, &sink, &mut known).await?;
-                            } else {
-                                Self::send_event(msg, &sink, &mut known)
-                                    .await
-                                    .map_err(std::io::Error::other)?;
-                            }
-                        }
-                        Err(e) => {
-                            // the connection for events is gone. The causes are unlikely and
-                            // likely permanent, so we fail instead of reconnecting
-                            error!("Lost the netlink connection for events: {e}");
-                            return Err(std::io::Error::other(e));
-                        }
-                    }
+            // The connection is polled only here, while waiting for events, so that the socket is
+            // not read while reporting blocks on a full sink. Events then pile up in the socket
+            // buffer, which is bounded, instead of in the unbounded channel of the connection,
+            // and an overrun makes us report the links again.
+            // The channel cannot close while we own the connection, which holds its sender
+            // Messages already received are handled before polling the connection again. Each poll
+            // drains the socket, so what is buffered is about what the socket buffer holds.
+            let msg = tokio::select! {
+                biased;
+                Ok((msg, _)) = messages.recv() => msg,
+                () = &mut events_conn => {
+                    error!("Lost the netlink connection for events");
+                    return Err(std::io::Error::other("netlink connection for events closed"));
                 }
-                () = ct.cancelled() => {
-                    info!("Interface monitor got cancelled");
-                    break;
-                }
+            };
+            if matches!(msg.payload, NetlinkPayload::Overrun(_)) {
+                // the socket overflowed and events were lost: subscribe again, dropping the
+                // events left in the socket, and report the links again. As at start, the
+                // events after subscribing come after the dump.
+                warn!("Netlink socket overflowed: reporting the existing links again");
+                (events_conn, messages) = Self::subscribe(monitor.rcvbuf)?;
+                Self::report_current_links(&pull_handle, sink, &mut known).await?;
+            } else {
+                Self::send_event(msg, sink, &mut known)
+                    .await
+                    .map_err(std::io::Error::other)?;
             }
         }
-        info!("Interface monitor is shutting down now");
-        Ok(())
     }
 }
 
@@ -592,6 +624,9 @@ mod test {
     use net::eth::mac::SourceMac;
     use net::interface::{InterfaceIndex, InterfaceName};
     use rtnetlink::Handle;
+    use rtnetlink::packet_core::{NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage};
+    use rtnetlink::packet_route::RouteNetlinkMessage;
+    use rtnetlink::sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
     use rtnetlink::{LinkUnspec, new_connection};
     use std::collections::HashSet;
     use tokio::sync::mpsc;
@@ -890,5 +925,158 @@ mod test {
         assert!(logs_contain("Netlink socket overflowed"));
 
         ct.cancel();
+    }
+
+    /// Set the mac of a link with a synchronous netlink request, so that nothing reads the events
+    /// of the monitor in between
+    fn set_mac_sync(socket: &Socket, index: InterfaceIndex, mac: SourceMac) {
+        let link = LinkUnspec::new_with_index(index.to_u32())
+            .address(mac.inner().0.to_vec())
+            .build();
+        let mut msg = NetlinkMessage::from(RouteNetlinkMessage::SetLink(link));
+        msg.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+        msg.finalize();
+        let mut buf = vec![0; msg.buffer_len()];
+        msg.serialize(&mut buf);
+        socket.send(&buf, 0).unwrap();
+        let mut ack = Vec::with_capacity(4096);
+        socket.recv(&mut ack, 0).unwrap();
+    }
+
+    /// Test that the last report of each link is its current state even if the socket overflows:
+    /// the events left in the socket must not override what the monitor learns after the overflow
+    #[n_vm::test]
+    #[traced_test]
+    async fn test_last_reports_are_current_despite_overrun() {
+        // small, but large enough for the first events of both taps to remain queued
+        const SMALL_BUF: usize = 8192;
+        const NUM_MACS: u8 = 32;
+        let ct = CancellationToken::new();
+
+        let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()).with_rcvbuf(SMALL_BUF));
+        let (sink, mut events) = mpsc::channel(100);
+        let _monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor.clone(), sink));
+        timeout(Duration::from_secs(5), ifmonitor.wait_ready())
+            .await
+            .expect("monitor not ready in 5 secs");
+
+        let mut socket = Socket::new(NETLINK_ROUTE).unwrap();
+        socket.bind_auto().unwrap();
+        socket.connect(&SocketAddr::new(0, 0)).unwrap();
+
+        // Without awaiting, so that the socket of the monitor overflows: create a tap to delete
+        // it later and a tap whose mac changes many times
+        let gone = TapDevice::open(&InterfaceName::try_from("gtap-0").unwrap()).unwrap();
+        let tap = TapDevice::open(&InterfaceName::try_from("mtap-0").unwrap()).unwrap();
+        let gone_index = gone.index();
+        let mut last_mac = SourceMac::TAP_UNDRESSED;
+        for n in 1..=NUM_MACS {
+            last_mac = SourceMac::try_from(format!("02:00:00:00:00:{n:02x}").as_str()).unwrap();
+            set_mac_sync(&socket, tap.index(), last_mac);
+        }
+        drop(gone);
+
+        // the last report of each link must be its current state
+        let mut tap_mac = None;
+        let mut gone_op = None;
+        while let Ok(Some(event)) = timeout(Duration::from_secs(2), events.recv()).await {
+            if event.ifindex() == tap.index() {
+                tap_mac = event.mac();
+            } else if event.ifindex() == gone_index {
+                gone_op = Some(event.op());
+            }
+        }
+        assert!(logs_contain("Netlink socket overflowed"));
+        assert_eq!(tap_mac, Some(last_mac));
+        // the deleted tap is either never reported or reported as deleted last
+        assert_ne!(gone_op, Some(EthEventOp::Add));
+
+        ct.cancel();
+    }
+
+    /// Test that, while the sink is full, events are left in the socket and not buffered without
+    /// bound: the socket overflows and the monitor reports the current links once drained
+    #[n_vm::test]
+    #[traced_test]
+    async fn test_stalled_sink_makes_socket_overflow() {
+        const SMALL_BUF: usize = 8192;
+        const NUM_MACS: u8 = 64;
+        let ct = CancellationToken::new();
+
+        let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()).with_rcvbuf(SMALL_BUF));
+        let (sink, mut events) = mpsc::channel(100);
+        let filler = sink.clone();
+        let _monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor.clone(), sink));
+        timeout(Duration::from_secs(5), ifmonitor.wait_ready())
+            .await
+            .expect("monitor not ready in 5 secs");
+
+        // fill the sink so that the monitor blocks on the next event
+        let filler_name = InterfaceName::try_from("filler").unwrap();
+        let filler_index = InterfaceIndex::try_new(9999).unwrap();
+        while filler.capacity() > 0 {
+            filler
+                .send(EthEvent::del(filler_index, filler_name.clone()))
+                .await
+                .unwrap();
+        }
+
+        let mut socket = Socket::new(NETLINK_ROUTE).unwrap();
+        socket.bind_auto().unwrap();
+        socket.connect(&SocketAddr::new(0, 0)).unwrap();
+
+        // change the mac of a tap many times, yielding so that the monitor could read its socket
+        let tap = TapDevice::open(&InterfaceName::try_from("stap-0").unwrap()).unwrap();
+        let mut last_mac = SourceMac::TAP_UNDRESSED;
+        for n in 1..=NUM_MACS {
+            last_mac = SourceMac::try_from(format!("02:00:00:00:00:{n:02x}").as_str()).unwrap();
+            set_mac_sync(&socket, tap.index(), last_mac);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        // drain the sink: the last report of the tap must be its current state
+        let mut tap_mac = None;
+        while let Ok(Some(event)) = timeout(Duration::from_secs(2), events.recv()).await {
+            if event.ifindex() == tap.index() {
+                tap_mac = event.mac();
+            }
+        }
+        assert!(logs_contain("Netlink socket overflowed"));
+        assert_eq!(tap_mac, Some(last_mac));
+
+        ct.cancel();
+    }
+
+    /// Test that the monitor stops when cancelled, even if it is blocked on a sink that is not
+    /// drained
+    #[n_vm::test]
+    #[traced_test]
+    async fn test_monitor_stops_with_full_sink() {
+        let ct = CancellationToken::new();
+        let ifmonitor = Arc::new(InterfaceMonitor::new(ct.clone()));
+
+        // the links in the initial snapshot (loopback and two taps) overflow a sink of one event
+        let _tap0 = TapDevice::open(&InterfaceName::try_from("ftap-0").unwrap()).unwrap();
+        let _tap1 = TapDevice::open(&InterfaceName::try_from("ftap-1").unwrap()).unwrap();
+        let (sink, _events) = mpsc::channel(1);
+        let probe = sink.clone();
+        let monitor = tokio::spawn(InterfaceMonitor::run(ifmonitor, sink));
+
+        // wait for the sink to be full and for the monitor to block on it
+        timeout(Duration::from_secs(5), async {
+            while probe.capacity() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sink did not get full");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        ct.cancel();
+        timeout(Duration::from_secs(5), monitor)
+            .await
+            .expect("the monitor did not stop when cancelled")
+            .unwrap()
+            .unwrap();
     }
 }
