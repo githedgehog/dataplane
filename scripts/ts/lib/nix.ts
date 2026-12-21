@@ -3,7 +3,13 @@
 
 // How settings reach default.nix.
 
-import type { Settings } from "./settings.ts";
+import { mkdir } from "node:fs/promises";
+
+import * as z from "zod";
+
+import { parseJson } from "./json.ts";
+import { $, REPO } from "./run.ts";
+import { type Settings, SettingsError } from "./settings.ts";
 
 /**
  * The `--argstr` arguments default.nix takes for `settings`, one per argument
@@ -55,3 +61,76 @@ export const nixBuildArgs = (
   "--keep-failed",
   ...extra,
 ];
+
+/** Run `nix build` with the caller's stdin and stdout. */
+export const nixBuild = async (
+  settings: Settings,
+  target: string,
+  extra: readonly string[] = [],
+): Promise<void> => {
+  // `--stdin` and `--arg-from-stdin` read the caller's input.
+  await $`nix ${await prepareBuild(settings, target, extra)}`.stdin("inherit");
+};
+
+/**
+ * Return the store paths from this build. Result links may be stale after
+ * `--no-link` or a build with fewer outputs. Reject dry runs because callers
+ * need the artifacts.
+ */
+export const nixBuildOutputs = async (
+  settings: Settings,
+  target: string,
+  extra: readonly string[] = [],
+): Promise<string[]> => {
+  const args = await prepareBuild(settings, target, extra);
+  if (args.includes("--dry-run")) {
+    throw new SettingsError(
+      `--dry-run: building ${target} only to use what it builds`,
+    );
+  }
+  const stdout = await $`nix ${args} --json`.text();
+  process.stdout.write(requestedOutput(args, stdout));
+  return builtPaths(stdout);
+};
+
+/** Forward the JSON or paths the caller requested. */
+export const requestedOutput = (
+  args: readonly string[],
+  stdout: string,
+): string =>
+  stdout
+    .split("\n")
+    .filter(
+      (line) =>
+        line !== "" && (!line.startsWith("[") || args.includes("--json")),
+    )
+    .map((line) => `${line}\n`)
+    .join("");
+
+/** What `nix build --json` reports. */
+const BuildResults = z.array(
+  z.object({ outputs: z.record(z.string(), z.string()) }),
+);
+
+/** Read the output paths from JSON, skipping any plain-text paths. */
+export const builtPaths = (stdout: string): string[] => {
+  const json = stdout.split("\n").filter((line) => line.startsWith("["));
+  if (json.length !== 1) {
+    throw new Error(
+      `nix build --json: expected one result line, got ${json.length}`,
+    );
+  }
+  return parseJson(BuildResults, json[0]!, "nix build --json").flatMap(
+    ({ outputs }) => Object.values(outputs),
+  );
+};
+
+/** `nixBuildArgs`, after making the out-link's directory. */
+const prepareBuild = async (
+  settings: Settings,
+  target: string,
+  extra: readonly string[],
+): Promise<string[]> => {
+  await mkdir(`${REPO}/results`, { recursive: true });
+  return nixBuildArgs(settings, target, extra);
+};
