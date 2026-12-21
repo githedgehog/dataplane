@@ -21,6 +21,7 @@ use rate_limit::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
+use lb::LbTableWriter;
 use nat::masquerade::{NatAllocatorReaderFactory, NatAllocatorWriter};
 use nat::portfw::{PortForwarder, PortFwTableReaderFactory, PortFwTableWriter};
 use nat::static_nat::NatTablesWriter;
@@ -59,6 +60,7 @@ pub(crate) struct InternalSetup {
     pub stats: StatsCollector,
     pub vpc_stats_store: Arc<VpcStatsStore>,
     pub portfw_w: PortFwTableWriter,
+    pub lb_w: LbTableWriter,
     /// Where the LLDP agent publishes its neighbours for the CLI.
     pub lldp_neighbors: tokio::sync::watch::Sender<crate::lldp_agent::NeighborSnapshot>,
     /// Where the transceiver agent publishes what it last read from each port's module.
@@ -333,6 +335,7 @@ pub(crate) fn start_router(
     let natallocator_factory = natallocatorw.get_reader_factory();
     let portfw_w = PortFwTableWriter::new();
     let portfw_factory = portfw_w.reader().factory();
+    let lb_w = LbTableWriter::new();
     let pdata = Arc::from(PipelineData::new(0));
     let pkt_stats = Arc::from(PacketStats::new());
     let capture = CaptureController::new();
@@ -412,6 +415,7 @@ pub(crate) fn start_router(
         stats,
         vpc_stats_store,
         portfw_w,
+        lb_w,
         lldp_neighbors,
         transceivers,
         phy,

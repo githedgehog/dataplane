@@ -569,6 +569,9 @@ pub mod test {
         /* create port forwarding table */
         let portfw_w = PortFwTableWriter::new();
 
+        /* create the listener table of the load balancers */
+        let lb_w = lb::LbTableWriter::new();
+
         /* create VPC stats store (Arc) */
         let vpc_stats_store = VpcStatsStore::new();
 
@@ -592,6 +595,7 @@ pub mod test {
             rate_limits,
             ingress,
             portfw_w,
+            lb_w,
             vpc_stats_store,
             dp_status_r,
             bmp_options: None,

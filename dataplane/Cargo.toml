@@ -38,6 +38,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 id = { workspace = true }
 interface-manager = { workspace = true }
+lb = { workspace = true }
 lifecycle = { workspace = true }
 linkme = { workspace = true }
 lpm = { workspace = true }

@@ -1079,6 +1079,7 @@ pub fn main() {
                     rate_limits: setup.rate_limits,
                     ingress: setup.ingress,
                     portfw_w: setup.portfw_w,
+                    lb_w: setup.lb_w,
                     vpc_stats_store: setup.vpc_stats_store,
                     dp_status_r: dp_status.clone(),
                     bmp_options: bmp_client_opts,

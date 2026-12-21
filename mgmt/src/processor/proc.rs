@@ -25,6 +25,7 @@ use config::{DeviceConfig, ExternalConfig, GenId, InternalConfig, ValidatedGwCon
 use crate::processor::confbuild::internal::build_internal_config;
 use crate::processor::confbuild::router::generate_router_config;
 use flow_filter::{FlowFilterContext, FlowFilterContextWriter};
+use lb::LbTableWriter;
 use nat::masquerade::{MasqueradeConfig, NatAllocatorWriter};
 use nat::migrate_tracked_flows;
 use nat::portfw::PortFwTableWriter;
@@ -35,6 +36,7 @@ use nat::static_nat::setup::build_nat_configuration;
 use pipeline::PipelineData;
 
 use crate::processor::gwconfigdb::GwConfigDatabase;
+use crate::processor::lb::{LbIdAllocator, apply_lb_config};
 use crate::processor::mgmt_client::{
     ConfigChannelRequest, ConfigClient, ConfigRequest, ConfigResponse,
 };
@@ -75,6 +77,7 @@ pub(crate) struct ConfigProcessor {
     rx: mpsc::Receiver<ConfigChannelRequest>,
     vpc_mgr: VpcManager<RequiredInformationBase>,
     proc_params: ConfigProcessorParams,
+    lb_ids: LbIdAllocator,
 }
 
 pub struct ConfigProcessorParams {
@@ -110,6 +113,9 @@ pub struct ConfigProcessorParams {
 
     // writer for port forwarding table
     pub portfw_w: PortFwTableWriter,
+
+    // writer for the listener table of the load balancers
+    pub lb_w: LbTableWriter,
 
     // store for vpc stats
     pub vpc_stats_store: Arc<VpcStatsStore>,
@@ -159,6 +165,7 @@ impl ConfigProcessor {
             rx,
             vpc_mgr,
             proc_params,
+            lb_ids: LbIdAllocator::default(),
         };
         (processor, ConfigClient::new(tx))
     }
@@ -695,6 +702,7 @@ impl ConfigProcessor {
         let rate_limits = &self.proc_params.rate_limits;
         let ingress = &self.proc_params.ingress;
         let portfw_w = &mut self.proc_params.portfw_w;
+        let lb_w = &self.proc_params.lb_w;
         let flow_table = &self.proc_params.flow_table;
 
         // internal config should be available
@@ -734,6 +742,13 @@ impl ConfigProcessor {
 
         precheck_port_forwarding_config(overlay.vpc_table())?;
 
+        /* load balancers keep their ids across configurations */
+        let load_balancers = config.external().load_balancers();
+        let lb_ids = self
+            .lb_ids
+            .assign(load_balancers.values().map(|lb| lb.name.as_str()))
+            .map_err(|e| ConfigError::InvalidLoadBalancer(e.to_string()))?;
+
         /* apply flow-filter config */
         apply_flow_filter_config(config.external().overlay(), flow_filter_writer)?;
 
@@ -767,6 +782,16 @@ impl ConfigProcessor {
 
         /* apply port-forwarding config */
         apply_port_forwarding_config(overlay.vpc_table(), flow_table.as_ref(), portfw_w, genid)?;
+
+        /* apply load-balancing config */
+        apply_lb_config(
+            load_balancers,
+            overlay.vpc_table(),
+            &lb_ids,
+            flow_table.as_ref(),
+            lb_w,
+            genid,
+        )?;
 
         /* migrate flows tracked without stateful NAT */
         apply_forced_flow_tracking_config(
