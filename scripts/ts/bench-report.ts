@@ -143,12 +143,17 @@ const bar = (p: number | null, worst: number): string => {
 };
 
 type Align = "left" | "right";
-type Heading =
-  "benchmark" | "tool" | "metric" | "before" | "after" | "change" | "";
+type Heading = "benchmark" | "tool" | "metric" | "before" | "after" | "change";
 
 interface Column {
   head: Heading;
   align: Align;
+  cell: (row: Row) => string;
+}
+
+interface BarColumn {
+  head: "";
+  align: "left";
   /** `worst` is the largest change in the table, which scales the bars. */
   cell: (row: Row, worst: number) => string;
 }
@@ -165,7 +170,7 @@ const COLUMNS = [
   { head: "after", align: "right", cell: (r) => fmt(r.now) },
   { head: "change", align: "right", cell: (r) => pct(r.pct) },
   { head: "", align: "left", cell: (r, worst) => bar(r.pct, worst) },
-] satisfies Column[];
+] as const satisfies [...Column[], BarColumn];
 
 export const table = (rows: Row[]): Markdown => {
   const worst = Math.max(0, ...rows.map((r) => Math.abs(r.pct ?? 0)));
