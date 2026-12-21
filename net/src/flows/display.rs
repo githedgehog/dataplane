@@ -44,6 +44,9 @@ impl Display for FlowInfoLocked {
         if let Some(data) = &self.static_nat_data {
             writeln!(f, "      static-nat:{data}")?;
         }
+        if let Some(data) = &self.lb_data {
+            writeln!(f, "      load-balancing:{data}")?;
+        }
         if let Some(_data) = &self.tracked_data {
             // TODO: Print _data if it ever becomes non-empty in the case of no NAT
             writeln!(f, "      no-nat")?;

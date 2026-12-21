@@ -172,6 +172,7 @@ pub enum DoneReason {
     NatUnsupportedProto,  /* unsupported transport protocol for NATing */
     NatFailure,           /* It was not possible to NAT the packet */
     NatNotPortForwarded,  /* Packet was sent to port forwarder and it rejected it */
+    NotLoadBalanced,      /* Packet was sent to a load balancer and it rejected it */
     Malformed,            /* the packet does not conform / is malformed */
     Unroutable,           /* we don't have state to forward the packet */
     InvalidChecksum,      /* the validation of a checksum for this packet failed */

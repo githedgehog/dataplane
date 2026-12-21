@@ -27,6 +27,7 @@ members = [
     "interface-manager",
     "k8s-intf",
     "k8s-less",
+  "lb",
     "left-right-tlcache",
     "lifecycle",
     "lldp",
@@ -110,6 +111,7 @@ init = { path = "./init", package = "dataplane-init", features = [] }
 interface-manager = { path = "./interface-manager", package = "dataplane-interface-manager", features = [] }
 k8s-intf = { path = "./k8s-intf", package = "dataplane-k8s-intf", default-features = false, features = [] }
 k8s-less = { path = "./k8s-less", package = "dataplane-k8s-less", features = [] }
+lb = { path = "./lb", package = "dataplane-lb", features = [] }
 left-right-tlcache = { path = "./left-right-tlcache", package = "dataplane-left-right-tlcache", features = [] }
 lifecycle = { path = "./lifecycle", package = "dataplane-lifecycle", features = [] }
 lldp = { path = "./lldp", package = "dataplane-lldp", features = [] }
@@ -452,6 +454,11 @@ wasm = false # split
 package = "dataplane-k8s-less"
 miri = true
 wasm = false # split
+
+[workspace.metadata.package.lb]
+package = "dataplane-lb"
+miri = true
+wasm = false # split (clock)
 
 [workspace.metadata.package.lookup]
 package = "dataplane-lookup"

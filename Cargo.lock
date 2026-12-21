@@ -1843,6 +1843,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dataplane-lb"
+version = "0.39.0"
+dependencies = [
+ "bolero",
+ "dataplane-concurrency",
+ "dataplane-flow-entry",
+ "dataplane-nat",
+ "dataplane-net",
+ "dataplane-pipeline",
+ "dataplane-tracectl",
+ "linkme",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "dataplane-left-right-tlcache"
 version = "0.39.0"
 dependencies = [

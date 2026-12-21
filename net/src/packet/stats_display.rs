@@ -47,6 +47,7 @@ impl Display for DoneReason {
             Self::NatFailure => f.pad("NAT: failure"),
             Self::NatUnsupportedProto => f.pad("NAT: Unsupported protocol"),
             Self::NatNotPortForwarded => f.pad("NAT: not port-forwarded"),
+            Self::NotLoadBalanced => f.pad("Load balancer: not load-balanced"),
 
             Self::Malformed => f.pad("Malformed packet"),
             Self::Unroutable => f.pad("Unroutable"),

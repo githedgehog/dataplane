@@ -62,6 +62,7 @@ impl From<DoneReason> for Disposition {
             | DoneReason::NatUnsupportedProto
             | DoneReason::NatFailure
             | DoneReason::NatNotPortForwarded
+            | DoneReason::NotLoadBalanced
             | DoneReason::Malformed
             | DoneReason::Unroutable
             | DoneReason::InvalidChecksum
@@ -145,6 +146,7 @@ mod test {
             (DoneReason::NatUnsupportedProto, Disposition::Drop),
             (DoneReason::NatFailure, Disposition::Drop),
             (DoneReason::NatNotPortForwarded, Disposition::Drop),
+            (DoneReason::NotLoadBalanced, Disposition::Drop),
             (DoneReason::Malformed, Disposition::Drop),
             (DoneReason::Unroutable, Disposition::Drop),
             (DoneReason::InvalidChecksum, Disposition::Drop),
