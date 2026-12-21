@@ -30,4 +30,6 @@ export const arbitrarySettings: fc.Arbitrary<Settings> = fc.record({
   tag: word,
   jobs: fc.oneof(fc.constant("auto" as const), fc.nat()),
   cores: fc.nat(),
+  filter: fc.constantFrom("", "shuttle", "::concurrency_model::loom"),
+  nVmHostShare: fc.constantFrom("", "/tmp/n-vm-share", "/a dir/with spaces"),
 });

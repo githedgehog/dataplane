@@ -34,12 +34,24 @@ test("test binaries are found under the extract directory", () => {
 
 test("the n_vm roots are exported only when both exist", async () => {
   const root = await mkdtemp(`${tmpdir()}/nextest-test-`);
-  assert.deepEqual(testRootsEnv(root), {});
+  const noShare = { nVmHostShare: "" };
+  const unset = { N_VM_HOST_SHARE_DIR: undefined };
+  assert.deepEqual(testRootsEnv(noShare, root), unset);
   await mkdir(`${root}/testroot`);
-  assert.deepEqual(testRootsEnv(root), {});
+  assert.deepEqual(testRootsEnv(noShare, root), unset);
   await mkdir(`${root}/vmroot`);
-  assert.deepEqual(testRootsEnv(root), {
+  assert.deepEqual(testRootsEnv(noShare, root), {
+    ...unset,
     N_VM_TEST_ROOT: `${root}/testroot`,
     N_VM_VM_ROOT: `${root}/vmroot`,
+  });
+});
+
+test("the host share is the settings', unset when there is none", () => {
+  assert.deepEqual(testRootsEnv({ nVmHostShare: "/share" }, "/nowhere"), {
+    N_VM_HOST_SHARE_DIR: "/share",
+  });
+  assert.deepEqual(testRootsEnv({ nVmHostShare: "" }, "/nowhere"), {
+    N_VM_HOST_SHARE_DIR: undefined,
   });
 });
