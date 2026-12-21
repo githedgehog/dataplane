@@ -9,15 +9,10 @@ import { dirname, join, relative } from "node:path";
 
 import * as z from "zod";
 
+import { cargoMetadata } from "../lib/cargo.ts";
 import { parseJson, readJson } from "../lib/json.ts";
 import { $, REPO } from "../lib/run.ts";
 import { type Region, regionLines } from "./source.ts";
-
-// The parts of `cargo metadata --no-deps` read here.
-const CargoMetadata = z.object({
-  workspace_root: z.string(),
-  packages: z.array(z.object({ name: z.string(), manifest_path: z.string() })),
-});
 
 interface WorkspacePackage {
   name: string;
@@ -30,10 +25,7 @@ let workspace: Promise<WorkspacePackage[]> | undefined;
 /** The workspace's packages, deepest directory first; read once. */
 const workspacePackages = () =>
   (workspace ??= (async () => {
-    const { code, stdout, stderr } =
-      await $`cargo metadata --no-deps --format-version 1`.quiet().noThrow();
-    if (code !== 0) throw new Error(`cargo metadata failed:\n${stderr.trim()}`);
-    const metadata = parseJson(CargoMetadata, stdout, "cargo metadata");
+    const metadata = await cargoMetadata();
     return metadata.packages
       .map(({ name, manifest_path }) => ({
         name,
