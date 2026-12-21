@@ -1,0 +1,26 @@
+**Benchmarks**: lpm_entry_prefix g1_e1 does +12.03% more work (Ir); bytes allocated +4.00% (DHAT).
+
+| benchmark | tool | metric | before | after | change |  |
+|---|---|---|---:|---:|---:|---|
+| enter_only guard_only | Callgrind | Ir | — | 27 | — |  |
+| enter_only guard_only | Callgrind | EstimatedCycles | — | 148 | — |  |
+| lpm_entry_prefix g1_e1 | Callgrind | Ir | 349 | 391 | +12.03% | ▰▰▰▰▰▰▰▰▰▰ |
+| lpm_entry_prefix g1_e1 | Callgrind | EstimatedCycles | 606 | 661 | +9.08% | ▰▰▰▰▰▰▰▰ |
+| lpm_entry_prefix g16_e4 | Callgrind | Ir | 522 | 506 | -3.07% | ▱▱▱ |
+| lpm_entry_prefix g16_e4 | Callgrind | EstimatedCycles | 838 | 838 | +0.00% |  |
+| under_other_tools g1_e1 | Callgrind | Ir | 349 | 349 | +0.00% |  |
+| under_other_tools g1_e1 | Callgrind | EstimatedCycles | 606 | 606 | +0.00% |  |
+| under_other_tools g1_e1 | Cachegrind | Ir | 460,289 | 460,289 | +0.00% |  |
+| under_other_tools g1_e1 | Cachegrind | EstimatedCycles | 811,855 | 811,855 | +0.00% |  |
+| under_other_tools g1_e1 | DHAT | TotalBytes | 7,226 | 7,515 | +4.00% | ▰▰▰ |
+| under_other_tools g1_e1 | DHAT | TotalBlocks | 42 | 42 | +0.00% |  |
+
+```mermaid
+xychart-beta
+    title "Instructions retired, change vs baseline (%)"
+    x-axis ["lpm_entry_prefix g1_e1", "lpm_entry_prefix g16_e4", "under_other_tools g1_e1"]
+    y-axis "change (%)" -14 --> 14
+    bar [12.03, -3.07, 0.00]
+```
+
+> Instruction counts from callgrind, not timings: repeatable across runners, and blind to anything that changes data layout rather than instruction count. See `development/code/benchmarking.md`.

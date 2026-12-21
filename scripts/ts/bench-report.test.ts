@@ -2,6 +2,7 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import {
@@ -14,6 +15,7 @@ import {
   type Row,
   table,
 } from "./bench-report.ts";
+import { $, REPO } from "./lib/run.ts";
 
 // A gungraun record with one callgrind profile, trimmed to what is read.
 const record = (metrics: Record<string, unknown>, id: string | null = "x") => {
@@ -172,4 +174,19 @@ test("a rendered report starts and ends with text, not blank lines", () => {
 test("a non-finite change reads as a dash in the table", () => {
   const [, , body] = table([row({ now: NaN, pct: NaN })]).split("\n");
   assert.ok(body.includes("| NaN | — |"), body);
+});
+
+// The whole script against a trimmed gungraun run whose numbers were edited
+// to show each part of the report. UPDATE_GOLDEN=1 rewrites the expected
+// output; review the change before committing it.
+test("the report for a sample run matches the golden file", async () => {
+  const dir = `${REPO}/scripts/ts/testdata`;
+  const golden = `${dir}/bench-report.md.golden`;
+  const { code, stdout, stderr } =
+    await $`${process.execPath} ${`${REPO}/scripts/ts/bench-report.ts`} ${`${dir}/bench-run.jsonl`}`
+      .quiet()
+      .noThrow();
+  assert.equal(code, 0, stderr);
+  if (process.env.UPDATE_GOLDEN) await writeFile(golden, stdout);
+  assert.equal(stdout, await readFile(golden, "utf8"));
 });
