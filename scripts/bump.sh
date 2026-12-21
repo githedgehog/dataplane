@@ -26,4 +26,4 @@ nix-hash --to-sri --type sha256 \
 # is the pinned one.
 node scripts/ts/bin/pins.ts
 
-./scripts/update-doc-headers.sh
+node scripts/ts/bin/doc-headers.ts

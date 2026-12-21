@@ -1651,7 +1651,7 @@ let
   # Flags for rustdoc, shared by the docs build and the dev shell's
   # RUSTDOCFLAGS.  Rustdoc does not inherit rustc's registered cfg
   # declarations, and `--html-in-header` injects the KaTeX and Mermaid loaders
-  # that render ```math and ```mermaid blocks (scripts/update-doc-headers.sh
+  # that render ```math and ```mermaid blocks (`just update-doc-headers`
   # regenerates the header when those pins move).  The header is a store path,
   # not a relative one, because rustdoc runs in each crate's own directory:
   # a relative path breaks `cargo doc` on every dependency.
