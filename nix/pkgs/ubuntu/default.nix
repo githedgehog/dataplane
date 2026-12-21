@@ -52,7 +52,7 @@
 
   # The npins `url` pins (`ubuntu-kernel-image`, `ubuntu-kernel-modules`,
   # `ubuntu-kernel-buildinfo`) for the three packages; only their `url` and
-  # `hash` are read.  `scripts/ubuntu-kernel-pins.sh` writes all three from
+  # `hash` are read.  `just pin-kernels ubuntu` writes all three from
   # one build, at their versioned pool paths, after checking each against
   # the SHA256 the archive's `Packages` index publishes.
   #
@@ -75,7 +75,7 @@ let
       parts = builtins.match ".*/${package}-([^_]+)_([^_]+)_amd64\\.deb" pin.url;
     in
     if parts == null then
-      throw "unexpected Ubuntu kernel pin URL ${pin.url}; rerun scripts/ubuntu-kernel-pins.sh"
+      throw "unexpected Ubuntu kernel pin URL ${pin.url}; rerun `just pin-kernels ubuntu`"
     else
       {
         release = builtins.elemAt parts 0;
@@ -94,7 +94,7 @@ let
       }
       && build "linux-buildinfo" buildinfoPin == { inherit release abi; }
     )
-    || throw "Ubuntu kernel pins come from different builds (${imagePin.url}, ${modulesPin.url}, ${buildinfoPin.url}); rerun scripts/ubuntu-kernel-pins.sh";
+    || throw "Ubuntu kernel pins come from different builds (${imagePin.url}, ${modulesPin.url}, ${buildinfoPin.url}); rerun `just pin-kernels ubuntu`";
 
   image = fetchurl {
     inherit (imagePin) url hash;
