@@ -14,6 +14,7 @@ import {
   markup,
   mermaid,
   type MermaidBlock,
+  table as markdownTable,
   text,
 } from "./lib/markdown.ts";
 
@@ -168,15 +169,9 @@ const COLUMNS = [
 
 export const table = (rows: Row[]): Markdown => {
   const worst = Math.max(0, ...rows.map((r) => Math.abs(r.pct ?? 0)));
-  const line = (cells: string[]) => markup`| ${join(cells.map(text), " | ")} |`;
-  const rule = COLUMNS.map((c) => (c.align === "right" ? "---:" : "---"));
-  return join(
-    [
-      line(COLUMNS.map((c) => c.head)),
-      markup`|${join(rule.map(text), "|")}|`,
-      ...rows.map((r) => line(COLUMNS.map((c) => c.cell(r, worst)))),
-    ],
-    "\n",
+  return markdownTable(
+    COLUMNS,
+    rows.map((r) => COLUMNS.map((c) => text(c.cell(r, worst)))),
   );
 };
 

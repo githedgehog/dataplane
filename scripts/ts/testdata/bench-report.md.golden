@@ -1,7 +1,7 @@
 **Benchmarks**: lpm_entry_prefix g1_e1 does +12.03% more work (Ir); bytes allocated +4.00% (DHAT).
 
 | benchmark | tool | metric | before | after | change |  |
-|---|---|---|---:|---:|---:|---|
+| --- | --- | --- | ---: | ---: | ---: | --- |
 | enter_only guard_only | Callgrind | Ir | — | 27 | — |  |
 | enter_only guard_only | Callgrind | EstimatedCycles | — | 148 | — |  |
 | lpm_entry_prefix g1_e1 | Callgrind | Ir | 349 | 391 | +12.03% | ▰▰▰▰▰▰▰▰▰▰ |
