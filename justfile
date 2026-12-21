@@ -638,88 +638,8 @@ check-dependencies advisories="true":
 # already present on the base are reported as warnings, and passed as output "result" in GitHub
 # Actions. With "--all", fail on all advisories instead, without comparing with the base.
 [arg("all", long="all", value="true")]
-[script]
-check-advisories base="origin/main" all="false":
-    {{ _just_debuggable_ }}
-    declare tmp
-    tmp="$(mktemp -d)"
-    declare -r tmp
-    trap 'rm -rf "${tmp}"; git worktree prune' EXIT
-    # Compare with the fork point, so that changes made on the base since then are not ours.
-    declare fork=""
-    if [ "{{ all }}" != "true" ]; then
-        fork="$(git merge-base "{{ base }}" HEAD)"
-    fi
-    declare -r fork
-
-    # Fetch the database once, then run offline, so that both sides see the same advisories.
-    cargo deny fetch db
-
-    # Print one "<advisory or code> <crate>" line per error; fail if cargo-deny itself failed.
-    # The version is left out, so that bumping a crate to a version that is still affected
-    # does not count as a new failure.
-    deny_errors() {
-        local -r dir="$1" out="$2"
-        local -i rc=0
-        (cd "${dir}" && cargo fetch --locked >/dev/null)
-        (cd "${dir}" && cargo deny --offline --format json {{ _cargo_feature_flags }} check advisories) \
-            2>"${out}.json" || rc=$?
-        jq -rR 'fromjson? | select(.type == "diagnostic" and .fields.severity == "error")
-            | .fields
-            | "\(.advisory.id // .code) \(.graphs[]?.Krate.name // "-")"' "${out}.json" \
-            | sort -u >"${out}"
-        if [ "${rc}" -ne 0 ] && [ ! -s "${out}" ]; then
-            >&2 jq -rR 'fromjson? // {fields: {message: .}} | .fields.message' "${out}.json"
-            return 1
-        fi
-    }
-
-    if ! deny_errors . "${tmp}/head"; then
-        >&2 echo "::error::cargo-deny failed to check advisories"
-        exit 1
-    fi
-
-    if [ -z "${fork}" ]; then
-        : >"${tmp}/base"
-    elif [ ! -s "${tmp}/head" ] \
-        || git diff --quiet "${fork}" -- Cargo.lock deny.toml ':(glob)**/Cargo.toml'; then
-        # No change to the dependency graph or to the configuration: nothing can be new.
-        cp "${tmp}/head" "${tmp}/base"
-    else
-        git worktree add --quiet --detach "${tmp}/base-tree" "${fork}"
-        if ! deny_errors "${tmp}/base-tree" "${tmp}/base"; then
-            # Fail closed: count everything as new.
-            >&2 echo "::warning::cargo-deny failed on {{ base }}, cannot tell which advisories are new"
-            : >"${tmp}/base"
-        fi
-    fi
-    comm -12 "${tmp}/head" "${tmp}/base" >"${tmp}/known"
-    comm -23 "${tmp}/head" "${tmp}/base" >"${tmp}/new"
-
-    declare id crate
-    while read -r id crate; do
-        echo "::warning::${id} (${crate}) is already reported on {{ base }}"
-    done <"${tmp}/known"
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then
-        {
-            echo "result<<EOF"
-            cat "${tmp}/known"
-            echo "EOF"
-        } >>"${GITHUB_OUTPUT}"
-    fi
-
-    while read -r id crate; do
-        if [ -z "${fork}" ]; then
-            >&2 echo "::error::${id} (${crate})"
-        else
-            >&2 echo "::error::${id} (${crate}) is not reported on {{ base }}"
-        fi
-    done <"${tmp}/new"
-    if [ -s "${tmp}/new" ]; then
-        # Show the full diagnostics, in human-readable form.
-        cargo deny --offline {{ _cargo_feature_flags }} check advisories || true
-        exit 1
-    fi
+check-advisories base="origin/main" all="false": _ts
+    {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- advisories {{ quote(base) }} {{ quote(all) }}
 
 # Ensure the shared dependency derivations stay reusable across revisions.
 #
@@ -907,64 +827,12 @@ lint-ts: _ts
 
 # Cargo skips unit tests in targets with `test = false`. Scan their source
 # directories for common test attributes and Bolero checks.
-[script]
-check-test-targets:
-    {{ _just_debuggable_ }}
-    declare -i failures=0
-    declare package name src
-    while IFS=$'\t' read -r package name src; do
-        declare -a found
-        mapfile -t found < <(grep -rlE --include='*.rs' \
-            '#\[(cfg\(test\)|test|[A-Za-z_]+::test)\]|bolero::check!' "$(dirname "${src}")")
-        if [ "${#found[@]}" -ne 0 ]; then
-            >&2 echo "::error::${package}'s ${name} has \`test = false\` but holds tests: ${found[*]}"
-            >&2 echo "  drop \`test = false\` from its Cargo.toml so they build and run"
-            failures=$(( failures + 1 ))
-        fi
-    done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[]
-        | .name as $package | .targets[]
-        | select(.test == false and any(.kind[]; . == "lib" or . == "bin" or . == "proc-macro"))
-        | [$package, .name, .src_path] | @tsv')
-    if [ "${failures}" -ne 0 ]; then
-        exit 1
-    fi
-    echo "no test hides behind test = false"
+check-test-targets: _ts
+    {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- test-targets
 
 # Check the CI workflow for missing lint recipes and unused lint outcomes.
-[script]
-check-lint-wiring:
-    {{ _just_debuggable_ }}
-    declare -r wf=".github/workflows/dev.yml"
-    declare -i failures=0
-
-    # Nix-backed checks run under a `ci::check-` prefix; accept either spelling
-    # so a recipe stays covered when it moves between workflow jobs.
-    declare recipe
-    while read -r recipe; do
-        grep -qE "recipe: \"(ci::check-)?${recipe}\"" "${wf}" && continue
-        >&2 echo "::error::\`just lint\` runs ${recipe}, but ${wf} never does"
-        failures=$(( failures + 1 ))
-    done < <(just --dump --dump-format json | jq -r '.recipes.lint.dependencies[].recipe')
-
-    # With continue-on-error, the job must check each lint step's outcome.
-    # Require at least one step ID so a renamed job prefix cannot bypass this check.
-    declare id
-    declare -i ids=0
-    while read -r id; do
-        ids=$(( ids + 1 ))
-        grep -qF "steps.${id}.outcome" "${wf}" && continue
-        >&2 echo "::error::${wf} runs ${id} but never reads its outcome"
-        failures=$(( failures + 1 ))
-    done < <(yq -r '.jobs | to_entries[] | select(.key | startswith("lint-")) | .value.steps[] | select(.id) | .id' "${wf}")
-    if [ "${ids}" -eq 0 ]; then
-        >&2 echo "::error::found no steps in ${wf}'s lint-* jobs"
-        failures=$(( failures + 1 ))
-    fi
-
-    if [ "${failures}" -ne 0 ]; then
-        exit 1
-    fi
-    echo "lint wiring agrees"
+check-lint-wiring: _ts
+    {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- lint-wiring
 
 # Images are per-revision, so verify that each realized image and its
 # dockerTools assembly paths are rejected by the actual Cachix push filter.
