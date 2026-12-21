@@ -344,3 +344,271 @@ const advisory = (line: string): string => {
   const [id, crate] = line.split(" ");
   return `${id} (${crate})`;
 };
+
+// --- check-push-filter ----------------------------------------------------
+
+const NIX_SHELL_ACTION = ".github/actions/nix-shell/action.yml";
+
+// The parts of the nix-shell action read here.
+const NixShellAction = z.object({
+  runs: z.object({
+    steps: z.array(
+      z.object({
+        with: z.object({ pushFilter: z.string().optional() }).optional(),
+      }),
+    ),
+  }),
+});
+
+/** The Cachix push filter in the nix-shell action, or null if it has none. */
+export const pushFilter = (actionText: string): string | null =>
+  validate(NixShellAction, parseYaml(actionText), NIX_SHELL_ACTION)
+    .runs.steps.map((step) => step.with?.pushFilter)
+    .find((filter) => filter !== undefined && filter !== "") ?? null;
+
+// How `source-volatile` renames an image's output.
+const VOLATILE = "dataplane-volatile-";
+
+/**
+ * The name an image's dockerTools artifacts are built under: its output's
+ * name without the store hash, the `source-volatile` renaming or `.tar.gz`.
+ */
+export const imageBase = (outPath: string): string => {
+  const file = outPath.slice(outPath.lastIndexOf("/") + 1);
+  const name = file.slice(file.indexOf("-") + 1);
+  const base = name.startsWith(VOLATILE) ? name.slice(VOLATILE.length) : name;
+  return base.endsWith(".tar.gz") ? base.slice(0, -".tar.gz".length) : base;
+};
+
+/** Whether store path `path` is one of `base`'s dockerTools artifacts. */
+export const isImageArtifact = (path: string, base: string): boolean => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const stem = name.slice(name.indexOf("-") + 1);
+  return [
+    `${base}-base.json`,
+    `${base}-conf.json`,
+    `${base}-customisation-layer`,
+    `${base}-env`,
+    `stream-${base}`,
+  ].includes(stem);
+};
+
+/**
+ * `args` in runs short enough for one command line each: an image's closure
+ * can name thousands of derivations, more than the kernel takes at once.
+ */
+export const argBatches = (
+  args: readonly string[],
+  maxBytes = 64 * 1024,
+): string[][] => {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let bytes = 0;
+  for (const arg of args) {
+    if (batch.length > 0 && bytes + arg.length + 1 > maxBytes) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(arg);
+    bytes += arg.length + 1;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+};
+
+/**
+ * Which of `paths` the push filter lets through to Cachix. The filter is an
+ * extended regular expression Cachix applies with `grep -E`, so apply it the
+ * same way: JavaScript's syntax differs.
+ */
+export const unfiltered = async (
+  filter: string,
+  paths: readonly string[],
+): Promise<string[]> => {
+  const { code, stdout, stderr } = await $`grep -Ev -e ${filter}`
+    .stdinText(paths.map((path) => `${path}\n`).join(""))
+    .stdout("piped")
+    .stderr("piped")
+    .noThrow();
+  // grep exits 1 when it prints nothing: every path is filtered.
+  if (code > 1) fatal(`grep -E cannot use the pushFilter: ${stderr.trim()}`);
+  return stdout.split("\n").filter((line) => line !== "");
+};
+
+// Every container image default.nix builds, `containers` being nested, as
+// "attr outPath drvPath" lines.
+const IMAGES_EXPR = `
+  let
+    d = import ./default.nix { };
+    lib = d.pkgs.lib;
+    flatten = prefix: set:
+      lib.concatLists (lib.mapAttrsToList (n: v:
+        let nm = if prefix == "" then n else "\${prefix}.\${n}"; in
+        if lib.isDerivation v then [ "\${nm} \${v.outPath} \${v.drvPath}" ]
+        else if builtins.isAttrs v then flatten nm v
+        else [ ]
+      ) set);
+  in lib.concatStringsSep "\\n" (flatten "" { inherit (d) containers; }) + "\\n"
+`;
+
+/**
+ * Images are per-revision, so checks that each image, and the dockerTools
+ * paths that assemble it, are kept out of Cachix by the push filter.
+ */
+export const checkPushFilter = async (): Promise<number> => {
+  const filter =
+    pushFilter(await readFile(join(REPO, NIX_SHELL_ACTION), "utf8")) ??
+    fatal(
+      `no pushFilter found in ${NIX_SHELL_ACTION}; nothing is keeping images out of the cache`,
+    );
+  const images = (await $`nix eval --impure --raw --expr ${IMAGES_EXPR}`.text())
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [name = "", out = "", drv = ""] = line.split(" ");
+      return { name, out, drv };
+    });
+  if (images.length === 0) {
+    fatal("found no container images to check; did the attribute move?");
+  }
+
+  let failures = 0;
+  let checked = 0;
+  for (const { name, out, drv } of images) {
+    const base = imageBase(out);
+    // The image's dockerTools artifacts; ordinary closure dependencies stay
+    // cached.
+    const derivations = (
+      await $`nix-store -q --requisites ${drv}`.stderr("null").lines()
+    ).filter((path) => path.endsWith(".drv"));
+    const outputs: string[] = [];
+    for (const batch of argBatches(derivations)) {
+      outputs.push(
+        ...(await $`nix-store -q --outputs ${batch}`.stderr("null").lines()),
+      );
+    }
+    const candidates = [
+      out,
+      ...new Set(outputs.filter((path) => isImageArtifact(path, base))),
+    ];
+    checked += candidates.length;
+    for (const path of await unfiltered(filter, candidates)) {
+      ci.error(
+        `${name} would push ${path.slice(path.lastIndexOf("/") + 1)} to Cachix`,
+      );
+      failures++;
+    }
+  }
+  if (failures > 0) {
+    ci.error(
+      `extend the pushFilter in ${NIX_SHELL_ACTION}, or mark the image with \`source-volatile\``,
+    );
+  } else {
+    console.log(
+      `no cache leak: ${checked} paths across ${images.length} artifacts`,
+    );
+  }
+  return failures;
+};
+
+// --- check-deps-reuse -----------------------------------------------------
+
+// A tag shaped like a release's, against the "dev" baseline.
+const RELEASE_TAG = "v0.25.2-15-gdeadbee-dirty";
+
+/** The derivation default.nix instantiates for `attr` at `tag`. */
+const instantiate = async (attr: string, tag: string): Promise<string> =>
+  (
+    await $`nix-instantiate default.nix -A ${attr} --argstr tag ${tag}`.lines()
+  ).at(-1) ?? "";
+
+/** The store paths of `name`'s derivations that `drvText` refers to. */
+export const referencedDerivations = (
+  drvText: string,
+  name: string,
+): string[] => {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `/nix/store/[a-z0-9]{32}-${escaped}[^"]*\\.drv`,
+    "g",
+  );
+  return [...new Set(drvText.match(pattern) ?? [])].sort();
+};
+
+/** `name`'s derivations as `attr` at `tag` refers to them. */
+const depsDerivations = async (attr: string, name: string, tag: string) =>
+  referencedDerivations(
+    await readFile(await instantiate(attr, tag), "utf8"),
+    name,
+  );
+
+/**
+ * Checks that `name`, the dependency build `attr` uses, depends on neither
+ * the workspace source nor the git version, reporting what it found.
+ */
+const checkReuse = async (
+  attr: string,
+  name: string,
+  src: string,
+): Promise<boolean> => {
+  const baseline = await depsDerivations(attr, name, "dev");
+  if (baseline.length === 0) {
+    ci.error(`could not resolve ${name} from ${attr}`);
+    return false;
+  }
+  // The source question, put to the graph.
+  for (const drv of baseline) {
+    if ((await $`nix-store -q --requisites ${drv}`.lines()).includes(src)) {
+      ci.error(`${name} depends on the workspace source`);
+      console.error(`  ${src}`);
+      console.error(`  is a build input of ${drv}`);
+      return false;
+    }
+  }
+  // The version question, put to two instantiations.
+  const tagged = await depsDerivations(attr, name, RELEASE_TAG);
+  if (tagged.join("\n") !== baseline.join("\n")) {
+    ci.error(`${name} depends on the git version`);
+    console.error(`  tag=dev  -> ${baseline.join("\n")}`);
+    console.error(`  tag=v0.. -> ${tagged.join("\n")}`);
+    return false;
+  }
+  console.log(`${name} is reusable: ${baseline.join("\n")}`);
+  return true;
+};
+
+/**
+ * Check the derivation graph for workspace inputs. Compare two tags to
+ * catch version-dependent rebuilds, since the tag enters as a string.
+ */
+export const checkDepsReuse = async (): Promise<number> => {
+  // Nix's stderr is the only diagnostic when instantiation fails; keep it.
+  const src =
+    await $`nix eval --raw --impure --expr ${"(import ./default.nix { }).src.outPath"}`.text();
+  if (src === "") {
+    fatal("could not resolve the workspace source path");
+  }
+  let failures = 0;
+  // Production and test builds use different flags.
+  for (const [attr, name] of [
+    ["tests.all", "dataplane-tests-deps"],
+    ["workspace.dataplane", "dataplane-deps"],
+  ] as const) {
+    if (!(await checkReuse(attr, name, src))) {
+      failures++;
+    }
+  }
+  // Changing only the tag must leave the test archive derivation unchanged.
+  const archiveDev = await instantiate("tests.all", "dev");
+  const archiveTagged = await instantiate("tests.all", RELEASE_TAG);
+  if (archiveDev === "" || archiveDev !== archiveTagged) {
+    ci.error("tests.all depends on the git version");
+    console.error(`  tag=dev  -> ${archiveDev || "<none>"}`);
+    console.error(`  tag=v0.. -> ${archiveTagged || "<none>"}`);
+    failures++;
+  } else {
+    console.log(`tests.all is reusable across versions: ${archiveDev}`);
+  }
+  return failures;
+};

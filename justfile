@@ -657,90 +657,8 @@ check-advisories base="origin/main" all="false": _ts
 #
 # Both have regressed before, and both surface as a slow cache miss rather than
 # a failure, which is why they are checked at all.
-[script]
-check-deps-reuse:
-    {{ _just_debuggable_ }}
-    # Keep Nix stderr; it is the only diagnostic when instantiation fails.
-    declare src
-    src="$(nix eval --raw --impure --expr '(import ./default.nix { }).src.outPath')"
-    declare -r src
-    if [ -z "${src}" ]; then
-        >&2 echo "::error::could not resolve the workspace source path"
-        exit 1
-    fi
-
-    deps_drv() {
-        declare drv
-        drv="$(nix-instantiate default.nix -A "$1" --argstr tag "$3" | tail -1)"
-        grep -ao "/nix/store/[a-z0-9]\{32\}-$2[^\"]*\.drv" "${drv}" | sort -u
-    }
-
-    # Report through the status; command substitution would run this in a
-    # subshell and discard failure-count updates.
-    check_reuse() {
-        declare -r attr="$1" name="$2"
-
-        declare baseline
-        if ! baseline="$(deps_drv "${attr}" "${name}" dev)" || [ -z "${baseline}" ]; then
-            >&2 echo "::error::could not resolve ${name} from ${attr}"
-            return 1
-        fi
-
-        # The source question, put to the graph.
-        declare drv
-        while IFS= read -r drv; do
-            [ -z "${drv}" ] && continue
-            if nix-store -q --requisites "${drv}" | grep -qxF "${src}"; then
-                >&2 echo "::error::${name} depends on the workspace source"
-                >&2 echo "  ${src}"
-                >&2 echo "  is a build input of ${drv}"
-                return 1
-            fi
-        done <<<"${baseline}"
-
-        # The version question, put to two instantiations.
-        declare tagged
-        if ! tagged="$(deps_drv "${attr}" "${name}" v0.25.2-15-gdeadbee-dirty)"; then
-            >&2 echo "::error::could not resolve ${name} from ${attr} with a release tag"
-            return 1
-        fi
-        if [ "${tagged}" != "${baseline}" ]; then
-            >&2 echo "::error::${name} depends on the git version"
-            >&2 echo "  tag=dev  -> ${baseline}"
-            >&2 echo "  tag=v0.. -> ${tagged}"
-            return 1
-        fi
-
-        printf '%s is reusable: %s\n' "${name}" "${baseline}"
-    }
-
-    # Check production and test flag sets independently: a regression in a
-    # production-only flag would sail past a test-only guard.
-    declare -r -A targets=(
-        [workspace.dataplane]="dataplane-deps"
-        [tests.all]="dataplane-tests-deps"
-    )
-    declare -i failures=0
-    for attr in "${!targets[@]}"; do
-        check_reuse "${attr}" "${targets[${attr}]}" || failures=$(( failures + 1 ))
-    done
-
-    # Changing only the git tag must leave the test archive derivation unchanged.
-    declare archive_dev archive_tagged
-    archive_dev="$(nix-instantiate default.nix -A tests.all --argstr tag dev | tail -1)"
-    archive_tagged="$(nix-instantiate default.nix -A tests.all --argstr tag v0.25.2-15-gdeadbee-dirty | tail -1)"
-    if [ -z "${archive_dev}" ] || [ "${archive_dev}" != "${archive_tagged}" ]; then
-        >&2 echo "::error::tests.all depends on the git version"
-        >&2 echo "  tag=dev  -> ${archive_dev:-<none>}"
-        >&2 echo "  tag=v0.. -> ${archive_tagged:-<none>}"
-        failures=$(( failures + 1 ))
-    else
-        printf 'tests.all is reusable across versions: %s\n' "${archive_dev}"
-    fi
-
-    if [ "${failures}" -ne 0 ]; then
-        exit 1
-    fi
+check-deps-reuse: _ts
+    {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- deps-reuse
 
 [script]
 opengrep:
@@ -836,82 +754,8 @@ check-lint-wiring: _ts
 
 # Images are per-revision, so verify that each realized image and its
 # dockerTools assembly paths are rejected by the actual Cachix push filter.
-[script]
-check-push-filter:
-    {{ _just_debuggable_ }}
-    declare -r action=".github/actions/nix-shell/action.yml"
-    declare push_filter
-    push_filter="$(yq -r '.runs.steps[] | select(.with.pushFilter) | .with.pushFilter' "${action}")"
-    declare -r push_filter
-    if [ -z "${push_filter}" ] || [ "${push_filter}" = "null" ]; then
-        >&2 echo "::error::no pushFilter found in ${action}; nothing is keeping images out of the cache"
-        exit 1
-    fi
-
-    # `containers` nests, so recurse rather than assume one level.  Each line is "attr outPath drvPath".
-    declare -a images=()
-    mapfile -t images < <(
-        nix eval --impure --raw --expr '
-          let
-            d = import ./default.nix { };
-            lib = d.pkgs.lib;
-            flatten = prefix: set:
-              lib.concatLists (lib.mapAttrsToList (n: v:
-                let nm = if prefix == "" then n else "${prefix}.${n}"; in
-                if lib.isDerivation v then [ "${nm} ${v.outPath} ${v.drvPath}" ]
-                else if builtins.isAttrs v then flatten nm v
-                else [ ]
-              ) set);
-          in lib.concatStringsSep "\n" (flatten "" { inherit (d) containers; }) + "\n"
-        '
-    )
-    if [ "${#images[@]}" -eq 0 ]; then
-        >&2 echo "::error::found no container images to check; did the attribute move?"
-        exit 1
-    fi
-
-    declare -i failures=0
-    declare -i checked=0
-    for entry in "${images[@]}"; do
-        [ -z "${entry}" ] && continue
-        declare name out drv base
-        read -r name out drv <<<"${entry}"
-        # Recover the base name after `source-volatile` has renamed the output.
-        base="${out##*/}"
-        base="${base#*-dataplane-volatile-}"
-        base="${base%.tar.gz}"
-
-        declare -a candidates=( "${out}" )
-        # Test dockerTools artifacts; ordinary closure dependencies stay cached.
-        mapfile -t -O "${#candidates[@]}" candidates < <(
-            nix-store -q --requisites "${drv}" 2>/dev/null \
-                | grep '\.drv$' \
-                | xargs -r nix-store -q --outputs 2>/dev/null \
-                | sort -u \
-                | while IFS= read -r path; do
-                    declare stem="${path##*/}"
-                    case "${stem#*-}" in
-                        "${base}-base.json" | "${base}-conf.json" \
-                        | "${base}-customisation-layer" | "${base}-env" \
-                        | "stream-${base}") printf '%s\n' "${path}" ;;
-                    esac
-                done
-        )
-
-        for path in "${candidates[@]}"; do
-            checked=$(( checked + 1 ))
-            if ! printf '%s\n' "${path}" | grep -qE "${push_filter}"; then
-                >&2 echo "::error::${name} would push ${path##*/} to Cachix"
-                failures=$(( failures + 1 ))
-            fi
-        done
-    done
-
-    if [ "${failures}" -ne 0 ]; then
-        >&2 echo "::error::extend the pushFilter in ${action}, or mark the image with \`source-volatile\`"
-        exit 1
-    fi
-    printf 'no cache leak: %d paths across %d artifacts\n' "${checked}" "${#images[@]}"
+check-push-filter: _ts
+    {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- push-filter
 
 # Limit linting to tracked Markdown so generated files cannot affect CI.
 [script]
