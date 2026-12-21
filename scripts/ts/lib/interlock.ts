@@ -5,6 +5,8 @@
 
 import * as z from "zod";
 
+import { Markdown } from "./markdown.ts";
+
 export const Outcome = z.enum([
   "held",
   "decorative",
@@ -30,7 +32,10 @@ export const Recorded = z.object({
   missed: z.array(z.string()),
   unreached: z.array(z.string()),
   tolerated: z.array(z.string()),
-  accepted: z.array(z.object({ mutant: z.string(), reason: z.string() })),
+  accepted: z.array(
+    // The reason is Markdown written in spec-interlock.ts.
+    z.object({ mutant: z.string(), reason: Markdown }),
+  ),
   unviable: z.number().int().nonnegative(),
   timeout: z.number().int().nonnegative(),
 });

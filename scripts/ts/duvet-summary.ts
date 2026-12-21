@@ -8,6 +8,16 @@ import { parseArgs } from "node:util";
 import { duvetReport, type Report, type Status } from "./lib/duvet.ts";
 import { type Outcome, type Recorded, Results } from "./lib/interlock.ts";
 import { readJson } from "./lib/json.ts";
+import {
+  code,
+  htmlText,
+  join,
+  link,
+  type Markdown,
+  markup,
+  table,
+  text,
+} from "./lib/markdown.ts";
 import { REPO } from "./lib/run.ts";
 
 interface Stats {
@@ -114,6 +124,145 @@ const options = (argv: string[]) => {
   return values;
 };
 
+const COMPLIANCE_COLUMNS = [
+  { head: "Specification" },
+  { head: "Requirements", align: "right" },
+  { head: "Complete", align: "right" },
+  { head: "Cited", align: "right" },
+  { head: "Tested", align: "right" },
+  { head: "TODO", align: "right" },
+  { head: "Exceptions", align: "right" },
+  { head: "Coverage" },
+] as const;
+
+const statsCells = (stats: Stats, wrap: (n: number) => Markdown) => [
+  wrap(stats.total),
+  wrap(stats.complete),
+  wrap(stats.citations),
+  wrap(stats.tests),
+  wrap(stats.todos),
+  wrap(stats.exceptions),
+  text(bar(stats.complete, stats.total)),
+];
+
+/**
+ * The compliance section: per specification, how many requirements are
+ * cited, tested and complete. Null when duvet matched no requirement.
+ */
+export const complianceSection = async (
+  report: Report,
+): Promise<Markdown | null> => {
+  const total = EMPTY();
+  const rows: Markdown[][] = [];
+  let restated = 0;
+  for (const [id, spec] of Object.entries(report.specifications)) {
+    restated += await summaryRequirements(id);
+    const stats = EMPTY();
+    for (const requirement of spec.requirements) {
+      const status = report.statuses[String(requirement)];
+      if (status) record(stats, status);
+    }
+    if (!stats.total) continue;
+    for (const key of Object.keys(stats) as (keyof Stats)[]) {
+      total[key] += stats[key];
+    }
+    rows.push([link(text(specName(id)), id), ...statsCells(stats, text)]);
+  }
+  if (!total.total) return null;
+  rows.push([markup`**all**`, ...statsCells(total, (n) => markup`**${n}**`)]);
+
+  const sections = [
+    markup`## Specification compliance`,
+    table(COMPLIANCE_COLUMNS, rows),
+  ];
+  if (restated) {
+    const share = text(((100 * restated) / total.total).toFixed(0));
+    sections.push(
+      markup`> ${restated} of the ${total.total} requirements above (${share}%) are the summary-section restatements. They are uncitable by convention -- the normative copy carries the annotation -- so they are a permanent floor under every "incomplete" count here, not work outstanding.`,
+    );
+  }
+  return join(sections, "\n\n");
+};
+
+const NOT_RUN = markup`The interlock has not run for this summary, so no citation here is known to be more than a comment. Run \`just spec-interlock --results <path>\` and pass it with \`--results\`.`;
+
+const INTERLOCK_COLUMNS = [
+  { head: "Requirement" },
+  { head: "Implementation" },
+  { head: "Tests" },
+  { head: "Verdict" },
+] as const;
+
+const where = (r: Recorded) =>
+  markup`${text(specName(r.spec))} §${text(sectionName(r.section))}`;
+
+/** What a list of mutants means, and the mutants, or nothing if none. */
+const mutantList = (title: Markdown, mutants: readonly string[]) =>
+  mutants.length
+    ? [
+        title,
+        join(
+          mutants.map((m) => markup`- ${code(m)}`),
+          "\n",
+        ),
+      ]
+    : [];
+
+/** The details of one requirement that did not simply hold. */
+const details = (r: Recorded): Markdown | null => {
+  const notes = [...r.missed, ...r.accepted.map((a) => a.mutant)];
+  if (r.outcome === "held" && !r.accepted.length) return null;
+  if (!notes.length && !r.detail) return null;
+  const summary = `${specName(r.spec)} §${sectionName(r.section)} (requirement ${r.index}) -- ${VERDICT[r.outcome]}`;
+  const parts = [
+    markup`<details><summary>${htmlText(summary)}</summary>`,
+    ...(r.detail ? [text(r.detail)] : []),
+    ...mutantList(
+      markup`Survivors the tests never reach -- give them a different input:`,
+      r.unreached,
+    ),
+    ...mutantList(
+      markup`Survivors the tests run straight through -- give them a different assertion:`,
+      r.tolerated,
+    ),
+    ...(r.accepted.length
+      ? [
+          markup`Accepted, with the reason recorded in \`scripts/ts/spec-interlock.ts\`:`,
+          join(
+            r.accepted.map((a) => markup`- ${code(a.mutant)} -- ${a.reason}`),
+            "\n",
+          ),
+        ]
+      : []),
+    markup`</details>`,
+  ];
+  return join(parts, "\n\n");
+};
+
+/** The interlock section: whether each requirement's cited tests notice a change to its cited code. */
+export const interlockSection = (recorded: readonly Recorded[]): Markdown => {
+  const rank = (r: Recorded) =>
+    r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
+  const sorted = [...recorded].sort(
+    (a, b) => rank(a) - rank(b) || Number(a.index) - Number(b.index),
+  );
+  const held = sorted.filter((r) => r.outcome === "held").length;
+  const rows = sorted.map((r) => [
+    markup`${link(where(r), `${r.spec}#${r.section}`)}<br>${code(`--only ${r.index}`)}`,
+    join(r.implementations.map(code), "<br>"),
+    join(r.tests.map(code), "<br>"),
+    text(VERDICT[r.outcome]),
+  ]);
+  return join(
+    [
+      markup`${held} of ${sorted.length} requirements carrying both citations hold them: the cited tests notice a change to the cited code.`,
+      table(INTERLOCK_COLUMNS, rows),
+      ...sorted.flatMap((r) => details(r) ?? []),
+    ],
+    "\n\n",
+  );
+};
+
 const main = async (): Promise<number> => {
   const args = options(process.argv.slice(2));
   if (args.help) {
@@ -133,141 +282,20 @@ const main = async (): Promise<number> => {
     console.error(`error: ${(e as Error).message}\nnothing to summarise`);
     return 1;
   }
-
-  const lines: string[] = [];
-  const out = (line = "") => lines.push(line);
-
-  const total = EMPTY();
-  const rows: string[] = [];
-  let restated = 0;
-  for (const [id, spec] of Object.entries(report.specifications)) {
-    restated += await summaryRequirements(id);
-    const stats = EMPTY();
-    for (const requirement of spec.requirements) {
-      const status = report.statuses[String(requirement)];
-      if (status) record(stats, status);
-    }
-    if (!stats.total) continue;
-    for (const key of Object.keys(stats) as (keyof Stats)[]) {
-      total[key] += stats[key];
-    }
-    rows.push(
-      `| [${specName(
-        id,
-      )}](${id}) | ${stats.total} | ${stats.complete} | ${stats.citations} | ${stats.tests} | ${stats.todos} | ${stats.exceptions} | ${bar(
-        stats.complete,
-        stats.total,
-      )} |`,
-    );
-  }
-
-  if (!total.total) {
+  const compliance = await complianceSection(report);
+  if (compliance === null) {
     console.error(
       "error: duvet matched no requirement in this tree; there is nothing to summarise",
     );
     return 1;
   }
-
-  out("## Specification compliance");
-  out();
-  out(
-    "| Specification | Requirements | Complete | Cited | Tested | TODO | Exceptions | Coverage |",
+  const interlock = args.results
+    ? interlockSection((await readJson(Results, args.results)).requirements)
+    : NOT_RUN;
+  console.log(
+    join([compliance, markup`## Citation interlock`, interlock], "\n\n"),
   );
-  out("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
-  rows.forEach(out);
-  out(
-    `| **all** | **${total.total}** | **${total.complete}** | **${total.citations}** | **${total.tests}** | **${total.todos}** | **${total.exceptions}** | ${bar(
-      total.complete,
-      total.total,
-    )} |`,
-  );
-  out();
-  if (restated) {
-    const share = ((100 * restated) / total.total).toFixed(0);
-    out(
-      `> ${restated} of the ${total.total} requirements above (${share}%) are the summary-section ` +
-        `restatements. They are uncitable by convention -- the ` +
-        `normative copy carries the annotation -- so they are a permanent floor under every ` +
-        `"incomplete" count here, not work outstanding.`,
-    );
-    out();
-  }
-
-  out("## Citation interlock");
-  out();
-  if (!args.results) {
-    out(
-      "The interlock has not run for this summary, so no citation here is known to be more than a comment. Run `just spec-interlock --results <path>` and pass it with `--results`.",
-    );
-    console.log(lines.join("\n"));
-    return 0;
-  }
-
-  const recorded = (await readJson(Results, args.results)).requirements;
-  const rank = (r: Recorded) =>
-    r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
-  recorded.sort((a, b) => rank(a) - rank(b) || a.index.localeCompare(b.index));
-
-  const held = recorded.filter((r) => r.outcome === "held").length;
-  out(
-    `${held} of ${recorded.length} requirements carrying both citations hold them: the cited tests notice a change to the cited code.`,
-  );
-  out();
-  out("| Requirement | Implementation | Tests | Verdict |");
-  out("| --- | --- | --- | --- |");
-  for (const r of recorded) {
-    const where = `[${specName(r.spec)} §${sectionName(
-      r.section,
-    )}](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
-    const code = r.implementations.map((i) => `\`${i}\``).join("<br>");
-    const tests = r.tests.map((t) => `\`${t}\``).join("<br>");
-    out(`| ${where} | ${code} | ${tests} | ${VERDICT[r.outcome]} |`);
-  }
-  out();
-
-  for (const r of recorded) {
-    const notes = [...r.missed, ...r.accepted.map((a) => a.mutant)];
-    if (r.outcome === "held" && !r.accepted.length) continue;
-    if (!notes.length && !r.detail) continue;
-    out(
-      `<details><summary>${specName(r.spec)} §${sectionName(
-        r.section,
-      )} (requirement ${r.index}) -- ${VERDICT[r.outcome]}</summary>`,
-    );
-    out();
-    if (r.detail) {
-      out(`${r.detail}`);
-      out();
-    }
-    const list = (title: string, items: string[]) => {
-      if (!items.length) return;
-      out(`${title}`);
-      out();
-      for (const item of items) out(`- \`${item}\``);
-      out();
-    };
-    list(
-      "Survivors the tests never reach -- give them a different input:",
-      r.unreached,
-    );
-    list(
-      "Survivors the tests run straight through -- give them a different assertion:",
-      r.tolerated,
-    );
-    if (r.accepted.length) {
-      out(
-        "Accepted, with the reason recorded in `scripts/ts/spec-interlock.ts`:",
-      );
-      out();
-      for (const a of r.accepted) out(`- \`${a.mutant}\` -- ${a.reason}`);
-      out();
-    }
-    out("</details>");
-    out();
-  }
-
-  console.log(lines.join("\n"));
   return 0;
 };
 
-process.exitCode = await main();
+if (import.meta.main) process.exitCode = await main();
