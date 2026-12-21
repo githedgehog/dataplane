@@ -5,6 +5,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
+import { parse as parseToml } from "smol-toml";
 import * as z from "zod";
 
 import {
@@ -17,7 +18,7 @@ import {
 } from "./lib/duvet.ts";
 import { type Outcome, type Recorded, type Results } from "./lib/interlock.ts";
 import { parseJson, readJson } from "./lib/json.ts";
-import { authored, type Markdown } from "./lib/markdown.ts";
+import { Markdown } from "./lib/markdown.ts";
 import { $, REPO } from "./lib/run.ts";
 
 /** Runs `cmd` in the repository with `env` added, capturing its output. */
@@ -35,60 +36,42 @@ const FN_LINE = /\bfn\s+([A-Za-z_][A-Za-z0-9_]*)/;
 const MUTANT_LINE = /^([^:]+):(\d+):(\d+): /;
 
 interface Accepted {
+  /** `<specification>#<section>`, as in a duvet citation. */
   requirement: string;
+  /** cargo-mutants' description of the mutant, without line and column. */
   mutant: string;
   /** Why the surviving mutant is acceptable, in Markdown. */
   reason: Markdown;
 }
 
-const ACCEPTED: Accepted[] = [
-  {
-    requirement: "https://www.rfc-editor.org/rfc/rfc4787#section-4.1",
-    mutant:
-      "nat/src/masquerade/apalloc/alloc.rs: replace match guard e.is_exhaustion() with true in IpAllocator<I>::allocate",
-    reason: authored(
-      "Equivalent under the allocator's invariants. `reuse_allocated_ip` skips `NoFreePort` " +
-        "and loops, so the only error it can return from a well-formed pool is `NoFreeIp`, " +
-        "which is exhaustion; the non-exhaustion arm is defensive depth against an internal " +
-        "inconsistency. The whole 210-test nat suite passes with the guard forced to `true`. " +
-        "The guard is kept because a future allocator that can fail for a non-exhaustion reason " +
-        "must not draw a second public address for a host that already holds one.",
-    ),
-  },
-  ...[
-    "https://www.rfc-editor.org/rfc/rfc4787#section-4.2.1",
-    "https://www.rfc-editor.org/rfc/rfc5382#section-7.1",
-  ].map((requirement) => ({
-    requirement,
-    mutant:
-      "nat/src/masquerade/apalloc/port_alloc.rs: replace < with <= in Bitmap256::allocate_port_from_bitmap",
-    reason: authored(
-      "Equivalent on the second half, and unreachable rather than untested. `allocate_port` " +
-        "only enters the bitmap when `!is_full()`, and `bitmap_full()` is both halves at " +
-        "`u128::MAX`. Reaching the second-half branch means the first half is already full, so a " +
-        "block that is not full has a zero in the second half and `trailing_ones() < 128` always " +
-        "holds; `ones == 128`, the only value the two operators disagree on, cannot occur. The " +
-        "whole 210-test nat suite passes with `<=` applied. Note the same mutant on the *first* " +
-        "half is caught, and correctly: a block with the first half full and the second free is " +
-        "ordinary, so `ones == 128` is reachable there and `1u128 << 128` overflows.",
-    ),
-  })),
-  {
-    requirement: "https://www.rfc-editor.org/rfc/rfc5508#section-4.3",
-    mutant:
-      "nat/src/icmp_handler/nf.rs: replace embeds_icmp_query -> bool with true",
-    reason: authored(
-      "Equivalent with respect to REQ-6, and only with respect to REQ-6. The requirement is " +
-        "one-sided -- it forbids deleting a session whose embedded payload is a Query, and asks " +
-        "nothing of any other payload -- so a NAT that deleted nothing would conform. A predicate " +
-        "forced to `true` is exactly that NAT. What it loses is the invalidation optimization, " +
-        "which is ours rather than the RFC's, and which the crate does test: " +
-        "`an_icmp_error_about_a_tcp_flow_still_tears_it_down` fails with the mutant applied by " +
-        "hand, the rest of the 213-test nat suite passes. Deliberately not cited as a REQ-6 test, " +
-        "because it checks the behaviour the requirement declines to constrain.",
-    ),
-  },
-];
+const ACCEPTED_FILE = join(REPO, ".duvet", "accepted-mutants.toml");
+
+const AcceptedFile = z.object({
+  accepted: z.array(
+    z.object({
+      requirements: z.array(z.string()).min(1),
+      mutant: z.string(),
+      // One paragraph, wrapped in the file; line breaks read as spaces.
+      reason: z
+        .string()
+        .transform((reason) => reason.replace(/\s+/g, " ").trim())
+        .pipe(Markdown),
+    }),
+  ),
+});
+
+/** The accepted mutants, one entry per requirement an entry names. */
+const loadAccepted = async (): Promise<Accepted[]> => {
+  let file: z.infer<typeof AcceptedFile>;
+  try {
+    file = AcceptedFile.parse(parseToml(await readText(ACCEPTED_FILE)));
+  } catch (e) {
+    throw new Error(`${ACCEPTED_FILE}: ${(e as Error).message}`);
+  }
+  return file.accepted.flatMap(({ requirements, mutant, reason }) =>
+    requirements.map((requirement) => ({ requirement, mutant, reason })),
+  );
+};
 
 const stableName = (mutant: string): string => {
   const match = MUTANT_LINE.exec(mutant);
@@ -96,6 +79,7 @@ const stableName = (mutant: string): string => {
   return `${match[1]}: ${mutant.slice(match[0].length)}`;
 };
 
+// TODO: this likely wants a zod type.  Not sure
 interface Region {
   path: string;
   start: number;
@@ -137,6 +121,7 @@ const CoverageReport = z.object({
     .min(1),
 });
 
+// TODO: needs a doc comment
 const lineCounts = async (
   pkg: string,
   tests: string[],
@@ -482,6 +467,7 @@ const runTriple = async (
   triple: Triple,
   output: string,
   jobs: number,
+  known: readonly Accepted[],
   used: Set<Accepted>,
 ): Promise<Result> => {
   const pkg = await packageOf(triple.implementations[0].path);
@@ -577,7 +563,7 @@ const runTriple = async (
 
   const accepted: Accepted[] = [];
   const missed = survived.filter((mutant) => {
-    const entry = ACCEPTED.find(
+    const entry = known.find(
       (a) =>
         a.requirement === `${triple.spec}#${triple.section}` &&
         a.mutant === stableName(mutant),
@@ -709,6 +695,7 @@ const main = async (): Promise<number> => {
   }
 
   await mkdir(args.output, { recursive: true });
+  const known = await loadAccepted();
   const used = new Set<Accepted>();
   const recorded: Recorded[] = [];
   let failures = 0;
@@ -716,7 +703,7 @@ const main = async (): Promise<number> => {
     console.log(
       `==> ${triple.spec}#${triple.section} (requirement ${triple.index})`,
     );
-    const result = await runTriple(triple, args.output, args.jobs, used);
+    const result = await runTriple(triple, args.output, args.jobs, known, used);
     if (result.outcome === "held") {
       console.log(
         `    held: ${result.caught!.length} of ${
@@ -792,7 +779,7 @@ const main = async (): Promise<number> => {
     }
   }
 
-  const stale = ACCEPTED.filter((entry) => !used.has(entry));
+  const stale = known.filter((entry) => !used.has(entry));
   const checkedAll = !args.only.length;
   if (stale.length && checkedAll) {
     failures += stale.length;
