@@ -95,7 +95,7 @@ in
     }:
     let
       # The kernel.org tarball comes from the `linux-fancy` npins pin, which
-      # `scripts/linux-pins.sh` writes after checking the tarball against
+      # `just pin-kernels linux` writes after checking the tarball against
       # kernel.org's published SHA256.  The version is read back out of its
       # URL, `.../linux-<version>.tar.xz`.
       pin = sources.linux-fancy;
@@ -104,7 +104,7 @@ in
           parts = builtins.match ".*/linux-([0-9.]+)\\.tar\\.xz" pin.url;
         in
         if parts == null then
-          throw "unexpected linux-fancy pin URL ${pin.url}; rerun scripts/linux-pins.sh"
+          throw "unexpected linux-fancy pin URL ${pin.url}; rerun `just pin-kernels linux`"
         else
           builtins.head parts;
       # True only when the kernel's target arch differs from the builder.

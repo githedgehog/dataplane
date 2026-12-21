@@ -755,6 +755,10 @@ depgraph:
       | sed 's/dataplane-//g' \
       | dot -Grankdir=TD -Gsplines=polyline -Granksep=1.5 -Tsvg > workspace-deps.svg
 
+# Verify and pin guest kernels (linux, flatcar, ubuntu). Defaults to all three.
+pin-kernels *kernels: _ts
+    {{ _node }} scripts/ts/bin/pins.ts {{ kernels }}
+
 [script]
 bump-actions:
     {{ _just_debuggable_ }}

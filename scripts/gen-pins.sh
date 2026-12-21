@@ -101,11 +101,11 @@ tomlq -r --argjson branches "${git_branches}" '
   npins add github "${owner}" "${repo}" --branch "${branch}" --at "${rev}" --name "crate-${repo}" --frozen
 done
 
-# The guest kernels, which npins cannot discover releases of on its own: each script picks the version from an upstream
-# index and checks what it pins against the digest upstream publishes.
+# The guest kernels, which npins cannot discover releases of on its own: scripts/ts/lib/pins.ts picks each version from
+# an upstream index and checks what it pins against the digest upstream publishes.
 # - linux-fancy, built from kernel.org source: the newest release of one longterm series.
-./scripts/linux-pins.sh
+node scripts/ts/bin/pins.ts linux
 # - The Flatcar kernel and PXE image the `flatcar` kernel profile boots: the newest stable release.
-./scripts/flatcar-pins.sh
+node scripts/ts/bin/pins.ts flatcar
 # - The Ubuntu kernel the `ubuntu` kernel profile boots: the newest generic kernel in one suite.
-./scripts/ubuntu-kernel-pins.sh
+node scripts/ts/bin/pins.ts ubuntu

@@ -22,10 +22,8 @@ nix-hash --to-sri --type sha256 \
     > nix/pkgs/opengrep/binary.sri
 
 # The guest kernel pins are frozen, so `npins update` above leaves them alone: npins can hash a URL but cannot
-# discover a new kernel release.  Re-pin each at the newest release its script tracks.  A no-op when that is the
-# pinned one.
-./scripts/linux-pins.sh
-./scripts/flatcar-pins.sh
-./scripts/ubuntu-kernel-pins.sh
+# discover a new kernel release.  Re-pin each at the newest release scripts/ts/lib/pins.ts tracks.  A no-op when that
+# is the pinned one.
+node scripts/ts/bin/pins.ts
 
 ./scripts/update-doc-headers.sh
