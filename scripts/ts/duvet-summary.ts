@@ -51,7 +51,7 @@ const EMPTY = (): Stats => ({
   todos: 0,
 });
 
-function record(stats: Stats, status: Record<string, number | number[]>) {
+const record = (stats: Stats, status: Record<string, number | number[]>) => {
   const spec = status.spec;
   const complete =
     (spec === status.citation && spec === status.test) ||
@@ -64,7 +64,7 @@ function record(stats: Stats, status: Record<string, number | number[]>) {
   if (status.test) stats.tests += 1;
   if (status.exception) stats.exceptions += 1;
   if (status.todo) stats.todos += 1;
-}
+};
 
 const SUMMARY_SECTIONS: Record<string, string> = {
   "https://www.rfc-editor.org/rfc/rfc4787": "section-12",
@@ -72,7 +72,7 @@ const SUMMARY_SECTIONS: Record<string, string> = {
   "https://www.rfc-editor.org/rfc/rfc5508": "section-9",
 };
 
-async function summaryRequirements(id: string): Promise<number> {
+const summaryRequirements = async (id: string): Promise<number> => {
   const section = SUMMARY_SECTIONS[id];
   if (!section) return 0;
   const path = `${REPO}/.duvet/requirements/${id.replace(
@@ -85,7 +85,7 @@ async function summaryRequirements(id: string): Promise<number> {
   } catch {
     return 0;
   }
-}
+};
 
 const BANDS = [
   { from: 0.75, cell: "🟩" },
@@ -94,18 +94,18 @@ const BANDS = [
   { from: 0, cell: "🟥" },
 ];
 
-function bar(part: number, whole: number): string {
+const bar = (part: number, whole: number): string => {
   const ratio = whole ? part / whole : 0;
   const filled = part && whole ? Math.max(1, Math.round(10 * ratio)) : 0;
   const { cell } = BANDS.find((band) => ratio >= band.from) ?? BANDS[3];
   const percent = whole ? (100 * ratio).toFixed(1) : "0.0";
   return `${cell.repeat(filled)}${"⬜".repeat(10 - filled)} ${percent}%`;
-}
+};
 
-function specName(id: string): string {
+const specName = (id: string): string => {
   const rfc = /rfc(\d+)$/.exec(id);
   return rfc ? `RFC ${rfc[1]}` : id.replace(/^https?:\/\//, "");
-}
+};
 
 const sectionName = (id: string) =>
   id.replace(/^section-/, "").replace(/^appendix-/, "");
@@ -123,7 +123,7 @@ const VERDICT: Record<string, string> = {
 
 const readText = (path: string) => readFile(path, "utf8");
 
-function parseArgs(argv: string[]) {
+const parseArgs = (argv: string[]) => {
   // Keep output in this checkout to avoid collisions between concurrent CI jobs
   // sharing the runner's /tmp.
   const args = {
@@ -153,9 +153,9 @@ function parseArgs(argv: string[]) {
     }
   }
   return args;
-}
+};
 
-async function main(): Promise<number> {
+const main = async (): Promise<number> => {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log("usage: duvet-summary.ts [--results <path>] [--json <path>]");
@@ -312,6 +312,6 @@ async function main(): Promise<number> {
 
   console.log(lines.join("\n"));
   return 0;
-}
+};
 
 process.exitCode = await main();

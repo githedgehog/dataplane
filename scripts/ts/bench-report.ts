@@ -44,9 +44,9 @@ const HEADLINE: Record<string, string[]> = {
   Massif: ["PeakBytes"],
 };
 
-function value(m: Metric): number {
+const value = (m: Metric): number => {
   return "Int" in m ? m.Int : m.Float;
-}
+};
 
 interface Row {
   bench: string;
@@ -57,7 +57,7 @@ interface Row {
   pct: number | null;
 }
 
-function rows(records: Record_[]): Row[] {
+const rows = (records: Record_[]): Row[] => {
   const out: Row[] = [];
   for (const rec of records) {
     const bench = rec.id ? `${rec.function_name} ${rec.id}` : rec.function_name;
@@ -87,19 +87,19 @@ function rows(records: Record_[]): Row[] {
     }
   }
   return out;
-}
+};
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 const pct = (p: number | null) =>
   p === null ? "—" : `${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
 
-function bar(p: number | null, worst: number): string {
+const bar = (p: number | null, worst: number): string => {
   if (p === null || worst === 0 || Math.abs(p) < 0.005) return "";
   const width = Math.min(10, Math.round((Math.abs(p) / worst) * 10));
   return (p >= 0 ? "▰" : "▱").repeat(Math.max(1, width));
-}
+};
 
-function table(rs: Row[]): string {
+const table = (rs: Row[]): string => {
   const worst = Math.max(0, ...rs.map((r) => Math.abs(r.pct ?? 0)));
   const head =
     "| benchmark | tool | metric | before | after | change | |\n|---|---|---|---:|---:|---:|---|";
@@ -110,9 +110,9 @@ function table(rs: Row[]): string {
       } | ${fmt(r.now)} | ${pct(r.pct)} | ${bar(r.pct, worst)} |`,
   );
   return [head, ...body].join("\n");
-}
+};
 
-function chart(rs: Row[]): string {
+const chart = (rs: Row[]): string => {
   const shown = rs.filter(
     (r) => r.tool === "Callgrind" && r.metric === "Ir" && r.pct !== null,
   );
@@ -129,9 +129,9 @@ function chart(rs: Row[]): string {
     `    bar [${values}]`,
     "```",
   ].join("\n");
-}
+};
 
-function main() {
+const main = () => {
   const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
   const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
   const rawThreshold =
@@ -211,6 +211,6 @@ function main() {
       "anything that changes data layout rather than instruction count. See " +
       "`development/code/benchmarking.md`.",
   );
-}
+};
 
 main();
