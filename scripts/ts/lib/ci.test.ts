@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import * as fc from "fast-check";
 
-import { escapeData, format } from "./ci.ts";
+import { escapeData, format, outputLines } from "./ci.ts";
 
 const unescape = (s: string) =>
   s.replaceAll("%0A", "\n").replaceAll("%0D", "\r").replaceAll("%25", "%");
@@ -32,4 +32,11 @@ test("GitHub Actions gets a workflow command", async () => {
 test("a terminal gets a plain diagnostic", async () => {
   assert.equal(format("error", "50% done", false), "error: 50% done");
   assert.equal(format("notice", "n", false), "notice: n");
+});
+
+test("a multi-line output is written between its delimiters", () => {
+  assert.equal(outputLines("result", "a\nb", "D"), "result<<D\na\nb\nD\n");
+  // As checks.ts wrote it by hand: no line at all for an empty value.
+  assert.equal(outputLines("result", "", "D"), "result<<D\nD\n");
+  assert.throws(() => outputLines("result", "a\nD\nb", "D"), /delimiter/);
 });
