@@ -5,15 +5,17 @@
 
 use crate::processor::confbuild::namegen::VpcInterfacesNames;
 
-use tracing::debug;
+use tracing::{debug, error};
 
 use config::internal::interfaces::interface::{InterfaceConfig, InterfaceType};
 use config::internal::routing::vrf::VrfConfig;
 use config::{ConfigError, InternalConfig, ValidatedGwConfig};
-use net::interface::{InterfaceProperties, MultiIndexInterfaceMap};
+use net::interface::{InterfaceName, InterfaceProperties, MultiIndexInterfaceMap};
 
 use routing::AttachConfig;
-use routing::{Render, RouterConfig, RouterInterfaceConfig, RouterVrfConfig, VrfId, Vtep};
+use routing::{
+    IfTableReaderFactory, Render, RouterConfig, RouterInterfaceConfig, RouterVrfConfig, VrfId, Vtep,
+};
 
 // Add the config for the VTEP for the router
 fn generate_router_vtep_config(internal: &InternalConfig, router_config: &mut RouterConfig) {
@@ -91,12 +93,47 @@ fn get_vrf_ifindex(
     }
 }
 
-/// Check that the interface of a config exists in the kernel and has the type the config says
-fn check_kernel_interface(
+/// Time we wait while applying a config until the interfaces referenced are in the interface table.
+const INTERFACES_WAIT: clock::Duration = clock::Duration::from_secs(1);
+
+/// Wait until interface `name` appears in the interface table, for up to [`INTERFACES_WAIT`].
+/// Returns true if the interface is found and false in any other case.
+async fn wait_for_router_interface(
+    name: &InterfaceName,
+    iftr_factory: &IfTableReaderFactory,
+) -> bool {
+    let wait = async {
+        let iftr = iftr_factory.handle();
+        loop {
+            if let Some(iftable) = iftr.enter() {
+                if iftable.get_interface_by_name(name).is_some() {
+                    // it's in the table
+                    return true;
+                }
+            } else {
+                error!("The interface table is not accessible!");
+                return false;
+            }
+            tokio::time::sleep(clock::Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(INTERFACES_WAIT, wait)
+        .await
+        .unwrap_or(false)
+}
+
+/// Check that the interface of a config exists in the kernel, has the type the config says and is
+/// in the interface table
+async fn check_interface(
     if_config: &InterfaceConfig,
     kernel_ifaces: &MultiIndexInterfaceMap,
+    iftr_factory: &IfTableReaderFactory,
 ) -> Result<(), ConfigError> {
     let name = &if_config.name;
+
+    // look up the interface by name in the snapshot. This is cheap since we snapshotted
+    // anyway to get the vrfs and there are much fewer taps. This is done to early fail:
+    // if the interface is not there, it does not exist since taps are created much earlier
     let Some(kiface) = kernel_ifaces.get_by_name(name) else {
         return Err(ConfigError::FailureApply(format!(
             "Interface '{name}' does not exist"
@@ -114,37 +151,59 @@ fn check_kernel_interface(
             if_config.iftype, kiface.properties
         )));
     }
+
+    // wait until the interface appears in the interface table since it may be in the
+    // kernel but not yet in the iftable.
+    debug!("Interface {name} is in the kernel. Checking the interface table..");
+    if !wait_for_router_interface(name, iftr_factory).await {
+        return Err(ConfigError::FailureApply(format!(
+            "Interface '{name}' is not in the interface table"
+        )));
+    }
+    debug!("Interface {name} is present in the interface table");
     Ok(())
 }
 
-fn generate_router_interface_config_per_vrf(
+async fn generate_router_interface_config_per_vrf(
     vrf_cfg: &VrfConfig,
     kernel_ifaces: &MultiIndexInterfaceMap,
+    iftr_factory: &IfTableReaderFactory,
     router_config: &mut RouterConfig,
 ) -> Result<(), ConfigError> {
-    debug!("Building interface config for vrf {}", vrf_cfg.name);
+    debug!("Building config for interfaces of vrf {}", vrf_cfg.name);
     let vrfid = get_vrf_ifindex(vrf_cfg, router_config)?;
 
-    // loop over all of the interface configurations in the VRF. Skip VTEPs as our vtep is mapped to multiple kernel interfaces
+    // loop over all of the interface configurations in the VRF, skipping VTEPs
     for if_config in vrf_cfg.interfaces.values().filter(|ifc| !ifc.is_vtep()) {
-        check_kernel_interface(if_config, kernel_ifaces)?;
+        check_interface(if_config, kernel_ifaces, iftr_factory).await?;
         router_config.add_interface(build_router_interface_config(if_config, vrfid));
     }
     Ok(())
 }
 
-fn generate_router_interfaces_config(
+async fn generate_router_interfaces_config(
     internal: &InternalConfig,
     kernel_ifaces: &MultiIndexInterfaceMap,
+    iftr_factory: &IfTableReaderFactory,
     router_config: &mut RouterConfig,
 ) -> Result<(), ConfigError> {
-    for vrf_cfg in internal.vrfs.all_vrfs() {
-        generate_router_interface_config_per_vrf(vrf_cfg, kernel_ifaces, router_config)?;
+    // collected: the iterator of the vrfs is not Send and the loop awaits
+    let vrfs: Vec<_> = internal.vrfs.all_vrfs().collect();
+    for vrf_cfg in vrfs {
+        generate_router_interface_config_per_vrf(
+            vrf_cfg,
+            kernel_ifaces,
+            iftr_factory,
+            router_config,
+        )
+        .await?;
     }
     Ok(())
 }
-pub(crate) fn generate_router_config(
+
+pub(crate) async fn generate_router_config(
     kernel_ifaces: &MultiIndexInterfaceMap,
+    iftr_factory: &IfTableReaderFactory,
     config: &ValidatedGwConfig,
 ) -> Result<RouterConfig, ConfigError> {
     let genid = config.genid();
@@ -169,7 +228,13 @@ pub(crate) fn generate_router_config(
     #[cfg(not(test))]
     let gen_intf_cfg = true;
     if gen_intf_cfg {
-        generate_router_interfaces_config(internal, kernel_ifaces, &mut router_config)?;
+        generate_router_interfaces_config(
+            internal,
+            kernel_ifaces,
+            iftr_factory,
+            &mut router_config,
+        )
+        .await?;
     }
 
     // set frr config as part of the router config
@@ -182,14 +247,18 @@ pub(crate) fn generate_router_config(
 #[cfg(test)]
 mod tests {
     use super::generate_router_interface_config_per_vrf;
+    use super::{INTERFACES_WAIT, wait_for_router_interface};
     use config::ConfigError;
     use config::internal::interfaces::interface::{IfEthConfig, InterfaceConfig, InterfaceType};
     use config::internal::routing::vrf::VrfConfig;
+    use net::eth::mac::SourceMac;
     use net::interface::{
         AdminState, Interface, InterfaceIndex, InterfaceName, InterfaceProperties,
         MultiIndexInterfaceMap, OperationalState,
     };
     use routing::RouterConfig;
+    use routing::testing::RouterTables;
+    use std::time::Duration;
 
     fn kernel_iface(
         name: &InterfaceName,
@@ -208,8 +277,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_configured_interfaces_must_exist_in_kernel() {
+    /// Add an interface to the interface table of the router
+    fn add_router_interface(tables: &mut RouterTables, name: &InterfaceName, index: u32) {
+        let mac = SourceMac::try_from("02:00:00:00:00:01").unwrap();
+        tables.interface(InterfaceIndex::try_new(index).unwrap(), name.clone(), mac);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_configured_interfaces_must_exist_in_kernel() {
         let name = InterfaceName::try_from("tap0").unwrap();
         let mut vrf_cfg = VrfConfig::new("default", None, true);
         vrf_cfg.add_interface_config(InterfaceConfig::new(
@@ -217,11 +292,19 @@ mod tests {
             InterfaceType::Ethernet(IfEthConfig { mac: None }),
         ));
         let mut kernel_ifaces = MultiIndexInterfaceMap::default();
+        let mut tables = RouterTables::new();
+        let factory = tables.interface_factory();
+        add_router_interface(&mut tables, &name, 10);
 
         // the interface is not in the kernel
         let mut router_config = RouterConfig::new(1);
-        let result =
-            generate_router_interface_config_per_vrf(&vrf_cfg, &kernel_ifaces, &mut router_config);
+        let result = generate_router_interface_config_per_vrf(
+            &vrf_cfg,
+            &kernel_ifaces,
+            &factory,
+            &mut router_config,
+        )
+        .await;
         assert!(matches!(result, Err(ConfigError::FailureApply(_))));
 
         // the interface is in the kernel
@@ -229,12 +312,18 @@ mod tests {
             .try_insert(kernel_iface(&name, 10, InterfaceProperties::Tap))
             .unwrap();
         let mut router_config = RouterConfig::new(1);
-        generate_router_interface_config_per_vrf(&vrf_cfg, &kernel_ifaces, &mut router_config)
-            .expect("Should succeed");
+        generate_router_interface_config_per_vrf(
+            &vrf_cfg,
+            &kernel_ifaces,
+            &factory,
+            &mut router_config,
+        )
+        .await
+        .expect("Should succeed");
     }
 
-    #[test]
-    fn test_configured_interfaces_must_have_kernel_type() {
+    #[tokio::test(start_paused = true)]
+    async fn test_configured_interfaces_must_have_kernel_type() {
         let tap = InterfaceName::try_from("tap0").unwrap();
         let lo = InterfaceName::try_from("lo").unwrap();
         let mut kernel_ifaces = MultiIndexInterfaceMap::default();
@@ -244,6 +333,10 @@ mod tests {
         kernel_ifaces
             .try_insert(kernel_iface(&lo, 1, InterfaceProperties::Loopback))
             .unwrap();
+        let mut tables = RouterTables::new();
+        let factory = tables.interface_factory();
+        add_router_interface(&mut tables, &tap, 10);
+        add_router_interface(&mut tables, &lo, 1);
 
         let ethernet = InterfaceType::Ethernet(IfEthConfig { mac: None });
         let cases = [
@@ -259,8 +352,10 @@ mod tests {
             let result = generate_router_interface_config_per_vrf(
                 &vrf_cfg,
                 &kernel_ifaces,
+                &factory,
                 &mut router_config,
-            );
+            )
+            .await;
             if valid {
                 assert!(result.is_ok(), "{name} as {iftype:?}: {result:?}");
             } else {
@@ -270,5 +365,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_wait_for_router_interface() {
+        let tap = InterfaceName::try_from("tap0").unwrap();
+        let mut tables = RouterTables::new();
+        let factory = tables.interface_factory();
+
+        // the router never learns the tap: the wait times out
+        let start = clock::now();
+        assert!(!wait_for_router_interface(&tap, &factory).await);
+        assert!(clock::elapsed(start) >= INTERFACES_WAIT);
+
+        // the router learns the tap while waiting
+        let learn = async {
+            tokio::time::sleep(INTERFACES_WAIT / 2).await;
+            add_router_interface(&mut tables, &tap, 10);
+        };
+        let (known, ()) = tokio::join!(wait_for_router_interface(&tap, &factory), learn);
+        assert!(known);
+
+        // the router knows the tap: no wait
+        let start = clock::now();
+        assert!(wait_for_router_interface(&tap, &factory).await);
+        assert_eq!(clock::elapsed(start), Duration::ZERO);
     }
 }

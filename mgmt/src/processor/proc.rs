@@ -741,8 +741,10 @@ impl ConfigProcessor {
         let kernel_ifaces = if_manager.get_kernel_interfaces().await.map_err(|e| {
             ConfigError::InternalFailure(format!("Failed to retrieve kernel interfaces: {e}"))
         })?;
+
         /* build router config without applying it */
-        let router_config = generate_router_config(&kernel_ifaces, &config)?;
+        let iftr_factory = &self.proc_params.iftr_factory;
+        let router_config = generate_router_config(&kernel_ifaces, iftr_factory, &config).await?;
 
         let overlay = config.external().overlay();
 

@@ -62,6 +62,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 [dev-dependencies]
 policer = { workspace = true }
 # internal
+clock = { workspace = true, features = ["virtual"] } # clock::now() follows tokio's paused clock
 dpdk = { workspace = true, features = ["test"] } # EAL for tests that build the rte_acl-backed ACL filter and flow-filter context
 fixin = { workspace = true }
 id = { workspace = true, features = ["bolero"] }
@@ -81,4 +82,5 @@ caps = { workspace = true } # `#[wrap(with_caps(..))]` in tests/reconcile.rs
 ipnet = { workspace = true }
 nix = { workspace = true, default-features = false, features = ["sched"] }
 pretty_assertions = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }

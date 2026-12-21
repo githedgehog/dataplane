@@ -197,9 +197,9 @@ impl RouterConfig {
     ) -> Result<(), RouterError> {
         let name = &ifconfig.name;
         debug!("Verifying interface {name}...");
-        let Some(iface) = iftable.values().find(|iface| iface.name == *name) else {
-            debug!("Interface {name} is not known yet");
-            return Ok(());
+        let Some(iface) = iftable.get_interface_by_name(name) else {
+            error!("Interface {name} is not known");
+            return Err(RouterError::VerifyFailure(format!("interface {name}")));
         };
         let built = iface.as_config();
         if built != *ifconfig {
@@ -484,12 +484,13 @@ mod tests {
         let mut db = create_routing_database();
         let mut config = build_router_config();
 
-        debug!("━━━━━━━━ Test: Configure an interface that is not known yet");
+        debug!("━━━━━━━━ Test: Configure an interface that is not known yet: it is rejected");
         let eth2 = InterfaceName::try_from("Eth2").unwrap();
         let mut ifconfig = RouterInterfaceConfig::new(eth2.clone());
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
         config.add_interface(ifconfig);
-        test_apply_config(&config, &mut db).expect("Should succeed");
+        let result = test_apply_config(&config, &mut db);
+        assert!(matches!(result, Err(RouterError::VerifyFailure(_))));
 
         debug!("━━━━━━━━ Test: Learn it and reapply the config");
         db.iftw.add_interface(build_test_spec("Eth2", 12, IfType::Ethernet, Some("00:cc:00:00:00:02")));
@@ -505,16 +506,20 @@ mod tests {
         let mut config = build_router_config();
         let eth2 = InterfaceName::try_from("Eth2").unwrap();
         let mut ifconfig = RouterInterfaceConfig::new(eth2.clone());
-        ifconfig.set_description("learnt later");
+        ifconfig.set_description("recreated");
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(101)));
         config.add_interface(ifconfig.clone());
+        db.iftw.add_interface(build_test_spec("Eth2", 12, IfType::Ethernet, Some("00:cc:00:00:00:02")));
         test_apply_config(&config, &mut db).expect("Should succeed");
         db.set_config(config);
 
-        debug!("━━━━━━━━ Test: A configured interface is configured when created");
+        debug!("━━━━━━━━ Test: A configured interface is configured again when recreated");
         let ifindex = InterfaceIndex::try_new(12).unwrap();
+        handle_ifevent(&EthEvent::del(ifindex, eth2.clone()), &mut db);
+        assert_eq!(config_of(&db, 12), None);
+        let ifindex = InterfaceIndex::try_new(13).unwrap();
         handle_ifevent(&EthEvent::new(ifindex, eth2, true, true, true), &mut db);
-        assert_eq!(config_of(&db, 12), Some(ifconfig));
+        assert_eq!(config_of(&db, 13), Some(ifconfig));
     }
 
     /// Build a config with two VRFs: 100 and 101, with the given vnis and vtep

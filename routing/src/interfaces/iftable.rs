@@ -81,6 +81,12 @@ impl IfTable {
         self.by_index.get(&ifindex)
     }
 
+    /// Get an interface by its name (slow, used only for config check)
+    #[must_use]
+    pub fn get_interface_by_name(&self, ifname: &InterfaceName) -> Option<&Interface> {
+        self.by_index.values().find(|iface| iface.name == *ifname)
+    }
+
     /// Get a mutable reference to an [`Interface`]
     #[must_use]
     pub(crate) fn get_interface_mut(&mut self, ifindex: InterfaceIndex) -> Option<&mut Interface> {
