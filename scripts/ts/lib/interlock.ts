@@ -5,6 +5,7 @@
 
 import * as z from "zod";
 
+import { RequirementId, SectionId, SpecId } from "./duvet.ts";
 import { Markdown } from "./markdown.ts";
 
 export const Outcome = z.enum([
@@ -21,9 +22,9 @@ export type Outcome = z.infer<typeof Outcome>;
 
 export const Recorded = z.object({
   /** The requirement's number in the duvet report. */
-  index: z.string(),
-  spec: z.string(),
-  section: z.string(),
+  index: RequirementId,
+  spec: SpecId,
+  section: SectionId,
   outcome: Outcome,
   detail: z.string().optional(),
   implementations: z.array(z.string()),
