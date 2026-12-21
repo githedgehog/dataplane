@@ -1,0 +1,140 @@
+{
+  "specifications": {
+    "https://www.rfc-editor.org/rfc/rfc6935": {
+      "requirements": [2, 3, 4, 5, 6, 7, 8, 9]
+    },
+    "specs/widget.md": {
+      "title": "Widget behaviour",
+      "requirements": [0, 1]
+    }
+  },
+  "annotations": [
+    {
+      "source": ".duvet/requirements/specs/widget/barring-things.toml",
+      "target_path": "specs/widget.md",
+      "target_section": "barring-things",
+      "line": 7,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/specs/widget/frobbing.toml",
+      "target_path": "specs/widget.md",
+      "target_section": "frobbing",
+      "line": 7,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-1.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-1",
+      "line": 55,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 52,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 61,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 71,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 79,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 87,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 96,
+      "type": "SPEC"
+    },
+    {
+      "source": ".duvet/requirements/www.rfc-editor.org/rfc/rfc6935/section-5.toml",
+      "target_path": "https://www.rfc-editor.org/rfc/rfc6935",
+      "target_section": "section-5",
+      "line": 105,
+      "type": "SPEC"
+    },
+    {
+      "source": "app/src/lib.rs",
+      "target_path": "specs/widget.md",
+      "target_section": "frobbing",
+      "line": 1
+    },
+    {
+      "source": "app/src/lib.rs",
+      "target_path": "specs/widget.md",
+      "target_section": "barring-things",
+      "line": 5,
+      "type": "TEST"
+    }
+  ],
+  "statuses": {
+    "0": {
+      "spec": 32,
+      "test": 32,
+      "related": [11]
+    },
+    "1": {
+      "spec": 36,
+      "citation": 36,
+      "related": [10]
+    },
+    "2": {
+      "spec": 153,
+      "incomplete": 153
+    },
+    "3": {
+      "spec": 165,
+      "incomplete": 165
+    },
+    "4": {
+      "spec": 292,
+      "incomplete": 292
+    },
+    "5": {
+      "spec": 101,
+      "incomplete": 101
+    },
+    "6": {
+      "spec": 171,
+      "incomplete": 171
+    },
+    "7": {
+      "spec": 188,
+      "incomplete": 188
+    },
+    "8": {
+      "spec": 222,
+      "incomplete": 222
+    },
+    "9": {
+      "spec": 206,
+      "incomplete": 206
+    }
+  }
+}
