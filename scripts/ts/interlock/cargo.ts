@@ -4,8 +4,8 @@
 // The cargo tools the interlock runs, apart from cargo-mutants: which
 // package a file belongs to, which tests exist, and which lines they run.
 
-import { mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 
 import * as z from "zod";
 
@@ -13,15 +13,42 @@ import { parseJson, readJson } from "../lib/json.ts";
 import { $, REPO } from "../lib/run.ts";
 import { type Region, regionLines } from "./source.ts";
 
-/** The cargo package of the crate a repository path is in. */
+// The parts of `cargo metadata --no-deps` read here.
+const CargoMetadata = z.object({
+  workspace_root: z.string(),
+  packages: z.array(z.object({ name: z.string(), manifest_path: z.string() })),
+});
+
+interface WorkspacePackage {
+  name: string;
+  /** The package's directory relative to the workspace root. */
+  dir: string;
+}
+
+let workspace: Promise<WorkspacePackage[]> | undefined;
+
+/** The workspace's packages, deepest directory first; read once. */
+const workspacePackages = () =>
+  (workspace ??= (async () => {
+    const { code, stdout, stderr } =
+      await $`cargo metadata --no-deps --format-version 1`.quiet().noThrow();
+    if (code !== 0) throw new Error(`cargo metadata failed:\n${stderr.trim()}`);
+    const metadata = parseJson(CargoMetadata, stdout, "cargo metadata");
+    return metadata.packages
+      .map(({ name, manifest_path }) => ({
+        name,
+        dir: relative(metadata.workspace_root, dirname(manifest_path)),
+      }))
+      .sort((a, b) => b.dir.length - a.dir.length);
+  })());
+
+/** The workspace package a repository path belongs to. */
 export const packageOf = async (path: string): Promise<string> => {
-  const manifest = join(REPO, path.split("/")[0], "Cargo.toml");
-  for (const line of (await readFile(manifest, "utf8")).split("\n")) {
-    if (line.startsWith("name")) {
-      return line.split("=")[1].trim().replaceAll('"', "");
-    }
-  }
-  throw new Error(`${manifest}: no package name`);
+  const found = (await workspacePackages()).find(
+    ({ dir }) => dir === "" || path === dir || path.startsWith(`${dir}/`),
+  );
+  if (!found) throw new Error(`${path} is in no workspace package`);
+  return found.name;
 };
 
 /** A nextest filterset selecting exactly the named tests. */
