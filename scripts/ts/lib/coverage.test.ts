@@ -4,7 +4,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { checkSourcePrefix, objectArgs, repoRelativeLcov } from "./coverage.ts";
+import {
+  checkSourcePrefix,
+  llvmCovTargetDir,
+  objectArgs,
+  repoRelativeLcov,
+} from "./coverage.ts";
 import { Fatal } from "./main.ts";
 
 const ROOT = "/work/tree.with[odd]chars";
@@ -63,4 +68,16 @@ test("llvm-cov takes the first binary bare and the rest after -object", () => {
     "c",
   ]);
   assert.throws(() => objectArgs([]), Fatal);
+});
+
+test("cargo llvm-cov's raw profiles follow the target directory", async () => {
+  const unset = { CARGO_LLVM_COV_TARGET_DIR: undefined };
+  assert.equal(
+    await llvmCovTargetDir({ ...unset, CARGO_TARGET_DIR: "/elsewhere" }),
+    "/elsewhere/llvm-cov-target",
+  );
+  assert.equal(
+    await llvmCovTargetDir({ CARGO_LLVM_COV_TARGET_DIR: "/cov" }),
+    "/cov",
+  );
 });

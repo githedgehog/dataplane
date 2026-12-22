@@ -1260,35 +1260,9 @@ doctest package="" *args: (build (if package == "" { "doctests.all" } else { "do
 
 # Run instrumented tests and report coverage. Args are forwarded to nextest; for example,
 # `just coverage -p dataplane-nat` scopes the run to this crate.
-[script]
-coverage *args: (setup-roots)
-    {{ _just_debuggable_ }}
-    export BOLERO_RANDOM_TEST_TIME_MS="{{ bolero_coverage_test_time_ms }}"
-    # Export the scratch-container roots `setup-roots` just built, so that
-    # `#[n_vm::test]` tests find them. The guard is for a tree where
-    # `setup-roots` was skipped; the tests fail loudly rather than skip, so
-    # this is a clearer error, not a fallback.
-    if [[ -e testroot && -e vmroot ]]; then
-      export N_VM_TEST_ROOT="$(pwd)/testroot"
-      export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    just build gateway-rootfs
-    export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    # See the `test` recipe: trybuild resolves its scratch project against the
-    # local registry cache.
-    cargo fetch --locked
-    export LLVM_COV="$(pwd)/devroot/bin/llvm-cov"
-    export LLVM_PROFDATA="$(pwd)/devroot/bin/llvm-profdata"
-    declare -r out="./target/nextest/coverage"
-    cargo llvm-cov clean --workspace
-    cargo llvm-cov --no-report --branch nextest {{ args }}
-    mkdir -p "${out}"
-    cargo llvm-cov report --branch --html --output-dir="${out}"
-    cargo llvm-cov report --branch --lcov --output-path="${out}/lcov.info"
-    cargo llvm-cov report --branch --codecov --output-path="${out}/codecov.json"
-    cargo llvm-cov report --branch --summary-only
-    echo
-    echo "html report: ${out}/html/index.html  (\`just serve-coverage\` to browse it)"
+coverage *args: _ts (setup-roots)
+    BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
+        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- {{ args }}
 
 serve_host := "127.0.0.1"
 

@@ -103,6 +103,32 @@ export interface TestRun {
   readonly nixArgs: readonly string[];
 }
 
+/**
+ * Builds the gateway image init's VM tests boot and exports it to the host
+ * share, if there is one, returning its store path. Built on its own so its
+ * commit tag stays out of any test archive, and after setup-roots has
+ * exported the other roots.
+ */
+export const prepareGateway = async (
+  settings: Settings,
+  nixArgs: readonly string[] = [],
+): Promise<string> => {
+  const [built] = await nixBuildOutputs(settings, "gateway-rootfs", nixArgs);
+  const gateway = built ?? fatal("gateway-rootfs built nothing");
+  if (settings.nVmHostShare !== "") {
+    await $`just ${`n_vm_host_share=${settings.nVmHostShare}`} export-scratch-roots ${gateway}`;
+  }
+  return gateway;
+};
+
+/**
+ * trybuild runs Cargo offline against the local cache. Fetch the locked
+ * dependencies first because Nix builds use a separate vendor directory.
+ */
+export const fetchCrates = async (): Promise<void> => {
+  await $`cargo fetch --locked`;
+};
+
 /** What `prepareTests` readied. */
 export interface PreparedTests {
   /** The store paths the archives were built to, one per output. */
@@ -118,18 +144,10 @@ export interface PreparedTests {
 export const prepareTests = async (run: TestRun): Promise<PreparedTests> => {
   const { settings, target, nixArgs } = run;
   const outputs = await nixBuildOutputs(settings, target, nixArgs);
-  // Built on its own so its commit tag stays out of the archive, and after
-  // setup-roots has exported the other files to the Docker host.
-  let gateway: string | undefined;
-  if (needsGateway(settings, target)) {
-    const [built] = await nixBuildOutputs(settings, "gateway-rootfs", nixArgs);
-    gateway = built ?? fatal("gateway-rootfs built nothing");
-    if (settings.nVmHostShare !== "") {
-      await $`just ${`n_vm_host_share=${settings.nVmHostShare}`} export-scratch-roots ${gateway}`;
-    }
-  }
-  // trybuild runs Cargo offline. Populate the cache that Nix skips.
-  await $`cargo fetch --locked`;
+  const gateway = needsGateway(settings, target)
+    ? await prepareGateway(settings, nixArgs)
+    : undefined;
+  await fetchCrates();
   return {
     outputs,
     env: {
