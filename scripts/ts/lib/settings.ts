@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-// Validate the build settings. The justfile derives libc, kernel and tag.
+// Read libc, kernel, tag and filter from `just`. If a recipe switches
+// platforms, `platformTarget` supplies the new libc and kernel.
 
 import { parseArgs } from "node:util";
 
@@ -32,6 +33,17 @@ export type Libc = (typeof LIBCS)[number];
 
 export const KERNELS = ["linux", "wasip1"] as const;
 export type Kernel = (typeof KERNELS)[number];
+
+/**
+ * The libc and kernel the justfile picks for `platform` unless told
+ * otherwise, for a recipe that changes the platform.
+ */
+export const platformTarget = (
+  platform: string,
+): { libc: Libc; kernel: Kernel } =>
+  platform === "wasm32-wasip1"
+    ? { libc: "none", kernel: "wasip1" }
+    : { libc: "gnu", kernel: "linux" };
 
 /** A setting `just` passed that the build cannot use. */
 export class SettingsError extends Fatal {
@@ -107,14 +119,32 @@ const Flags = z
         (path) => path === "" || path.startsWith("/"),
         "not an absolute path",
       ),
+    // The Docker daemon's socket, unless DOCKER_HOST says otherwise.
+    "docker-sock": z.string().min(1),
+    // The registry images are pushed to, such as ghcr.io.
+    "oci-repo": z.string().min(1),
+    // "http" pushes over plain HTTP, without TLS.
+    oci: z.enum(["", "http"]),
+    // "true" skips verifying the registry's certificate.
+    "oci-insecure": z.enum(["", "true", "false"]),
   })
   .strict()
   .transform(
     ({
       "default-features": defaultFeatures,
       "n-vm-host-share": nVmHostShare,
+      "docker-sock": dockerSock,
+      "oci-repo": ociRepo,
+      "oci-insecure": ociInsecure,
       ...rest
-    }) => ({ ...rest, defaultFeatures, nVmHostShare }),
+    }) => ({
+      ...rest,
+      defaultFeatures,
+      nVmHostShare,
+      dockerSock,
+      ociRepo,
+      ociInsecure: ociInsecure === "true",
+    }),
   );
 
 type Parsed = z.output<typeof Flags>;
@@ -176,4 +206,8 @@ export const settingsArgs = (settings: Settings): string[] => [
   `--cores=${settings.cores}`,
   `--filter=${settings.filter}`,
   `--n-vm-host-share=${settings.nVmHostShare}`,
+  `--docker-sock=${settings.dockerSock}`,
+  `--oci-repo=${settings.ociRepo}`,
+  `--oci=${settings.oci}`,
+  `--oci-insecure=${settings.ociInsecure}`,
 ];

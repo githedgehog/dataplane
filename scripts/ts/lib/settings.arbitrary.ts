@@ -32,4 +32,11 @@ export const arbitrarySettings: fc.Arbitrary<Settings> = fc.record({
   cores: fc.nat(),
   filter: fc.constantFrom("", "shuttle", "::concurrency_model::loom"),
   nVmHostShare: fc.constantFrom("", "/tmp/n-vm-share", "/a dir/with spaces"),
+  dockerSock: fc.constantFrom(
+    "/var/run/docker.sock",
+    "/run/docker/docker.sock",
+  ),
+  ociRepo: fc.constantFrom("127.0.0.1:30000", "ghcr.io"),
+  oci: fc.constantFrom("" as const, "http" as const),
+  ociInsecure: fc.boolean(),
 });
