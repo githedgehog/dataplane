@@ -31,6 +31,7 @@ import { fatal, runMain } from "../lib/main.ts";
 import {
   BinariesMetadata,
   extractedBinaries,
+  fetchCrates,
   onlyArchive,
   testRootsEnv,
   testTarget,
@@ -68,9 +69,7 @@ await runMain("coverage-archive", async () => {
   );
   checkSourcePrefix(prefix);
 
-  // trybuild (n-vm-macros' compile-fail suite) resolves its scratch project
-  // against the local registry cache, which a Nix-only CI job never fills.
-  await $`cargo fetch --locked`;
+  await fetchCrates();
 
   // Report partial coverage before passing on a test failure.
   const tested =

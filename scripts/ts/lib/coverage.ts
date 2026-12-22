@@ -2,9 +2,16 @@
 // Copyright Open Network Fabric Authors
 
 // Coverage of a Nix-built test archive: run it on this machine, then turn
-// the raw profiles into lcov, HTML and a summary.
+// the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
+// cargo llvm-cov leaves its raw profiles.
 
+import { join } from "node:path";
+
+import * as z from "zod";
+
+import { parseJson } from "./json.ts";
 import { fatal } from "./main.ts";
+import { $ } from "./run.ts";
 
 /**
  * Checks the source prefix default.nix recorded beside the archive. llvm-cov
@@ -56,4 +63,25 @@ export const objectArgs = (binaries: readonly string[]): string[] => {
     return fatal("the archive lists no test binaries");
   }
   return [first, ...others.flatMap((b) => ["-object", b])];
+};
+
+/**
+ * Where `cargo llvm-cov` writes the raw profiles of a run with `env`:
+ * `CARGO_LLVM_COV_TARGET_DIR`, else llvm-cov-target in cargo's target
+ * directory, which `CARGO_TARGET_DIR` or cargo's config may move.
+ */
+export const llvmCovTargetDir = async (
+  env: Record<string, string | undefined> = {},
+): Promise<string> => {
+  // As the run sees it: this process's environment with `env` over it.
+  const set = { ...process.env, ...env }["CARGO_LLVM_COV_TARGET_DIR"];
+  if (set !== undefined) {
+    return set;
+  }
+  const { target_directory } = parseJson(
+    z.object({ target_directory: z.string() }),
+    await $`cargo metadata --no-deps --format-version 1`.env(env).text(),
+    "cargo metadata",
+  );
+  return join(target_directory, "llvm-cov-target");
 };
