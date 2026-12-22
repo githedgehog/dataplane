@@ -26,6 +26,15 @@ Use a `function` declaration only where an arrow function cannot express the def
 - an assertion function (`asserts value is T`), which as a `const` needs an explicit type annotation;
 - a generator (`function*`).
 
+## Reading other tools' output
+
+Describe JSON from other tools, such as duvet or nextest, with a [zod](https://zod.dev) schema and read it with `readJson` or `parseJson` from `lib/json.ts`.
+Take the type from the schema with `z.infer` instead of writing it separately.
+A change in the tool's output then fails with the path to the field that changed instead of producing a wrong report.
+
+Describe only the fields the script reads; zod drops the others.
+Put a schema in `lib/` when more than one script reads the same data.
+
 ## Tests
 
 Put tests beside the module in `name.test.ts` using `node:test` and `node:assert`.
