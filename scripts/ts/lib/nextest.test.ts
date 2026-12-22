@@ -2,16 +2,23 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 
+import * as fc from "fast-check";
+
+import { evaluate } from "./justfile.testing.ts";
 import {
   BinariesMetadata,
+  MODEL_FILTERS,
   extractedBinaries,
+  needsGateway,
+  onlyArchive,
   testRootsEnv,
   testTarget,
 } from "./nextest.ts";
+import { arbitrarySettings } from "./settings.arbitrary.ts";
 
 test("tests.all is its own target; a package's is under tests.pkg", () => {
   assert.equal(testTarget("tests.all"), "tests.all");
@@ -54,4 +61,44 @@ test("the host share is the settings', unset when there is none", () => {
   assert.deepEqual(testRootsEnv({ nVmHostShare: "" }, "/nowhere"), {
     N_VM_HOST_SHARE_DIR: undefined,
   });
+});
+
+test("exactly one archive is required", async () => {
+  const dir = await mkdtemp(`${tmpdir()}/coverage-test-`);
+  await assert.rejects(onlyArchive(dir), /found 0/);
+  await writeFile(`${dir}/a.tar.zst`, "");
+  await writeFile(`${dir}/source-prefix`, "");
+  assert.equal(await onlyArchive(dir), `${dir}/a.tar.zst`);
+  await writeFile(`${dir}/b.tar.zst`, "");
+  await assert.rejects(onlyArchive(dir), /found 2/);
+});
+
+test("the gateway is built only for init's VM tests, outside a model filter and uncovered", async () => {
+  await fc.assert(
+    fc.property(arbitrarySettings, (any) => {
+      const plain = { ...any, filter: "", instrument: [] };
+      for (const target of ["tests.all", "tests.pkg", "tests.pkg.init"]) {
+        assert.ok(needsGateway(plain, target), target);
+        for (const filter of MODEL_FILTERS) {
+          assert.ok(!needsGateway({ ...plain, filter }, target), filter);
+        }
+        // Another filter may select a gateway test.
+        const one =
+          "-E 'test(supervised_frr_starts_and_stops_with_the_gateway)'";
+        assert.ok(needsGateway({ ...plain, filter: one }, target));
+        assert.ok(
+          !needsGateway({ ...plain, instrument: ["fuzz", "coverage"] }, target),
+        );
+        assert.ok(needsGateway({ ...plain, instrument: ["fuzz"] }, target));
+      }
+      assert.ok(!needsGateway(plain, "tests.pkg.net"));
+    }),
+  );
+});
+
+test("the model filters are those the justfile derives from loom and shuttle", async () => {
+  const derived = await Promise.all(
+    ["loom", "shuttle"].map((features) => evaluate({ features }, "filter")),
+  );
+  assert.deepEqual(new Set(derived), MODEL_FILTERS);
 });

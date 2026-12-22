@@ -114,10 +114,6 @@ filter := if features =~ "^shuttle" { "shuttle" } else if features =~ "^loom" { 
 # instrumentation to add, comma-separated (none/coverage/fuzz)
 instrument := "none"
 
-# Use the same conditions to build and export the gateway image.
-# Coverage skips init's VM tests. The default Loom and Shuttle filters exclude them.
-_gateway_settings := if filter != "" { "" } else if instrument =~ "coverage" { "" } else { "true" }
-_gateway_archives := "^tests[.](all|pkg|pkg[.]init)$"
 
 # target platform (x86-64-v3/bluefield2)
 platform := "x86-64-v3"
@@ -231,39 +227,9 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     {{ _just_debuggable_ }}
     echo "pre flight checks pass"
 
-[script]
-test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args) (_test-gateway (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args)
-    {{ _just_debuggable_ }}
-    declare -r target="{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}"
-    # Export the scratch-container roots `setup-roots` just built, so that
-    # `#[n_vm::test]` tests find them. The guard is for a tree where
-    # `setup-roots` was skipped; the tests fail loudly rather than skip, so
-    # this is a clearer error, not a fallback.
-    if [[ -e testroot && -e vmroot ]]; then
-        export N_VM_TEST_ROOT="$(pwd)/testroot"
-        export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    # An existing results/gateway-rootfs may belong to a previous run.
-    declare -r gateway="{{ if _gateway_settings == "" { "" } else if (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) =~ _gateway_archives { "true" } else { "" } }}"
-    if [[ -n "${gateway}" ]]; then
-        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    else
-        unset DATAPLANE_TEST_GATEWAY_ROOTFS
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
-    # `trybuild` (n-vm-macros' compile-fail suite) shells out to
-    # `cargo --offline` for a scratch project under `target/tests/trybuild`,
-    # which resolves against the local registry cache rather than the nix
-    # vendor directory the workspace was built from. CI builds through nix and
-    # never populates that cache, so the suite fails there with "no matching
-    # package named `proc-macro2`" while passing on any developer machine.
-    # `--locked` means every download is checksum-checked against Cargo.lock,
-    # and a warm cache makes this a no-op.
-    cargo fetch --locked
-    # `--no-tests pass`: a single-package archive whose only test(s) are
-    # `#[cfg_attr(emulated, ignore)]` (e.g. n-vm-macros' trybuild test under
-    # cross) runs zero tests; treat that as success, matching `test-each`.
-    cargo nextest run --archive-file results/${target}/*.tar.zst --workspace-remap $(pwd) --no-tests pass {{ filter }}
+# Run nextest on a package or the full suite. Extra arguments go to Nix.
+test package="tests.all" *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
 
 # List the bolero targets `just fuzz` can run. Args go to `cargo bolero list`
 [script]
@@ -424,34 +390,9 @@ check-each *args: (build "check" args)
 check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
-[script]
-test-each *args: (setup-roots) (build "tests.pkg" args) (_test-gateway "tests.pkg" args)
-    {{ _just_debuggable_ }}
-    # Same two requirements as `test`: the per-package archives include
-    # `dataplane-n-vm`'s guest-booting suite, and n-vm-macros' trybuild suite
-    # resolves against the local registry cache.
-    if [[ -e testroot && -e vmroot ]]; then
-        export N_VM_TEST_ROOT="$(pwd)/testroot"
-        export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    declare -r gateway="{{ if _gateway_settings == "" { "" } else { "true" } }}"
-    if [[ -n "${gateway}" ]]; then
-        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    else
-        unset DATAPLANE_TEST_GATEWAY_ROOTFS
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
-    cargo fetch --locked
-    declare -a fail=()
-    for test_archive in results/tests.pkg*/*.tar.zst; do
-        if ! cargo nextest run --archive-file "${test_archive}" --workspace-remap "$(pwd)" --no-tests pass; then
-            fail+=("${test_archive} failed")
-        fi
-    done
-    if [ "${#fail[@]}" -gt 0 ]; then
-        >&2 printf '%s\n' "${fail[@]}"
-        exit 1
-    fi
+# Run each package's test archive with nextest. Pass extra arguments to Nix.
+test-each *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- {{ args }}
 
 [script]
 docs package="" *args: (build (if package == "" { "docs.all" } else { "docs.pkg." + package }) args)
@@ -550,21 +491,6 @@ setup-roots *args:
       just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots
     fi
 
-# Build the gateway separately so its commit tag stays out of the archive.
-# When the image is unnecessary, request the archive again. `just` runs it only once.
-[private]
-_test-gateway archive *args: (build (if _gateway_settings == "" { archive } else if archive =~ _gateway_archives { "gateway-rootfs" } else { archive }) args)
-
-# The gateway image is built after setup-roots exports the other files to the Docker host.
-[private]
-[script]
-_export-test-extras gateway:
-    {{ _just_debuggable_ }}
-    if [ -z "{{ n_vm_host_share }}" ] || [ -z "{{ gateway }}" ]; then
-      exit 0
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots results/gateway-rootfs
-
 # Copy the scratch roots' nix closure somewhere the Docker daemon can read it.
 # See `n_vm_host_share`; a no-op unless that is set.
 [script]
@@ -597,7 +523,7 @@ export-scratch-roots *extra:
     #
     # devroot is deliberately not here. It is the toolchain -- 4.6 GiB against
     # sysroot's 2.0 -- and nothing inside the container compiles.
-    # `extra`: what a test archive needs beyond these, built after them (see `_export-test-extras`).
+    # `extra`: what a test archive needs beyond these, built after them (see `prepareTests` in scripts/ts/lib/nextest.ts).
     declare -a roots=( testroot vmroot sysroot {{ extra }} )
     declare -a resolved=()
     for root in "${roots[@]}"; do

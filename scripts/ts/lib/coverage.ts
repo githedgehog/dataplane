@@ -4,18 +4,7 @@
 // Coverage of a Nix-built test archive: run it on this machine, then turn
 // the raw profiles into lcov, HTML and a summary.
 
-import { readdir } from "node:fs/promises";
-
 import { fatal } from "./main.ts";
-
-/** The one `.tar.zst` archive in `dir`. */
-export const onlyArchive = async (dir: string): Promise<string> => {
-  const archives = (await readdir(dir)).filter((f) => f.endsWith(".tar.zst"));
-  if (archives.length !== 1) {
-    fatal(`expected exactly one archive in ${dir}, found ${archives.length}`);
-  }
-  return `${dir}/${archives[0]}`;
-};
 
 /**
  * Checks the source prefix default.nix recorded beside the archive. llvm-cov
