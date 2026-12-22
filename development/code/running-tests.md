@@ -277,10 +277,13 @@ libFuzzer keeps every input that ever added a feature, so a corpus carried over
 between campaigns only grows, and campaigns and test runs replay all of it. After a
 property passes, the fuzz profile's nextest wrapper (`bolero-campaign wrap`, from the
 Bolero fork the workspace pins) merges its corpus (libFuzzer's `-merge=1`) down to the
-smallest set of inputs with the same features, typically a third of it, and records
-the counts before and after, and the seconds the merge took, in `minimized`. A merge
+smallest set of inputs with the same features, typically a third of it. A merge
 that fails or runs out of `FUZZ_MERGE_SECONDS` (600 by default) keeps the corpus as
 it was and leaves its output in `merge.log`; 0 skips the merge.
+
+The wrapper keeps its own record of each run in `record.json`: the property's names,
+its budget and why, how its process exited, and the merge's outcome (the counts
+before and after and the seconds it took, or why it kept the corpus).
 
 Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`). It rewrites
 the report about once a second while the run goes on, and a last time, marked final,

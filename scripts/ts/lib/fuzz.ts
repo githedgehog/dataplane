@@ -200,13 +200,14 @@ const mtime = async (path: string): Promise<number | undefined> =>
   (await stat(path).catch(() => undefined))?.mtimeMs;
 
 /**
- * Drops the logs of properties that never started libFuzzer and kept no
- * inputs, then empty directories, so the report lists only what fuzzed.
+ * Drops the records of tests that never fuzzed (no report, no inputs), then
+ * empty directories, so that only properties keep a directory. `id`,
+ * `budget` and `minimized` are earlier campaigns' records.
  */
 const dropIdleLogs = async (root: string): Promise<void> => {
   for (const rel of await propertyDirs(root)) {
     const dir = join(root, rel);
-    const log = await readFile(join(dir, "stderr.log"), "utf8").catch(() => "");
+    const reported = (await mtime(join(dir, "report.json"))) !== undefined;
     const kept = (await readdir(dir, { withFileTypes: true })).filter((e) =>
       e.isDirectory(),
     );
@@ -215,8 +216,15 @@ const dropIdleLogs = async (root: string): Promise<void> => {
         kept.map(async (e) => (await filesUnder(join(dir, e.name))).length),
       )
     ).some((n) => n > 0);
-    if (!log.includes("INFO: Seed:") && !hasFiles) {
-      for (const name of ["stderr.log", "stdout.log", "id"]) {
+    if (!reported && !hasFiles) {
+      for (const name of [
+        "stderr.log",
+        "stdout.log",
+        "record.json",
+        "id",
+        "budget",
+        "minimized",
+      ]) {
         await rm(join(dir, name), { force: true });
       }
     }
