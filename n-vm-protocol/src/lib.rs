@@ -810,6 +810,34 @@ pub fn report_dir(value: &str) -> Option<&str> {
     (!file.is_empty()).then_some(if dir.is_empty() { "/" } else { dir })
 }
 
+// == The seeds share ==
+//
+// The one read-only window.  libfuzzer reads every positional directory
+// after the first as a seed corpus, and a guest reads the workspace and
+// the other shares anyway; a seed directory anywhere else -- the input of
+// a campaign's corpus merge, under a `FUZZ_CORPUS_ROOT` outside the
+// workspace -- needs a window of its own, and only to read.
+
+/// Path to the Unix socket of the virtiofs daemon serving seed corpora.
+pub const VIRTIOFSD_SEEDS_SOCKET_PATH: &str = "/vm/virtiofsd-seeds.sock";
+
+/// The virtiofs tag identifying the read-only seeds share in the guest.
+pub const VIRTIOFS_SEEDS_TAG: &str = "seeds";
+
+/// Container path at which the host seed directory is bind-mounted.
+pub const SEEDS_SHARE_PATH: &str = "/vm.seeds";
+
+/// Kernel command-line key carrying the guest path at which the read-only
+/// seeds share should be mounted.
+///
+/// Absent unless the engine reads a seed directory the guest cannot
+/// otherwise see.
+pub const CMDLINE_SEEDS_MOUNT: &str = "n_it.seeds_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the seeds share is mounted.
+pub const ENV_SEEDS_MOUNT: &str = "N_VM_SEEDS_MOUNT";
+
 /// Container-tier environment variable carrying the guest path at which
 /// the corpus share is mounted.
 pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
@@ -846,6 +874,11 @@ pub struct FuzzShare {
     /// [`ENV_ENGINE_TIME_LIMIT`] carry the other facts a container cannot
     /// discover for itself.
     pub env_key: &'static str,
+    /// Whether the guest may write through it.
+    ///
+    /// Enforced at every tier rather than trusted to the guest: the bind
+    /// mount, the daemon's `--readonly` and the guest's own mount flags.
+    pub writable: bool,
 }
 
 /// The share holding bolero's report on the run.
@@ -856,6 +889,7 @@ pub const REPORT_SHARE: FuzzShare = FuzzShare {
     socket_path: VIRTIOFSD_REPORT_SOCKET_PATH,
     cmdline_key: CMDLINE_REPORT_MOUNT,
     env_key: ENV_REPORT_MOUNT,
+    writable: true,
 };
 
 /// The share holding generated inputs.
@@ -866,6 +900,7 @@ pub const CORPUS_SHARE: FuzzShare = FuzzShare {
     socket_path: VIRTIOFSD_CORPUS_SOCKET_PATH,
     cmdline_key: CMDLINE_CORPUS_MOUNT,
     env_key: ENV_CORPUS_MOUNT,
+    writable: true,
 };
 
 /// The share holding crash artifacts.
@@ -876,15 +911,28 @@ pub const CRASHES_SHARE: FuzzShare = FuzzShare {
     socket_path: VIRTIOFSD_CRASHES_SOCKET_PATH,
     cmdline_key: CMDLINE_CRASHES_MOUNT,
     env_key: ENV_CRASHES_MOUNT,
+    writable: true,
 };
 
-/// Every writable window a guest can be given, in a fixed order.
+/// The share holding a seed corpus the guest cannot otherwise read.
+pub const SEEDS_SHARE: FuzzShare = FuzzShare {
+    role: "seeds",
+    tag: VIRTIOFS_SEEDS_TAG,
+    container_path: SEEDS_SHARE_PATH,
+    socket_path: VIRTIOFSD_SEEDS_SOCKET_PATH,
+    cmdline_key: CMDLINE_SEEDS_MOUNT,
+    env_key: ENV_SEEDS_MOUNT,
+    writable: false,
+};
+
+/// Every window a fuzz target's guest can be given, in a fixed order.
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.  The report share comes first because its directory
-/// usually encloses the other two (`n-it` mounts parents first regardless).
-pub const FUZZ_SHARES: [FuzzShare; 3] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE];
+/// usually encloses the corpus and crashes ones (`n-it` mounts parents
+/// first regardless).
+pub const FUZZ_SHARES: [FuzzShare; 4] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1105,13 +1153,13 @@ pub fn with_rss_limit(value: &str, limit_mib: u32) -> String {
 /// The libfuzzer flag naming where crash artifacts are written.
 const ARTIFACT_PREFIX_FLAG: &str = "-artifact_prefix=";
 
-/// The two host directories a libfuzzer command line says the engine will
-/// write to.
+/// The host directories a libfuzzer command line says the engine will
+/// write to, and the ones it will only read.
 ///
-/// Both are borrowed out of the command line rather than owned, because the
+/// All are borrowed out of the command line rather than owned, because the
 /// only caller is the host tier deciding what to bind-mount and it has the
 /// string in hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuzzDirs<'a> {
     /// Where newly-generated inputs are saved.
     ///
@@ -1125,6 +1173,13 @@ pub struct FuzzDirs<'a> {
     /// virtiofs daemons serving one directory with `cache=always` is a
     /// coherence hazard, and one share already covers it.
     pub crashes: Option<&'a str>,
+    /// Seed corpora: every positional after the first, which libfuzzer
+    /// reads and never writes.
+    ///
+    /// Usually reachable already -- `cargo-bolero` passes the crashes
+    /// directory as one -- but a corpus merge reads the corpus it replaces
+    /// this way, from wherever the campaign keeps it.
+    pub seeds: Vec<&'a str>,
 }
 
 /// Reads the directories a libfuzzer command line will write to.
@@ -1151,7 +1206,9 @@ pub struct FuzzDirs<'a> {
 /// `-E=-artifact_prefix=/tmp/run-` is legal and means `/tmp`.
 #[must_use]
 pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
-    let corpus = value.split_whitespace().find(|arg| !arg.starts_with('-'));
+    let mut positionals = value.split_whitespace().filter(|arg| !arg.starts_with('-'));
+    let corpus = positionals.next();
+    let seeds = positionals.collect();
 
     let crashes = value
         .split_whitespace()
@@ -1168,6 +1225,7 @@ pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
     FuzzDirs {
         corpus,
         crashes: crashes.filter(|dir| Some(*dir) != corpus),
+        seeds,
     }
 }
 
@@ -1510,9 +1568,10 @@ mod fuzz_dirs_tests {
     /// share.
     #[test]
     fn only_the_first_positional_is_writable() {
-        let dirs = fuzz_dirs("/corpus /seed-a /seed-b -artifact_prefix=/crashes/");
+        let dirs = fuzz_dirs("/corpus /seed-a -max_len=64 /seed-b -artifact_prefix=/crashes/");
         assert_eq!(dirs.corpus, Some("/corpus"));
         assert_eq!(dirs.crashes, Some("/crashes"));
+        assert_eq!(dirs.seeds, ["/seed-a", "/seed-b"]);
     }
 
     /// The report's directory is the file's parent.
@@ -1525,9 +1584,10 @@ mod fuzz_dirs_tests {
     }
 
     /// Every share is its own window: no two share a tag, socket, container
-    /// path, command-line key or environment variable.
+    /// path, command-line key or environment variable.  Only the seeds
+    /// share is read-only.
     #[test]
-    fn writable_shares_are_distinct() {
+    fn fuzz_shares_are_distinct() {
         let fields: [fn(&FuzzShare) -> &str; 6] = [
             |s| s.role,
             |s| s.tag,
@@ -1542,6 +1602,8 @@ mod fuzz_dirs_tests {
             seen.dedup();
             assert_eq!(seen.len(), FUZZ_SHARES.len());
         }
+        let read_only: Vec<_> = FUZZ_SHARES.iter().filter(|s| !s.writable).collect();
+        assert_eq!(read_only, [&SEEDS_SHARE]);
     }
 
     /// One directory, not two shares over it.

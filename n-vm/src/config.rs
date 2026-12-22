@@ -1743,7 +1743,7 @@ pub(crate) const VSOCK_READER_CAPACITY: usize = 32_768;
 /// is detected.
 pub(crate) const POST_PANIC_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// A writable share that this run actually has, and where it lands.
+/// A fuzz share that this run actually has, and where it lands.
 ///
 /// Separate from [`n_vm_protocol::FuzzShare`], which is the static
 /// description of a window that *could* exist.  Which windows are open, and

@@ -52,7 +52,7 @@ fn engine_time_limit() -> Option<u64> {
     n_vm_protocol::max_total_time(&args).map(|d| d.as_secs())
 }
 
-/// A writable share the host tier has decided to open.
+/// A share the host tier has decided to open.
 ///
 /// The host half of [`crate::config::ActiveShare`]: this side knows the host
 /// directory to bind-mount, the other side knows only what arrived.
@@ -62,7 +62,8 @@ struct ResolvedShare {
     guest_path: String,
 }
 
-/// Chooses which host directories a fuzz target may write to.
+/// Chooses which host directories a fuzz target may write to, and the one
+/// it may only read.
 ///
 /// The engine is asked first, and answers for both windows.  `cargo-bolero`
 /// computes them from `--corpus-dir` and from its own `fuzz_dir()`
@@ -85,6 +86,13 @@ struct ResolvedShare {
 /// report beside the corpus and artifact directories, so this window
 /// usually encloses the other two; see [`n_vm_protocol::REPORT_SHARE`].
 ///
+/// Seed directories -- every positional after the first -- are only read.
+/// Most need nothing: the guest sees the workspace read-only, and a seed
+/// inside a directory another share opens is read through that share.  The
+/// one left over gets the read-only seeds window; a corpus merge in a
+/// campaign kept outside the workspace reads the corpus it replaces this
+/// way.
+///
 /// `engine` is passed in rather than read here so this stays a pure
 /// function of its inputs, matching [`Accel::from_env`]'s convention -- a
 /// test of it should not have to mutate the process environment.
@@ -95,8 +103,10 @@ struct ResolvedShare {
 /// a warning.  The guest has no way to report "I had no writable corpus" --
 /// the write just lands on the read-only root share and surfaces as a bare
 /// `ReadOnlyFilesystem` several tiers from the cause, which is how the
-/// remapped-`file!()` bug hid.
-fn plan_writable_shares(
+/// remapped-`file!()` bug hid.  So is more than one seed directory the
+/// guest cannot see, which would otherwise surface as an engine reading an
+/// empty directory.
+fn plan_fuzz_shares(
     vm_config: &crate::config::VmConfig,
     engine: &str,
     report: &str,
@@ -138,12 +148,33 @@ fn plan_writable_shares(
         .map(absolute)
         .filter(|dir| *dir != corpus && Some(dir) != crashes.as_ref());
 
+    let open: Vec<&Path> = [
+        report.as_deref(),
+        Some(corpus.as_path()),
+        crashes.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut unreachable: Vec<PathBuf> = dirs
+        .seeds
+        .iter()
+        .map(|dir| absolute(dir))
+        .filter(|dir| !dir.starts_with(workspace) && !open.iter().any(|o| dir.starts_with(o)))
+        .collect();
+    unreachable.sort();
+    unreachable.dedup();
+    if unreachable.len() > 1 {
+        return Err(ContainerError::SeedsUnreachable { dirs: unreachable });
+    }
+
     // `FUZZ_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
         (n_vm_protocol::REPORT_SHARE, report),
         (n_vm_protocol::CORPUS_SHARE, Some(corpus)),
         (n_vm_protocol::CRASHES_SHARE, crashes),
+        (n_vm_protocol::SEEDS_SHARE, unreachable.pop()),
     ]
     .into_iter()
     .filter_map(|(share, dir)| dir.map(|dir| (share, dir)))
@@ -154,9 +185,10 @@ fn plan_writable_shares(
 ///
 /// # Errors
 ///
-/// Propagates [`plan_writable_shares`], and reports a directory that cannot
-/// be created.
-fn resolve_writable_shares(
+/// Propagates [`plan_fuzz_shares`], and reports a directory that cannot
+/// be created.  A seed directory that does not exist opens no window: the
+/// engine finds it missing in the guest just as it would outside one.
+fn resolve_fuzz_shares(
     vm_config: &crate::config::VmConfig,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
     if !vm_config.is_fuzz_target() {
@@ -170,19 +202,22 @@ fn resolve_writable_shares(
     let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
     let report = std::env::var(n_vm_protocol::ENV_REPORT).unwrap_or_default();
 
-    plan_writable_shares(vm_config, &engine, &report, &workspace)?
+    plan_fuzz_shares(vm_config, &engine, &report, &workspace)?
         .into_iter()
+        .filter(|(share, host_dir)| share.writable || host_dir.is_dir())
         .map(|(share, host_dir)| {
             // Created here, as the invoking user: the guest sees the
             // workspace read-only and so cannot create it, and creating it
             // here keeps ownership right without relying on virtiofsd's uid
             // squashing for the directory itself.
-            std::fs::create_dir_all(&host_dir).map_err(|source| {
-                ContainerError::CorpusDirCreate {
-                    path: host_dir.clone(),
-                    source,
-                }
-            })?;
+            if share.writable {
+                std::fs::create_dir_all(&host_dir).map_err(|source| {
+                    ContainerError::CorpusDirCreate {
+                        path: host_dir.clone(),
+                        source,
+                    }
+                })?;
+            }
             let guest_path = n_vm_protocol::remap_workspace_paths(
                 host_dir.to_str().unwrap_or_default(),
                 host_root,
@@ -451,7 +486,7 @@ impl ContainerParams {
                         .filter(|v| !v.trim().is_empty())
                         .map(|v| format!("{}={v}", n_vm_protocol::ENV_OVERHEAD_SCALE)),
                 )
-                // Where each writable window lands in the guest.  Only the
+                // Where each window lands in the guest.  Only the
                 // host tier can know this: the guest path is a host path put
                 // through the workspace remap, and the container has never
                 // seen the host's workspace.
@@ -803,17 +838,20 @@ impl ContainerParams {
             ));
         }
 
-        // The writable windows, one bind mount each.  Mounted *outside* the
-        // root share so that the read-only virtiofs daemon never serves
+        // The fuzz target's windows, one bind mount each.  Mounted *outside*
+        // the root share so that the root's virtiofs daemon never serves
         // them: a separate daemon shares each path and only that path,
         // which keeps the read/write split enforced by the server rather
-        // than by the guest's mount flags.
+        // than by the guest's mount flags.  The seeds window is read-only
+        // here as well as at its daemon.
         for active in shares {
             if let Some(host) = active.host_dir.to_str() {
-                mounts.push(Self::rw_bind_mount(
-                    host,
-                    active.share.container_path.to_owned(),
-                ));
+                let target = active.share.container_path.to_owned();
+                mounts.push(if active.share.writable {
+                    Self::rw_bind_mount(host, target)
+                } else {
+                    Self::read_only_bind_mount(host, target)
+                });
             }
         }
 
@@ -1366,8 +1404,8 @@ pub fn run_test_in_vm<F: FnOnce()>(
         );
 
         // Which windows this run opens, and where each is backed.  See
-        // `resolve_writable_shares`.
-        let shares = resolve_writable_shares(&vm_config)?;
+        // `resolve_fuzz_shares`.
+        let shares = resolve_fuzz_shares(&vm_config)?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
@@ -1532,7 +1570,7 @@ mod tests {
         );
     }
 
-    // -- Writable shares ----------------------------------------------
+    // -- Fuzz shares --------------------------------------------------
 
     /// The exact command line observed from `just fuzz reconcile_fuzz`,
     /// with the workspace shortened.
@@ -1552,8 +1590,8 @@ mod tests {
     /// An ordinary test opens no window at all, which is the property the
     /// whole read-only guest rests on.
     #[test]
-    fn a_test_that_is_not_a_fuzz_target_gets_no_writable_share() {
-        let plan = plan_writable_shares(
+    fn a_test_that_is_not_a_fuzz_target_gets_no_share() {
+        let plan = plan_fuzz_shares(
             &crate::config::VmConfig::DEFAULT,
             ENGINE,
             "",
@@ -1569,7 +1607,7 @@ mod tests {
     /// the case that failed: `0 files found`, and nothing saved.
     #[test]
     fn the_engine_names_both_windows() {
-        let plan = plan_writable_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
             .expect("both directories are named");
         let got: Vec<_> = plan
             .iter()
@@ -1589,7 +1627,7 @@ mod tests {
     /// `__fuzz__` encloses the crashes directory too.
     #[test]
     fn without_an_engine_the_corpus_falls_back_beside_the_test() {
-        let plan = plan_writable_shares(&fuzz_config(), "", "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "", "", Path::new("/ws"))
             .expect("the fallback is derivable from the source file");
         let got: Vec<_> = plan
             .iter()
@@ -1607,7 +1645,7 @@ mod tests {
             source_file: None,
             ..crate::config::VmConfig::DEFAULT
         };
-        let err = plan_writable_shares(&config, "", "", Path::new("/ws"))
+        let err = plan_fuzz_shares(&config, "", "", Path::new("/ws"))
             .expect_err("nothing names a corpus directory");
         assert!(matches!(err, ContainerError::CorpusDirUnresolvable { .. }));
     }
@@ -1618,9 +1656,8 @@ mod tests {
     /// overmount.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
-        let plan =
-            plan_writable_shares(&fuzz_config(), "/tmp/scratch-corpus", "", Path::new("/ws"))
-                .expect("an absolute path needs no anchor");
+        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", "", Path::new("/ws"))
+            .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
     }
 
@@ -1630,7 +1667,7 @@ mod tests {
     fn a_campaigns_report_gets_the_propertys_directory() {
         let engine =
             "-max_len=64 -max_total_time=20 -artifact_prefix=/c/b/t/artifacts/ /c/b/t/corpus";
-        let plan = plan_writable_shares(
+        let plan = plan_fuzz_shares(
             &fuzz_config(),
             engine,
             "/c/b/t/report.json",
@@ -1655,7 +1692,7 @@ mod tests {
     /// an ordinary test gets none even if a report was asked for.
     #[test]
     fn a_report_window_only_when_it_adds_one() {
-        let plan = plan_writable_shares(
+        let plan = plan_fuzz_shares(
             &fuzz_config(),
             ENGINE,
             "/ws/.fuzz-corpus/reconcile_fuzz/report.json",
@@ -1663,7 +1700,7 @@ mod tests {
         )
         .expect("both directories are named");
         assert!(plan.iter().all(|(share, _)| share.role != "report"));
-        let plan = plan_writable_shares(
+        let plan = plan_fuzz_shares(
             &crate::config::VmConfig::DEFAULT,
             ENGINE,
             "/c/report.json",
@@ -1671,6 +1708,98 @@ mod tests {
         )
         .expect("an ordinary test cannot fail to plan");
         assert!(plan.is_empty());
+    }
+
+    /// A campaign's corpus merge, with its root outside the workspace: the
+    /// corpus it replaces is a seed directory nothing else opens, so it
+    /// gets the read-only window.
+    #[test]
+    fn a_merge_outside_the_workspace_reads_its_old_corpus_through_the_seeds_window() {
+        let engine = "-merge=1 -artifact_prefix=/tmp/scratch/ /c/b/t/corpus.merged /c/b/t/corpus";
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, "", Path::new("/ws"))
+            .expect("one seed directory fits");
+        let got: Vec<_> = plan
+            .iter()
+            .map(|(share, dir)| (share.role, share.writable, dir.to_str().expect("utf-8")))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("corpus", true, "/c/b/t/corpus.merged"),
+                ("crashes", true, "/tmp/scratch"),
+                ("seeds", false, "/c/b/t/corpus"),
+            ],
+        );
+    }
+
+    /// A seed directory the guest already sees needs no window: one in the
+    /// workspace, relative or not, and one inside a directory another share
+    /// opens -- which is where `cargo-bolero` puts the crashes directory it
+    /// passes as a seed.
+    #[test]
+    fn a_seed_the_guest_can_already_read_opens_no_window() {
+        let engine = "/c/corpus /ws/seeds fuzz/seeds /c/corpus/old -artifact_prefix=/a/";
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, "", Path::new("/ws"))
+            .expect("every seed is reachable");
+        assert!(
+            plan.iter().all(|(share, _)| share.role != "seeds"),
+            "{plan:?}"
+        );
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
+            .expect("every seed is reachable");
+        assert!(
+            plan.iter().all(|(share, _)| share.role != "seeds"),
+            "{plan:?}"
+        );
+    }
+
+    /// One window for seeds, so two seed directories out of the guest's
+    /// sight are an error naming both, not a run that reads one of them.
+    /// Named twice is still one.
+    #[test]
+    fn two_unreachable_seed_directories_are_an_error() {
+        let plan = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/a /s/a", "", Path::new("/ws"))
+            .expect("one directory, named twice");
+        assert_eq!(plan.last().map(|(share, _)| share.role), Some("seeds"));
+        let err = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/b /s/a", "", Path::new("/ws"))
+            .expect_err("two directories");
+        match err {
+            ContainerError::SeedsUnreachable { dirs } => {
+                assert_eq!(dirs, [PathBuf::from("/s/a"), PathBuf::from("/s/b")]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The container's bind mount of each window matches its writability:
+    /// the seeds window cannot be written even before the daemon refuses.
+    #[test]
+    fn the_seeds_window_is_bind_mounted_read_only() {
+        let roots = ScratchRoots {
+            test_root: PathBuf::from("/nix/store/fake-test-root"),
+            vm_root: PathBuf::from("/nix/store/fake-vm-root"),
+        };
+        let shares = [
+            ResolvedShare {
+                share: n_vm_protocol::CORPUS_SHARE,
+                host_dir: PathBuf::from("/c/corpus.merged"),
+                guest_path: "/c/corpus.merged".into(),
+            },
+            ResolvedShare {
+                share: n_vm_protocol::SEEDS_SHARE,
+                host_dir: PathBuf::from("/c/corpus"),
+                guest_path: "/c/corpus".into(),
+            },
+        ];
+        let mounts = ContainerParams::build_scratch_mounts_in(None, &roots, &shares);
+        let read_only = |target: &str| {
+            mounts
+                .iter()
+                .find(|m| m.target.as_deref() == Some(target))
+                .and_then(|m| m.read_only)
+        };
+        assert_eq!(read_only(n_vm_protocol::CORPUS_SHARE_PATH), Some(false));
+        assert_eq!(read_only(n_vm_protocol::SEEDS_SHARE_PATH), Some(true));
     }
 
     /// Builds a representative [`ContainerParams`] for use in config

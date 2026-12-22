@@ -732,7 +732,7 @@ fn push_fs_args(args: &mut Vec<String>, shares: &[config::ActiveShare]) {
         ),
     ]);
 
-    // One further share per writable window, each served by its own
+    // One further share per fuzz window, each served by its own
     // daemon.  Indices continue from the root share's `virtiofs0`, and the
     // order is `FUZZ_SHARES` order, so a given window gets the same
     // chardev id on both backends and in every run.

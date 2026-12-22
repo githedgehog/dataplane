@@ -109,13 +109,13 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
             Err(e) => return Err(e),
         }
     }
-    mount_writable_shares();
+    mount_fuzz_shares();
     debug!("all essential filesystems mounted successfully");
     Ok(())
 }
 
-/// Mounts each writable share over its read-only counterpart, when the
-/// container tier provided one.
+/// Mounts each fuzz share the container tier provided, over its read-only
+/// counterpart when there is one.
 ///
 /// The workspace itself arrives over the read-only virtiofs daemon, so this
 /// overmounts individual directories with shares from *writable* daemons.
@@ -129,11 +129,12 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// finding that must not be lost.  The engine puts them in unrelated trees
 /// for that reason, so one share cannot cover both.  A third, for bolero's
 /// report, opens the report's directory, which in a campaign encloses the
-/// other two.
+/// other two.  A fourth, for a seed corpus the guest could not otherwise
+/// read, is served by a `--readonly` daemon and mounted read-only as well.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
-fn mount_writable_shares() {
+fn mount_fuzz_shares() {
     // Parents first: the report share usually encloses the corpus and
     // crashes directories, and a share mounted over another must come after
     // it, or the later mount hides the earlier one.  Stable, so shares at the
@@ -157,20 +158,25 @@ fn mount_writable_shares() {
             continue;
         }
 
+        let (flags, access) = if share.writable {
+            (MsFlags::empty(), "read-write")
+        } else {
+            (MsFlags::MS_RDONLY, "read-only")
+        };
         debug!(
-            "mounting writable {role} share at {target}",
+            "mounting {role} share {access} at {target}",
             role = share.role
         );
         match nix::mount::mount(
             Some(share.tag),
             target.as_str(),
             Some("virtiofs"),
-            nix::mount::MsFlags::MS_NOSUID | nix::mount::MsFlags::MS_NODEV,
+            flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
             None::<&str>,
         ) {
             Ok(()) => debug!(
-                "{role} share mounted read-write at {target}",
-                role = share.role,
+                "{role} share mounted {access} at {target}",
+                role = share.role
             ),
             Err(e) => warn!(
                 "failed to mount {role} share at {target}: {e}",

@@ -476,7 +476,7 @@ pub struct TestVmParams<'a> {
     pub accel: config::Accel,
     /// Dynamically-allocated vsock resources for this VM instance.
     pub vsock: VsockAllocation,
-    /// The writable shares this run has, and where the guest mounts them.
+    /// The fuzz target's shares this run has, and where the guest mounts them.
     ///
     /// Resolved once before launch rather than probed here, so that the
     /// devices the hypervisor is given and the daemons that back them come
@@ -546,7 +546,7 @@ pub struct TestVm<B: HypervisorBackend> {
     hypervisor: tokio::process::Child,
     /// The virtiofsd child process serving the read-only root share.
     virtiofsd: tokio::process::Child,
-    /// One virtiofsd child process per writable share, in
+    /// One virtiofsd child process per fuzz share, in
     /// [`n_vm_protocol::FUZZ_SHARES`] order.
     ///
     /// Empty for an ordinary test.  Held only so that `kill_on_drop` tears
@@ -656,7 +656,8 @@ impl<B: HypervisorBackend> TestVm<B> {
             return Err(err);
         }
 
-        // One writable daemon per share the host tier opened.  Driven by
+        // One daemon per share the host tier opened, writable or not as the
+        // share is: the seeds share is `--readonly` like the root.  Driven by
         // `params.shares` rather than by probing the filesystem again: the
         // hypervisor is about to be given exactly one device per entry, and
         // a device whose daemon is missing hangs the boot on a vhost-user
@@ -667,7 +668,7 @@ impl<B: HypervisorBackend> TestVm<B> {
                 active.share.container_path,
                 active.share.tag,
                 active.share.socket_path,
-                true,
+                active.share.writable,
             )
             .await?;
             if let Err(err) = wait_for_socket(active.share.socket_path).await {
@@ -714,7 +715,7 @@ impl<B: HypervisorBackend> TestVm<B> {
         let Self {
             hypervisor,
             virtiofsd,
-            // Dropped here, which kills the writable daemons now that the
+            // Dropped here, which kills the shares' daemons now that the
             // guest is finished with them.  Their output is not collected:
             // each serves a single directory and has no verdict to report.
             _share_virtiofsd,

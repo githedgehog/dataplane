@@ -40,7 +40,7 @@ use tokio_vsock::VMADDR_CID_HOST;
 /// [`vsock_allocation`].
 static VSOCK_ALLOCATION: OnceLock<VsockAllocation> = OnceLock::new();
 
-/// Guest paths at which the writable shares should be mounted, paired with
+/// Guest paths at which the fuzz shares should be mounted, paired with
 /// the share each belongs to.
 ///
 /// Populated during early init from the kernel command line, and empty
@@ -48,7 +48,7 @@ static VSOCK_ALLOCATION: OnceLock<VsockAllocation> = OnceLock::new();
 /// writable view of the source tree at all.
 static FUZZ_MOUNTS: OnceLock<Vec<(n_vm_protocol::FuzzShare, String)>> = OnceLock::new();
 
-/// Returns the writable share mount points parsed from the kernel command
+/// Returns the fuzz share mount points parsed from the kernel command
 /// line.
 pub(crate) fn fuzz_mounts() -> &'static [(n_vm_protocol::FuzzShare, String)] {
     FUZZ_MOUNTS.get().map_or(&[], Vec::as_slice)
@@ -150,10 +150,7 @@ fn main() -> Infallible {
                     tok.strip_prefix(share.cmdline_key)
                         .and_then(|rest| rest.strip_prefix('='))
                 })?;
-                eprintln!(
-                    "writable {role} share requested at {path}",
-                    role = share.role,
-                );
+                eprintln!("{role} share requested at {path}", role = share.role,);
                 Some((*share, path.to_owned()))
             })
             .collect();

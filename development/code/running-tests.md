@@ -264,9 +264,10 @@ Nextest allows each test ten minutes beyond the longest configured budget for
 seed replay and VM startup and shutdown, plus `FUZZ_MERGE_SECONDS` for the merge below. For VM tests with `CorpusPolicy::Fuzz`,
 n-vm mounts the corpus and artifact directories writable in the guest, and the
 directory of Bolero's report too, and sets the VM deadline from the property's
-budget. The corpus merge runs in the guest as well. It does not yet work with a
-`FUZZ_CORPUS_ROOT` outside the workspace, whose corpus the guest cannot read; the
-property then keeps its corpus unmerged, and its record says why.
+budget. The corpus merge runs in the guest as well. It reads the corpus it replaces
+as a seed directory: the guest sees the workspace read-only, and n-vm mounts one
+seed directory from outside it read-only too, so a `FUZZ_CORPUS_ROOT` outside the
+workspace works. An engine that reads two such directories is an error.
 
 #### Inputs and reports
 
