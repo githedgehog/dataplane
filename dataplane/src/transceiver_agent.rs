@@ -13,9 +13,20 @@
 //! answers each read with a firmware transaction on the module's bus. So the agent runs on a
 //! runtime of its own, whose threads live in the datapath namespace; see
 //! [`crate::runtime`]'s `netns_runtime`.
+//!
+//! The kernel holds its rtnl lock for the whole of each read (`ethnl_default_doit` takes it around
+//! the driver's answer through Linux 7.1; from 7.2, a driver that locks each device, as mlx5 does,
+//! holds only its device's lock), and rtnl is what route, link and address changes,
+//! and dumps of them, all wait on: zebra, the dataplane's own management, the kubelet. A module
+//! read takes milliseconds, but a NIC whose firmware is in a bad state can take a minute or more
+//! to answer one, and everything else waits that long. So the ports take turns reading through one
+//! [`Pacer`], which, after a read, holds every port off for [`READ_SPACING`] times as long as that
+//! read took, up to [`MAX_PAUSE`]: the agent then holds rtnl for at most about one percent of the
+//! time, whatever the firmware does. See <https://github.com/githedgehog/dataplane/issues/2159>.
 
 use crate::drivers::cpbridge::BridgePort;
 use common::cliprovider::{CliDataProvider, Heading};
+use concurrency::sync::Arc;
 use lifecycle::CancellationToken;
 use lifecycle::Subsystem;
 use lldp::Link;
@@ -32,6 +43,91 @@ use transceiver::{Bounds, Capture, Crossings, Image, LaneFlags, Module, ReadErro
 
 /// Polls between full reads of a module that is not known to have changed.
 pub(crate) const FULL_READ_EVERY: u32 = 10;
+
+/// How many times as long as a read took the agent leaves module reads alone after it, on every
+/// port: the agent holds the kernel's rtnl lock for at most `1 / (READ_SPACING + 1)` of the time.
+///
+/// A healthy module answers a full read in tens of milliseconds, which makes for a pause of a few
+/// seconds, shorter than the interval between reads: only slow reads slow the agent down.
+const READ_SPACING: u32 = 100;
+
+/// The longest pause after a slow read, so that the agent notices within this long that a NIC
+/// answers promptly again.
+const MAX_PAUSE: Duration = Duration::from_hours(1);
+
+/// A read that takes this long or longer is worth a warning: other users of rtnl will have noticed.
+const SLOW_READ: Duration = Duration::from_secs(1);
+
+/// How long to leave module reads alone after one that took `took`.
+fn pause_after(took: Duration) -> Duration {
+    took.saturating_mul(READ_SPACING).min(MAX_PAUSE)
+}
+
+/// Lets the ports read their modules one at a time, each read [`pause_after`] the previous one.
+///
+/// One pacer for all ports, since the ports of a NIC share its firmware, and all reads share rtnl:
+/// pausing one port while another keeps reading would hold rtnl just as long.
+///
+/// The time a read takes includes any wait for rtnl while something else holds it, which
+/// overstates the agent's own share: the pacer errs toward reading less.
+#[derive(Clone)]
+struct Pacer(Arc<tokio::sync::Mutex<Pace>>);
+
+/// When the next read may start, and whether the last one was slow, to log only what changes.
+struct Pace {
+    next: clock::Instant,
+    slow: bool,
+}
+
+impl Pacer {
+    fn new() -> Self {
+        Self(Arc::new(tokio::sync::Mutex::new(Pace {
+            next: clock::now(),
+            slow: false,
+        })))
+    }
+
+    /// Wait for the turn of port `name`, run `read`, and push the next turn back by as long as
+    /// `read` makes it necessary.
+    async fn read<T>(&self, name: &str, read: impl Future<Output = T>) -> T {
+        let mut pace = self.0.lock().await;
+        tokio::time::sleep_until(pace.next.into()).await;
+        let start = clock::now();
+        let read = read.await;
+        let took = clock::elapsed(start);
+        let pause = pause_after(took);
+        pace.next = clock::deadline(pause);
+        if took >= SLOW_READ {
+            warn!(
+                "port {name}: reading its pluggable module took {took:.1?}, all the while holding \
+                 the kernel's rtnl lock, which routing and configuration changes also need; no \
+                 port reads its module for the next {pause:.0?}"
+            );
+            pace.slow = true;
+        } else if pace.slow {
+            info!("port {name}: its pluggable module answered in {took:.1?}; reading on schedule");
+            pace.slow = false;
+        }
+        read
+    }
+}
+
+/// Where a port's module is read from: the kernel, or a stand-in in tests.
+trait ModuleSource {
+    fn capture(
+        &self,
+        capture: Capture,
+    ) -> impl Future<Output = Result<(Module, Image), ReadError<Error>>> + Send;
+}
+
+impl ModuleSource for EthtoolEeprom {
+    fn capture(
+        &self,
+        capture: Capture,
+    ) -> impl Future<Output = Result<(Module, Image), ReadError<Error>>> + Send {
+        EthtoolEeprom::capture(self, capture)
+    }
+}
 
 /// Start reading the modules of every port in `ports`, every `interval`, on `handle`.
 ///
@@ -66,11 +162,13 @@ pub(crate) fn start(
         },
         handle,
     );
+    let pacer = Pacer::new();
     for port in ports {
         metrics.spawn_on(
             watch_port(
                 port.clone(),
                 ethtool.clone(),
+                pacer.clone(),
                 interval,
                 publish.clone(),
                 metrics.cancel_token(),
@@ -91,21 +189,45 @@ enum Seen {
 async fn watch_port(
     port: BridgePort,
     ethtool: ethtool2::Handle,
+    pacer: Pacer,
     interval: Duration,
     publish: watch::Sender<ModuleSnapshot>,
     cancel: CancellationToken,
 ) {
-    let name = port.name.to_string();
-    let index = match datapath_index(&name, port.identity.clone(), &cancel).await {
+    let index = match datapath_index(port.name.as_ref(), port.identity.clone(), &cancel).await {
         // Without a netdev, the DPDK driver reads the module, if it can.
         None | Some(None) => return,
         Some(Some(index)) => index,
     };
     let eeprom = EthtoolEeprom::new(ethtool, index);
+    poll_module(
+        &port.name,
+        port.link.clone(),
+        &eeprom,
+        &pacer,
+        interval,
+        &publish,
+        &cancel,
+    )
+    .await;
+}
+
+/// Read the module of port `port` from `source` every `interval`, as `pacer` allows, and afresh
+/// when `link` comes up, until cancelled or until reading is not worth trying again.
+async fn poll_module(
+    port: &InterfaceName,
+    mut link: watch::Receiver<Link>,
+    source: &impl ModuleSource,
+    pacer: &Pacer,
+    interval: Duration,
+    publish: &watch::Sender<ModuleSnapshot>,
+    cancel: &CancellationToken,
+) {
+    let name = port.to_string();
     let mut metrics = TransceiverMetrics::new(&name);
-    let mut link = port.link.clone();
     let mut ticker = tokio::time::interval(interval);
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // A slow read or a long pause misses ticks: read at the next one, not at once to catch up.
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut image: Option<Image> = None;
     let mut polls = 0u32;
     let mut seen = Seen::Nothing;
@@ -134,17 +256,22 @@ async fn watch_port(
             Some(known) if !polls.is_multiple_of(FULL_READ_EVERY) => Capture::refresh(known),
             _ => Capture::new(),
         };
-        match eeprom.capture(capture).await {
+        // Cancellation cannot stop a read the kernel is serving, but need not wait for it either.
+        let read = tokio::select! {
+            () = cancel.cancelled() => return,
+            read = pacer.read(&name, source.capture(capture)) => read,
+        };
+        match read {
             Ok((module, read)) => {
                 note_module(&name, &module, &mut seen);
                 metrics.publish(&module);
-                ModuleSnapshot::record(&publish, &port.name, Ok(module));
+                ModuleSnapshot::record(publish, port, Ok(module));
                 image = Some(read);
             }
             Err(error) => {
                 metrics.absent();
                 let retry = note_failure(&name, &error, &mut seen);
-                ModuleSnapshot::record(&publish, &port.name, Err(error.to_string()));
+                ModuleSnapshot::record(publish, port, Err(error.to_string()));
                 if !retry {
                     return;
                 }
@@ -542,6 +669,10 @@ mod tests {
 
     /// An SFP with internally calibrated diagnostics: vendor "ACME", 39.5 C, a raised receive LOS.
     fn sfp() -> Module {
+        transceiver::decode(&sfp_image()).unwrap()
+    }
+
+    fn sfp_image() -> Image {
         use transceiver::{HALF, I2cAddress, Region};
         let mut a0 = [b' '; HALF];
         a0[0] = 0x03; // SFP
@@ -562,7 +693,221 @@ mod tests {
         let mut image = Image::new();
         image.insert(Region::Lower(I2cAddress::A0), a0);
         image.insert(Region::Lower(I2cAddress::A2), a2);
-        transceiver::decode(&image).unwrap()
+        image
+    }
+
+    #[test]
+    fn the_pause_after_a_read_bounds_the_share_of_time_spent_reading() {
+        bolero::check!()
+            .with_type::<u64>()
+            .for_each(|&nanos: &u64| {
+                let took = Duration::from_nanos(nanos);
+                let pause = pause_after(took);
+                assert!(pause <= MAX_PAUSE);
+                if took.saturating_mul(READ_SPACING) <= MAX_PAUSE {
+                    // Reading at most one part in READ_SPACING + 1 of the time.
+                    assert_eq!(pause, took * READ_SPACING);
+                } else {
+                    // Slower still, and the agent comes back after MAX_PAUSE to see if it heals.
+                    assert_eq!(pause, MAX_PAUSE);
+                }
+            });
+    }
+
+    #[test]
+    fn a_healthy_read_pauses_less_than_the_default_interval() {
+        // A full read of a CMIS module on a ConnectX-7 takes about 25 ms.
+        assert!(pause_after(Duration::from_millis(25)) < Duration::from_secs(15));
+    }
+
+    /// How a stand-in module answers its reads.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// Promptly, with a module.
+        Healthy,
+        /// After this long, with the identifier 0x00 that gateway-1's NIC gave in issue #2159.
+        Stuck(Duration),
+    }
+
+    /// When a read started and ended, and on which port.
+    #[derive(Debug, Clone, Copy)]
+    struct Read {
+        port: usize,
+        start: clock::Instant,
+        end: clock::Instant,
+    }
+
+    /// A module that answers its `n`th read (across all ports) as `answers(n)` says.
+    struct FakeModule {
+        port: usize,
+        answers: fn(usize) -> Answer,
+        reads: tokio::sync::mpsc::UnboundedSender<Read>,
+        count: Arc<concurrency::sync::atomic::AtomicUsize>,
+    }
+
+    impl ModuleSource for FakeModule {
+        fn capture(
+            &self,
+            _: Capture,
+        ) -> impl Future<Output = Result<(Module, Image), ReadError<Error>>> + Send {
+            let n = self
+                .count
+                .fetch_add(1, concurrency::sync::atomic::Ordering::Relaxed);
+            let answer = (self.answers)(n);
+            let (port, reads) = (self.port, self.reads.clone());
+            async move {
+                let start = clock::now();
+                let answer = match answer {
+                    Answer::Healthy => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        let image = sfp_image();
+                        Ok((transceiver::decode(&image).unwrap(), image))
+                    }
+                    Answer::Stuck(took) => {
+                        tokio::time::sleep(took).await;
+                        Err(ReadError::Decode(DecodeError::Unsupported(
+                            Identifier::from_raw(0x00),
+                        )))
+                    }
+                };
+                let _ = reads.send(Read {
+                    port,
+                    start,
+                    end: clock::now(),
+                });
+                answer
+            }
+        }
+    }
+
+    /// Run two ports' agents against modules that answer as `answers` says, for `run` of paused
+    /// time, and return their reads in the order they started.
+    async fn two_ports(answers: fn(usize) -> Answer, run: Duration) -> Vec<Read> {
+        let (reads, mut read) = tokio::sync::mpsc::unbounded_channel();
+        let count = Arc::new(concurrency::sync::atomic::AtomicUsize::new(0));
+        let pacer = Pacer::new();
+        let cancel = CancellationToken::new();
+        let (publish, _snapshot) = watch::channel(ModuleSnapshot::default());
+        let (_link, link) = watch::channel(Link::Up);
+        let agents: Vec<_> = (0..2)
+            .map(|port| {
+                let module = FakeModule {
+                    port,
+                    answers,
+                    reads: reads.clone(),
+                    count: count.clone(),
+                };
+                let (pacer, cancel, publish, link) =
+                    (pacer.clone(), cancel.clone(), publish.clone(), link.clone());
+                tokio::spawn(async move {
+                    let name = InterfaceName::try_from(format!("port{port}").as_str()).unwrap();
+                    poll_module(
+                        &name,
+                        link,
+                        &module,
+                        &pacer,
+                        Duration::from_secs(15),
+                        &publish,
+                        &cancel,
+                    )
+                    .await;
+                })
+            })
+            .collect();
+        tokio::time::sleep(run).await;
+        cancel.cancel();
+        for agent in agents {
+            agent.await.unwrap();
+        }
+        drop(reads);
+        let mut all = Vec::new();
+        while let Some(one) = read.recv().await {
+            all.push(one);
+        }
+        all.sort_by_key(|read| read.start);
+        all
+    }
+
+    /// Reads never overlap, and each starts no sooner than [`pause_after`] the one before ended.
+    fn assert_paced(reads: &[Read]) {
+        for pair in reads.windows(2) {
+            let (before, after) = (pair[0], pair[1]);
+            let pause = pause_after(before.end - before.start);
+            assert!(
+                after.start >= before.end + pause,
+                "port {} read {:?} after port {} finished one, not {pause:?}",
+                after.port,
+                after.start - before.end,
+                before.port,
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn healthy_modules_are_read_every_interval() {
+        let reads = two_ports(|_| Answer::Healthy, Duration::from_mins(10)).await;
+        assert_paced(&reads);
+        for port in 0..2 {
+            let mine = reads.iter().filter(|read| read.port == port).count();
+            // 600 s at 15 s, and a read at the start.
+            assert!(mine >= 40, "port {port} read {mine} times in 10 minutes");
+        }
+    }
+
+    /// The NIC of issue #2159: every read takes 40 s and fails. Without the pacer, the two ports
+    /// read back to back, and rtnl is held nearly all the time.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_nic_holds_rtnl_a_small_share_of_the_time() {
+        let run = Duration::from_hours(3);
+        let reads = two_ports(|_| Answer::Stuck(Duration::from_secs(40)), run).await;
+        assert_paced(&reads);
+        let reading: Duration = reads.iter().map(|read| read.end - read.start).sum();
+        // One read an hour, so 3 or 4 of 40 s in 3 hours: under 1.5% of the time.
+        assert!(
+            reading * 66 < run,
+            "reads held rtnl for {reading:?} of {run:?}: {reads:?}"
+        );
+        assert!(
+            reads.iter().any(|read| read.port == 0) && reads.iter().any(|read| read.port == 1),
+            "both ports took turns: {reads:?}"
+        );
+    }
+
+    /// Once the NIC answers promptly again, the agent goes back to its schedule within
+    /// [`MAX_PAUSE`].
+    #[tokio::test(start_paused = true)]
+    async fn reads_resume_their_schedule_once_the_nic_recovers() {
+        let reads = two_ports(
+            |n| {
+                if n < 2 {
+                    Answer::Stuck(Duration::from_secs(40))
+                } else {
+                    Answer::Healthy
+                }
+            },
+            Duration::from_hours(3),
+        )
+        .await;
+        assert_paced(&reads);
+        // Two stuck reads, an hour apart, then a healthy one an hour later; from then on, each port
+        // every 15 s, for about 50 minutes.
+        let recovered = reads[2].start;
+        assert!(recovered <= reads[0].start + 2 * (MAX_PAUSE + Duration::from_secs(40 + 15)));
+        let after = reads.iter().filter(|read| read.start >= recovered).count();
+        assert!(after >= 2 * 190, "{after} reads after recovery: {reads:?}");
+    }
+
+    /// Shutting down does not wait for a read the firmware is slow to answer, nor for a pause.
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_does_not_wait_for_a_stuck_read() {
+        let started = clock::now();
+        let reads = two_ports(
+            |_| Answer::Stuck(Duration::from_secs(40)),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(clock::elapsed(started) < Duration::from_secs(11));
+        assert!(reads.is_empty(), "no read finished: {reads:?}");
     }
 
     #[test]
@@ -643,6 +988,7 @@ mod tests {
         let agent = tokio::spawn(watch_port(
             port,
             ethtool,
+            Pacer::new(),
             Duration::from_millis(100),
             publish,
             cancel.clone(),
