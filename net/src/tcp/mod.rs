@@ -265,13 +265,50 @@ impl Tcp {
         Some(&self.0.options.as_slice()[..self.0.options.len()])
     }
 
-    /// The Maximum Segment Size option of the header, if it has a valid one.
+    /// Get an iterator over the options of the header. This method does not check the options:
+    /// each one is read as the iterator reaches it. An option that cannot be read, for example
+    /// because of a wrong length, gives an error and ends the iteration. An option that is read
+    /// but holds an invalid value, such as a zero MSS, gives an error and the iteration goes on.
+    #[must_use]
+    pub fn options_iter(&self) -> TcpOptionIter<'_> {
+        TcpOptionIter {
+            inner: self.0.options_iterator(),
+        }
+    }
+
+    /// Provide a helper to work with the TCP options of this header
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TcpOptionParseError`] if an option is malformed.
+    pub fn options_helper(&self) -> Result<TcpOptionsHelper, TcpOptionParseError> {
+        self.options_iter()
+            .collect::<Result<_, _>>()
+            .map(TcpOptionsHelper)
+    }
+
+    /// Replace the options of TCP header `self` with those of the given helper `opt_helper`.
+    /// The [`TcpOptionsHelper`] is consumed. The TCP header length may change. Callers must
+    /// update the IP length and checksums.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TcpOptionsLenError`] if the options do not fit in a TCP header
+    #[allow(clippy::needless_pass_by_value)] // consumed on purpose
+    pub fn options_replace(
+        &mut self,
+        opt_helper: TcpOptionsHelper,
+    ) -> Result<(), TcpOptionsLenError> {
+        self.set_options(&opt_helper.0)?;
+        Ok(())
+    }
+
+    /// The first valid Maximum Segment Size option of the header, if any. MSS options with an
+    /// invalid value, such as zero, are skipped. An MSS after an option that cannot be read is not
+    /// found (see [`Tcp::options_iter`]).
     #[must_use]
     pub fn mss(&self) -> Option<TcpMss> {
-        let mut options = TcpOptionIter {
-            inner: self.0.options_iterator(),
-        };
-        options.find_map(|option| match option {
+        self.options_iter().find_map(|option| match option {
             Ok(TcpOption::Mss(mss)) => Some(mss),
             _ => None,
         })
@@ -284,15 +321,19 @@ impl Tcp {
     ///
     /// Returns [`TcpOptionsLenError`] if the options do not fit in a TCP header.
     pub fn set_options(&mut self, options: &[TcpOption]) -> Result<&mut Self, TcpOptionsLenError> {
-        // Each option takes at least one byte
-        if options.len() > TcpOptions::MAX_LEN {
-            return Err(TcpOptionsLenError { len: options.len() });
+        let len = options.iter().map(TcpOption::wire_size).sum();
+        if len > TcpOptions::MAX_LEN {
+            return Err(TcpOptionsLenError { len });
         }
-        let elements: ArrayVec<_, { TcpOptions::MAX_LEN }> =
-            options.iter().map(TcpOption::to_etherparse).collect();
-        self.0.set_options(&elements).map_err(
-            |etherparse::TcpOptionWriteError::NotEnoughSpace(len)| TcpOptionsLenError { len },
-        )?;
+        let mut bytes = ArrayVec::<u8, { TcpOptions::MAX_LEN }>::new();
+        for option in options {
+            // The total size was checked above
+            option.write(&mut bytes).unwrap_or_else(|_| unreachable!());
+        }
+        // Pads with end-of-options to a multiple of 4 bytes
+        self.0
+            .set_options_raw(&bytes)
+            .unwrap_or_else(|_| unreachable!());
         Ok(self)
     }
 
@@ -413,6 +454,56 @@ impl Tcp {
     #[must_use]
     pub fn is_first_segment(&self) -> bool {
         self.syn() && !self.ack() && !self.rst() && !self.fin() && !self.psh() && !self.urg()
+    }
+
+    /// Lower the MSS option of a TCP segment to `max` if it is larger.
+    /// Only SYN segments may be clamped. Non-SYN are left unchanged.
+    /// The search for the MSS option stops at the first option that gives an error, even one
+    /// that is only an invalid value such as a zero MSS. So, unlike [`Tcp::mss`], it does not find
+    /// an MSS that follows a zero one.
+    /// The checksum is updated incrementally. This method clamps the MSS if
+    /// the option is present. It does not add an MSS option if the given `Tcp`
+    /// header does not have one. This is intended.
+    pub fn clamp_mss(&mut self, max: TcpMss) {
+        if !self.syn() {
+            return;
+        }
+
+        // search for an MSS option (and its offset) in the current options
+        let mut found = None;
+        let mut offset = 0;
+        for option in self.options_iter() {
+            let Ok(option) = option else { break };
+            if let TcpOption::Mss(mss) = option {
+                found = Some((offset, mss));
+                break;
+            }
+            offset += option.wire_size();
+        }
+
+        // if found, replace it with max if it exceeds it
+        if let Some((offset, mss)) = found
+            && mss > max
+        {
+            // MSS option layout: kind (1 byte), length (1 byte), value (2 bytes)
+            self.0.options.as_mut_slice()[offset + 2..offset + 4]
+                .copy_from_slice(&max.get().to_be_bytes());
+
+            // do incremental checksum update. The checksum adds 16-bit words from the start of
+            // the header, where options start at an even offset. At an odd offset, the value
+            // straddles two words and its bytes count swapped (RFC 1071, section 2).
+            let (old, new) = if offset % 2 == 0 {
+                (mss.get(), max.get())
+            } else {
+                (mss.get().swap_bytes(), max.get().swap_bytes())
+            };
+            self.increment_checksum_for_u16(old, new);
+        }
+    }
+
+    /// Fold the change of a 16-bit word that the checksum covers into the checksum (RFC 1624).
+    pub(crate) fn increment_checksum_for_u16(&mut self, old_value: u16, new_value: u16) {
+        self.0.checksum = incremental_update(self.0.checksum, old_value, new_value);
     }
 }
 
@@ -539,11 +630,17 @@ mod contract {
 
 #[cfg(test)]
 mod test {
-    use crate::checksum::Checksum;
+    use crate::checksum::{Checksum, ones_complement_sum};
     use crate::parse::{DeParse, IntoNonZeroUSize, Parse, ParseError};
     use crate::tcp::{Tcp, TcpFlags, TcpMss, TcpOption, TcpOptionsLenError, TcpPort};
 
     const MIN_LEN: usize = Tcp::MIN_LENGTH.get() as usize;
+
+    fn header_bytes(tcp: &Tcp) -> Vec<u8> {
+        let mut buffer = [0u8; Tcp::MAX_LENGTH];
+        let len = tcp.deparse(&mut buffer).unwrap();
+        buffer[..len.into_non_zero_usize().get()].to_vec()
+    }
 
     #[test]
     fn parse_back() {
@@ -613,6 +710,125 @@ mod test {
                 assert_eq!(tcp.mss(), None);
                 assert_eq!(tcp.options(), None);
                 assert_eq!(tcp.header_len().get(), MIN_LEN);
+            });
+    }
+
+    // Clamping lowers a larger MSS to the limit, keeps a smaller one, and leaves the other
+    // options and the header length as they were.
+    #[test]
+    fn clamp_mss() {
+        bolero::check!().with_type().for_each(
+            |(tcp, mss, max, noops): &(Tcp, TcpMss, TcpMss, u8)| {
+                let mut tcp = tcp.clone();
+                // 0 to 3 Noops before the MSS, so that it starts at both even and odd offsets
+                let noops = usize::from(noops % 4);
+                let mut options = vec![TcpOption::Noop; noops];
+                options.extend([
+                    TcpOption::Mss(*mss),
+                    TcpOption::SackPermitted,
+                    TcpOption::Noop,
+                    TcpOption::WindowScale(7),
+                ]);
+                tcp.set_syn(true).set_options(&options).unwrap();
+                let original = tcp.clone();
+
+                tcp.clamp_mss(*max);
+                assert_eq!(tcp.mss(), Some(*mss.min(max)));
+                assert_eq!(tcp.header_len(), original.header_len());
+                // The checksum follows the change: the sum over the header does not move
+                assert_eq!(
+                    ones_complement_sum(&header_bytes(&tcp)),
+                    ones_complement_sum(&header_bytes(&original))
+                );
+                let mut expected_options = options;
+                expected_options[noops] = TcpOption::Mss(*mss.min(max));
+                let mut expected = original.clone();
+                expected.set_options(&expected_options).unwrap();
+                expected.set_checksum(tcp.checksum().unwrap()).unwrap();
+                assert_eq!(tcp, expected);
+            },
+        );
+    }
+
+    #[test]
+    fn clamp_mss_without_mss() {
+        bolero::check!()
+            .with_type()
+            .for_each(|(tcp, max): &(Tcp, TcpMss)| {
+                let mut tcp = tcp.clone();
+                tcp.set_syn(true)
+                    .set_options(&[TcpOption::SackPermitted, TcpOption::WindowScale(7)])
+                    .unwrap();
+                let original = tcp.clone();
+                tcp.clamp_mss(*max);
+                assert_eq!(tcp, original);
+            });
+    }
+
+    // Options of kinds we do not model survive clamping, and an MSS after one of them is found.
+    #[test]
+    fn clamp_mss_with_unknown_option() {
+        bolero::check!()
+            .with_type()
+            .for_each(|(tcp, mss, max): &(Tcp, TcpMss, TcpMss)| {
+                let unknown = [30, 4, 0xab, 0xcd]; // kind 30 (MPTCP), length 4
+                let [hi, lo] = mss.get().to_be_bytes();
+                let [clamped_hi, clamped_lo] = mss.min(max).get().to_be_bytes();
+                let mut tcp = tcp.clone();
+                tcp.set_syn(true);
+                // The checksum follows the change: the sum over the header does not move
+                let sum = |tcp: &Tcp| ones_complement_sum(&header_bytes(tcp));
+
+                // MSS before the unknown option
+                tcp.0
+                    .set_options_raw(&[2, 4, hi, lo, 30, 4, 0xab, 0xcd])
+                    .unwrap();
+                let before = sum(&tcp);
+                tcp.clamp_mss(*max);
+                assert_eq!(
+                    tcp.0.options.as_slice(),
+                    &[2, 4, clamped_hi, clamped_lo, 30, 4, 0xab, 0xcd]
+                );
+                assert_eq!(sum(&tcp), before);
+
+                // MSS after the unknown option
+                let mut options = unknown.to_vec();
+                options.extend_from_slice(&[2, 4, hi, lo]);
+                tcp.0.set_options_raw(&options).unwrap();
+                assert_eq!(tcp.mss(), Some(*mss));
+                let before = sum(&tcp);
+                tcp.clamp_mss(*max);
+                assert_eq!(
+                    tcp.0.options.as_slice(),
+                    &[30, 4, 0xab, 0xcd, 2, 4, clamped_hi, clamped_lo]
+                );
+                assert_eq!(sum(&tcp), before);
+
+                // MSS after an unknown option of odd length, so at an odd offset
+                tcp.0.set_options_raw(&[30, 3, 0xab, 2, 4, hi, lo]).unwrap();
+                assert_eq!(tcp.mss(), Some(*mss));
+                let before = sum(&tcp);
+                tcp.clamp_mss(*max);
+                assert_eq!(
+                    tcp.0.options.as_slice(),
+                    &[30, 3, 0xab, 2, 4, clamped_hi, clamped_lo, 0]
+                );
+                assert_eq!(sum(&tcp), before);
+            });
+    }
+
+    #[test]
+    fn clamp_mss_not_syn() {
+        bolero::check!()
+            .with_type()
+            .for_each(|(tcp, mss, max): &(Tcp, TcpMss, TcpMss)| {
+                let mut tcp = tcp.clone();
+                tcp.set_syn(false)
+                    .set_options(&[TcpOption::Mss(*mss)])
+                    .unwrap();
+                let original = tcp.clone();
+                tcp.clamp_mss(*max);
+                assert_eq!(tcp, original);
             });
     }
 

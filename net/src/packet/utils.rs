@@ -21,7 +21,7 @@ use crate::headers::{
 use crate::icmp_any::TruncatedIcmpAny;
 use crate::ip::{NextHeader, UnicastIpAddr};
 use crate::packet::{Packet, PacketBufferMut};
-use crate::tcp::{Tcp, TcpOption, TcpOptionsLenError, TcpPort};
+use crate::tcp::{Tcp, TcpMss, TcpOption, TcpOptionsLenError, TcpPort};
 use crate::udp::{Udp, UdpPort};
 
 /// Errors which may occur when using packet utility methods
@@ -424,6 +424,26 @@ impl<Buf: PacketBufferMut> Packet<Buf> {
         Ok(())
     }
 
+    /// Lower the MSS of a TCP segment to `max` if it has one and it exceeds `max`, as
+    /// [`Tcp::clamp_mss`]. Segments without SYN flag are returned without changes.
+    ///
+    /// A TCP segment with a SYN flag and no MSS option is also left as it is. A peer that gets no
+    /// MSS option MUST assume the default of 536 for IPv4 and 1220 for IPv6 (RFC 9293, section 3.7.1).
+    ///
+    /// The TCP checksum is updated incrementally. A segment that arrived corrupt stays so.
+    ///
+    /// # Errors
+    ///
+    /// [`PacketUtilError::NoTransport`]: if the packet does not have a TCP header.
+    pub fn clamp_tcp_mss(&mut self, max: TcpMss) -> Result<(), PacketUtilError<'static>> {
+        if self.headers.is_non_first_fragment() {
+            return Ok(());
+        }
+        let tcp = self.try_tcp_mut().ok_or(PacketUtilError::NoTransport)?;
+        tcp.clamp_mss(max);
+        Ok(())
+    }
+
     /// Set source port for UDP
     ///
     /// # Errors
@@ -611,7 +631,7 @@ mod tests {
 
     use crate::buffer::TestBuffer;
     use crate::packet::contract::CommonPacket;
-    use crate::tcp::TcpPort;
+    use crate::tcp::{TcpMss, TcpPort};
     use crate::udp::UdpPort;
 
     struct CommonPacketAndPorts;
@@ -763,6 +783,17 @@ mod tests {
     }
 
     fn build_tcp(v6: bool, data: &[u8]) -> Packet<TestBuffer> {
+        let options = [TcpOption::SackPermitted, TcpOption::WindowScale(7)];
+        build_tcp_with(v6, data, &options, false)
+    }
+
+    // A TCP packet as from build_tcp, with `options`, and SYN set if `syn`.
+    fn build_tcp_with(
+        v6: bool,
+        data: &[u8],
+        options: &[TcpOption],
+        syn: bool,
+    ) -> Packet<TestBuffer> {
         use crate::headers::builder::HeaderStack;
         let stack = HeaderStack::new().eth_macs([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]);
         let stack = if v6 {
@@ -774,8 +805,8 @@ mod tests {
         };
         stack
             .with(|tcp| {
-                tcp.set_options(&[TcpOption::SackPermitted, TcpOption::WindowScale(7)])
-                    .unwrap();
+                tcp.set_options(options).unwrap();
+                tcp.set_syn(syn);
             })
             .build_packet_with_payload(data)
             .unwrap()
@@ -812,6 +843,109 @@ mod tests {
             packet.make_tcp_control_segment(&[]),
             Err(PacketUtilError::Fragment)
         ));
+    }
+
+    // A SYN from build_tcp, with `options` and valid checksums.
+    fn build_syn(v6: bool, data: &[u8], options: &[TcpOption]) -> Packet<TestBuffer> {
+        let mut packet = build_tcp_with(v6, data, options, true);
+        packet.update_checksums();
+        packet
+    }
+
+    // An MSS above the limit is lowered, one below it is kept, and the data and the other options
+    // stay as they were.
+    #[test]
+    fn test_clamp_tcp_mss() {
+        check!()
+            .with_type()
+            .for_each(|(v6, data, mss, max): &(bool, Vec<u8>, TcpMss, TcpMss)| {
+                let data = &data[..data.len().min(1000)];
+                let others = [TcpOption::SackPermitted, TcpOption::WindowScale(7)];
+                let mut packet = build_syn(
+                    *v6,
+                    data,
+                    &[TcpOption::Mss(*mss), others[0].clone(), others[1].clone()],
+                );
+
+                packet.clamp_tcp_mss(*max).unwrap();
+                assert_eq!(packet.transport_checksum_error(), Some(0xffff));
+
+                let parsed = Packet::new(packet.serialize().unwrap()).unwrap();
+                let tcp = parsed.try_tcp().unwrap();
+                let options: Vec<_> = tcp.options_iter().map(Result::unwrap).collect();
+                assert_eq!(
+                    options,
+                    [
+                        TcpOption::Mss(*mss.min(max)),
+                        others[0].clone(),
+                        others[1].clone()
+                    ]
+                );
+                assert_eq!(parsed.payload().as_ref(), data);
+                assert_eq!(parsed.transport_checksum_error(), Some(0xffff));
+            });
+    }
+
+    // Clamping folds its changes into the checksum: a corrupt segment stays exactly as corrupt.
+    #[test]
+    fn test_clamp_tcp_mss_keeps_checksum_error() {
+        use crate::checksum::Checksum;
+        use crate::tcp::TcpChecksum;
+        for v6 in [false, true] {
+            let mut packet = build_syn(v6, b"data", &[TcpOption::Mss(TcpMss::new(9000).unwrap())]);
+            let tcp = packet.try_tcp_mut().unwrap();
+            let checksum = tcp.checksum().unwrap();
+            tcp.set_checksum(TcpChecksum::new(*checksum.as_ref() ^ 0x0100))
+                .unwrap();
+            let error = packet.transport_checksum_error();
+            assert_ne!(error, Some(0xffff));
+
+            packet.clamp_tcp_mss(TcpMss::new(1400).unwrap()).unwrap();
+            assert_eq!(packet.transport_checksum_error(), error);
+        }
+    }
+
+    // A segment without SYN, or a SYN without MSS option, is left as it was.
+    #[test]
+    fn test_clamp_tcp_mss_unchanged() {
+        let max = TcpMss::new(1400).unwrap();
+
+        let mut packet = build_tcp(false, b"data");
+        let before = packet.headers.clone();
+        packet.clamp_tcp_mss(max).unwrap();
+        assert_eq!(packet.headers, before);
+
+        for v6 in [false, true] {
+            let options = [TcpOption::SackPermitted, TcpOption::WindowScale(7)];
+            let mut packet = build_syn(v6, b"data", &options);
+            let before = packet.headers.clone();
+            packet.clamp_tcp_mss(max).unwrap();
+            assert_eq!(packet.headers, before);
+        }
+    }
+
+    // A non-first fragment holds data where its TCP header would be, so it is never clamped, even
+    // if that data looks like a SYN with an MSS. A first fragment holds the real header, and is.
+    #[test]
+    fn test_clamp_tcp_mss_fragments() {
+        use crate::headers::TryIpv4Mut;
+        use crate::ipv4::frag_offset::FragOffset;
+        let max = TcpMss::new(1400).unwrap();
+        let options = [TcpOption::Mss(TcpMss::new(9000).unwrap())];
+
+        let mut packet = build_syn(false, b"data", &options);
+        packet
+            .try_ipv4_mut()
+            .unwrap()
+            .set_fragment_offset(FragOffset::new(8).unwrap());
+        let before = packet.headers.clone();
+        packet.clamp_tcp_mss(max).unwrap();
+        assert_eq!(packet.headers, before);
+
+        let mut packet = build_syn(false, b"data", &options);
+        packet.try_ipv4_mut().unwrap().set_more_fragments(true);
+        packet.clamp_tcp_mss(max).unwrap();
+        assert_eq!(packet.try_tcp().unwrap().mss(), Some(max));
     }
 
     // Reflecting swaps both ends and keeps the checksum valid.
