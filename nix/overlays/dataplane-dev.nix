@@ -43,6 +43,16 @@ in
         cargoDeps = override-packages.rustPlatform.importCargoLock {
           lockFile = "${sources.crate-bolero}/bin/Cargo.lock";
         };
+        # The fork's bin workspace also holds bolero-campaign, which has a
+        # package of its own.
+        cargoBuildFlags = [
+          "--package"
+          "cargo-bolero"
+        ];
+        cargoTestFlags = [
+          "--package"
+          "cargo-bolero"
+        ];
       });
   bolero-campaign = final.callPackage ../pkgs/bolero-campaign {
     inherit (override-packages) rustPlatform;
