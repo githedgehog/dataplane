@@ -5119,8 +5119,7 @@ dependencies = [
 [[package]]
 name = "parking_lot_core"
 version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+source = "git+https://github.com/githedgehog/parking_lot.git?rev=093e28ed23e91267c4a2b4f67d6cc908d0392c78#093e28ed23e91267c4a2b4f67d6cc908d0392c78"
 dependencies = [
  "cfg-if",
  "libc",
