@@ -66,6 +66,26 @@ let
   # runtime differently.  Doing it by difference also means a flag added to
   # `profiles.nix` later is handled without anyone remembering this exists.
   sanitizer-rustflags = lib.subtractLists profile-unsanitized'.RUSTFLAGS profile'.RUSTFLAGS;
+  # The flag table with neither sanitizers nor instrumentation, for
+  # `instrumentation-cflags` below.
+  profile-plain' = import ./nix/profiles.nix {
+    inherit
+      profile
+      cargo-features
+      host-arch
+      ;
+    sanitizers = [ ];
+    instrumentations = [ ];
+    inherit (platform') arch target-cpu;
+  };
+  # The C flags the selected sanitizers and instrumentations add, by difference
+  # like `sanitizer-rustflags`.  The sysroot's C libraries get them through
+  # `NIX_CFLAGS_COMPILE`; C that a crate's build script compiles (aws-lc, under
+  # aws-lc-sys) gets them through the `cc` crate's per-target `CFLAGS`, below.
+  # Only these flags, not the whole profile's: optimization and LTO for that C
+  # stay the crate's own choice.  Hand-written assembly, aws-lc's included,
+  # stays uninstrumented whatever the flags.
+  instrumentation-cflags = lib.subtractLists profile-plain'.NIX_CFLAGS_COMPILE profile'.NIX_CFLAGS_COMPILE;
   # Test archives run on the host (e.g. `cargo nextest run --archive-file`)
   # rather than in the nix build sandbox, so panics in fixtures must
   # unwind for cleanup (netns / caps) to run.  See `test-utils/src/lib.rs`.
@@ -1051,6 +1071,7 @@ let
       # runtime statically so nextest can list tests on the host. Keep the
       # archives in dependency order (libFuzzer, libc++, libc++abi).
       is-fuzz = builtins.elem "fuzz" instrumentations;
+      target-env = lib.replaceStrings [ "-" ] [ "_" ] rustc-target;
       libfuzzer-rustflags =
         if is-fuzz then
           [
@@ -1134,7 +1155,20 @@ let
             else
               "";
         }
-        // libfuzzer-env;
+        // libfuzzer-env
+        # C that build scripts compile for the target (aws-lc, psm, ...) is
+        # built by our clang, like the sysroot, rather than by the stdenv's
+        # gcc, which also rejects some of `instrumentation-cflags`.  Underscored
+        # names, which both the `cc` crate and aws-lc-sys read, scoped to the
+        # target so that C a build script compiles for itself stays plain.
+        // lib.optionalAttrs (rustc-target != "wasm32-wasip1") (
+          {
+            "CC_${target-env}" = "${pkgs.pkgsBuildHost.llvmPackages'.clang}/bin/${cc}";
+          }
+          // lib.optionalAttrs (instrumentation-cflags != [ ]) {
+            "CFLAGS_${target-env}" = builtins.concatStringsSep " " instrumentation-cflags;
+          }
+        );
       }
       // args
     )).overrideAttrs
