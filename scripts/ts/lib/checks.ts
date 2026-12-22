@@ -4,7 +4,7 @@
 // Repository checks that `just lint` runs: each returns the number of
 // problems it reported.
 
-import { appendFile, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -319,12 +319,7 @@ export const checkAdvisories = async (
   for (const line of known) {
     ci.warning(`${advisory(line)} is already reported on ${base}`);
   }
-  if (process.env.GITHUB_OUTPUT) {
-    await appendFile(
-      process.env.GITHUB_OUTPUT,
-      `result<<EOF\n${known.map((l) => `${l}\n`).join("")}EOF\n`,
-    );
-  }
+  await ci.setOutput("result", known.join("\n"));
   for (const line of added) {
     ci.error(
       fork === null

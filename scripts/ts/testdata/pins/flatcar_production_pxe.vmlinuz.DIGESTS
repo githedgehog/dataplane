@@ -1,0 +1,6 @@
+# MD5 HASH
+ab7ae5a9d9c4f54145835060bdc55a63  flatcar_production_pxe.vmlinuz
+# SHA1 HASH
+a4af574fc3bf17d91fab8baa14c209d2b0bbae58  flatcar_production_pxe.vmlinuz
+# SHA512 HASH
+bc791ad10d7e3f70166f34b85ae4bf19d6807218bce1fea300850ab3aff8096c43fbc5776c2b9130273771aba100dc457782c9cad2fe437d98083dabe802376d  flatcar_production_pxe.vmlinuz

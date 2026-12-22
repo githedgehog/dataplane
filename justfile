@@ -755,6 +755,18 @@ depgraph:
       | sed 's/dataplane-//g' \
       | dot -Grankdir=TD -Gsplines=polyline -Granksep=1.5 -Tsvg > workspace-deps.svg
 
+# Verify and pin guest kernels (linux, flatcar, ubuntu). Defaults to all three.
+pin-kernels *kernels: _ts
+    {{ _node }} scripts/ts/bin/pins.ts kernels {{ kernels }}
+
+# Update npins, the Opengrep hash, guest kernels and the rustdoc header.
+bump-pins: _ts
+    {{ _node }} scripts/ts/bin/pins.ts bump
+
+# Regenerate the rustdoc header for the pinned KaTeX and Mermaid versions.
+update-doc-headers: _ts
+    {{ _node }} scripts/ts/bin/doc-headers.ts
+
 [script]
 bump-actions:
     {{ _just_debuggable_ }}
@@ -763,90 +775,9 @@ bump-actions:
 export GITHUB_STEP_SUMMARY := env("GITHUB_STEP_SUMMARY", "")
 export GITHUB_OUTPUT := env("GITHUB_OUTPUT", "")
 
-[script]
-bump-cargo-deps:
-    {{ _just_debuggable_ }}
-    declare BASE
-    BASE="$(git rev-parse HEAD)"
-    declare -r BASE
-
-    # Run "cargo update"
-    echo "::notice::Running cargo update"
-    cargo update
-    if ! git diff --quiet; then
-        echo "Found changes after cargo update, creating commit"
-        git add Cargo.lock
-        git commit -sm "bump!: regular dependency update"
-    fi
-
-    # Check updates available with "cargo upgrade",
-    # then bump each package individually through separate commits
-    echo "::notice::Looking for dependencies to upgrade"
-    declare upgrade_output
-    upgrade_output="$(mktemp)"
-    declare -r upgrade_output
-    declare list_packages
-    list_packages="$(mktemp)"
-    declare -r list_packages
-    cargo upgrade --incompatible=allow --dry-run | tee "${upgrade_output}"
-    sed "/^====/d; /^name .*old req .*new req/d; s/ .*//" "${upgrade_output}" > "${list_packages}"
-    nb_upgrades=$(wc -l < "${list_packages}")
-
-    echo "Found the following ${nb_upgrades} upgrade(s) available:"
-    cat "${list_packages}"
-
-    echo "::notice::Upgrading packages that need an upgrade (if any), one by one"
-    declare commit_msg
-    commit_msg="$(mktemp)"
-    declare -r commit_msg
-    while read -r package; do
-        echo "bump(cargo)!: bump $package (cargo upgrade)" | tee "${commit_msg}"
-        tee -a "${commit_msg}" <<<""
-        cargo upgrade --incompatible=allow --package "$package" | tee -a "${commit_msg}"
-        if [[ "$package" == "gungraun" ]]; then
-            # The Nix package for the runner follows the gungraun version
-            ./scripts/gungraun-runner-hash.sh
-        fi
-        git add Cargo.lock Cargo.toml cli/Cargo.toml nix/pkgs/gungraun-runner/default.nix
-        git commit -sF "${commit_msg}"
-    done < "${list_packages}"
-
-    # If we did not create any commits, we do not need to create a PR message
-    if [[ "$(git rev-parse HEAD)" = "${BASE}" ]]; then
-        rm -f -- "${upgrade_output}" "${list_packages}" "${commit_msg}"
-        exit 0
-    fi
-    echo "::notice::We created the following commits:"
-    git log --reverse -p "${BASE}"..
-
-    # Create Pull Request description
-    declare upgrade_log
-    upgrade_log="$(mktemp)"
-    declare -r upgrade_log
-    if [[ "${nb_upgrades}" -ge 1 ]]; then
-        {
-            echo "### :rocket: Upgrades available";
-            echo ""
-            echo "| name | old | req | compatible | latest |";
-            echo "|------|-----|-----|------------|--------|";
-            awk '{print "| " $1 " | " $2 " | " $3 " | " $4 " | " $5 " |"}' < <(sed 1,2d < "${upgrade_output}");
-            echo ""
-            echo ":warning: This Pull Request was automatically generated and should be carefully reviewed before acceptance. It may introduce **breaking changes**."
-            echo ""
-        } > "${upgrade_log}"
-    fi
-
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "${GITHUB_OUTPUT:-}" ] && [ -w "${GITHUB_STEP_SUMMARY}" ] && [ -w "${GITHUB_OUTPUT}" ]; then
-        cat "${upgrade_log}" > "${GITHUB_STEP_SUMMARY}"
-        {
-            echo "upgrade<<EOF";
-            cat "${upgrade_log}";
-            echo "EOF";
-        } >> "${GITHUB_OUTPUT}"
-    fi
-
-    rm -f -- "${upgrade_log}" "${upgrade_output}" "${list_packages}" "${commit_msg}"
-
+# Update Cargo.lock, then commit each changed package's upgrades together.
+bump-cargo-deps: _ts
+    {{ _node }} scripts/ts/bin/bump-cargo.ts
 
 # Bump the minor version in Cargo.toml and reset patch version to 0
 [script]
