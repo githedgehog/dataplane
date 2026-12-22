@@ -70,18 +70,16 @@ BOLERO_REPORT="${dir}/report.json" "$@" || status="$?"
 # libFuzzer keeps every input that ever added a feature, so a corpus carried
 # over between campaigns only grows, and every replay pays for all of it.
 # Merge it into the smallest set with the same features. A merge relaunches
-# the test binary, and Bolero's patched libFuzzer passes the test name to the
-# relaunch only when these two variables are set. Keep the old corpus unless
-# libFuzzer reports success: a merge that ran the wrong test, or could not
-# relaunch at all (in a VM guest, say), must not empty it.
+# the test binary; Bolero names the property to the relaunch. Keep the old
+# corpus unless libFuzzer reports success: a merge that ran the wrong test,
+# or could not relaunch at all (in a VM guest, say), must not empty it.
 minimize() {
     local -r merged="${dir}/corpus.merged" scratch="$(mktemp -d)"
     local -i before after started="${SECONDS}"
     rm -rf "${merged}"
     mkdir "${merged}"
     before="$(find "${dir}/corpus" -type f | wc -l)"
-    if BOLERO_LIBTEST_HARNESS=1 BOLERO_TEST_NAME="${NEXTEST_TEST_NAME}" \
-        BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -merge=1 -artifact_prefix=${scratch}/ ${merged} ${dir}/corpus" \
+    if BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -merge=1 -artifact_prefix=${scratch}/ ${merged} ${dir}/corpus" \
         timeout --kill-after=30 "${FUZZ_MERGE_SECONDS:-600}" "$@" > "${dir}/merge.log" 2>&1 \
         && grep -q '^MERGE-OUTER: successful' "${dir}/merge.log"; then
         after="$(find "${merged}" -type f | wc -l)"

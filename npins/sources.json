@@ -39,11 +39,11 @@
         "owner": "githedgehog",
         "repo": "bolero"
       },
-      "branch": "hh/v0.14.0",
+      "branch": "pr/daniel-noland/campaign",
       "submodules": false,
-      "revision": "0027b5c5495c9f321fdc69554c0e5bfbbcab8569",
-      "url": "https://github.com/githedgehog/bolero/archive/0027b5c5495c9f321fdc69554c0e5bfbbcab8569.tar.gz",
-      "hash": "sha256-iyiStDUC//jXMhDIY+lrEX3ejijCGAOfN6eL+K63P/8=",
+      "revision": "6080186c5290376e1b3689a5d70a6a6df8325d92",
+      "url": "https://github.com/githedgehog/bolero/archive/6080186c5290376e1b3689a5d70a6a6df8325d92.tar.gz",
+      "hash": "sha256-VPRX1bA5pKfpLTtFN4nQM8q3DcretpyVI6bHj2oQGMI=",
       "frozen": true
     },
     "crate-devlink": {
