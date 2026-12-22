@@ -292,6 +292,20 @@ pub const ENV_BACKEND: &str = "N_VM_BACKEND";
 /// guest.  Set by the host tier, read by the QEMU backend.
 pub const ENV_ACCEL: &str = "N_VM_ACCEL";
 
+/// Environment variable carrying the uid of the user who ran the test on
+/// the host.
+///
+/// The container tier runs as root, so its own uid says nothing about who
+/// should own what a guest writes through a writable virtiofs share.  Set by
+/// the host tier; read by the container tier, which has virtiofsd create
+/// every file the guest writes as this user (and [`ENV_HOST_GID`]'s group),
+/// so that the host user can read and delete it afterwards.
+pub const ENV_HOST_UID: &str = "N_VM_HOST_UID";
+
+/// Environment variable carrying the gid of the user who ran the test on the
+/// host.  See [`ENV_HOST_UID`].
+pub const ENV_HOST_GID: &str = "N_VM_HOST_GID";
+
 /// Docker label marking a container as one this crate created.
 ///
 /// Set on every test container so that a container can be recognised as

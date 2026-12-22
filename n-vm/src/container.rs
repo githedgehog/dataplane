@@ -452,6 +452,8 @@ impl ContainerParams {
                     format!("{ENV_IN_TEST_CONTAINER}={ENV_MARKER_VALUE}"),
                     format!("{ENV_BACKEND}={}", backend.as_env()),
                     format!("{ENV_ACCEL}={}", accel.as_env()),
+                    format!("{}={}", n_vm_protocol::ENV_HOST_UID, self.uid.as_raw()),
+                    format!("{}={}", n_vm_protocol::ENV_HOST_GID, self.gid.as_raw()),
                     "RUST_BACKTRACE=1".into(),
                 ]
                 .into_iter()
@@ -1917,6 +1919,22 @@ mod tests {
         // The container runs as root so that capabilities in the
         // bounding set are effective without ambient-cap gymnastics.
         assert_eq!(config.user.as_deref(), Some("0:0"));
+    }
+
+    /// Running as root, the container tier cannot learn who ran the test
+    /// from its own uid, and needs it for what the guest writes.
+    #[test]
+    fn config_names_the_host_user() {
+        let config = sample_params().build_config(
+            EffectiveBackend::CloudHypervisor,
+            Accel::Kvm,
+            None,
+            &[],
+            None,
+        );
+        let env = config.env.expect("env should be set");
+        assert!(env.contains(&"N_VM_HOST_UID=1000".to_owned()), "{env:?}");
+        assert!(env.contains(&"N_VM_HOST_GID=1000".to_owned()), "{env:?}");
     }
 
     #[test]
