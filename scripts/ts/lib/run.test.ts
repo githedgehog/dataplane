@@ -16,6 +16,11 @@ test("commands run in the repository root", async () => {
   assert.equal(await $`pwd`.text(), REPO);
 });
 
+test("coreutils come from PATH, not dax", async () => {
+  // dax's own cp has no --version; GNU's names itself.
+  assert.match(await $`cp --version`.text(), /GNU coreutils/);
+});
+
 // `timeout` ends `sh` if stdin stays open, so a regression fails the
 // assertion (status 124) instead of hanging.
 test("a command reading stdin gets end of file", async () => {

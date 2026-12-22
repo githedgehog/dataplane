@@ -10,6 +10,7 @@ import * as z from "zod";
 
 import { fatal } from "./main.ts";
 import { nixBuildOutputs } from "./nix.ts";
+import { exportScratchRoots } from "./roots.ts";
 import { $, REPO } from "./run.ts";
 import type { Settings } from "./settings.ts";
 import { shellWords } from "./words.ts";
@@ -104,20 +105,18 @@ export interface TestRun {
 }
 
 /**
- * Builds the gateway image init's VM tests boot and exports it to the host
- * share, if there is one, returning its store path. Built on its own so its
- * commit tag stays out of any test archive, and after setup-roots has
- * exported the other roots.
+ * Build the gateway separately to keep its commit tag out of test archives.
+ * Export it when the VM uses a host share.
  */
 export const prepareGateway = async (
   settings: Settings,
   nixArgs: readonly string[] = [],
 ): Promise<string> => {
-  const [built] = await nixBuildOutputs(settings, "gateway-rootfs", nixArgs);
+  const [built] = await nixBuildOutputs(settings, "gateway-rootfs", {
+    extra: nixArgs,
+  });
   const gateway = built ?? fatal("gateway-rootfs built nothing");
-  if (settings.nVmHostShare !== "") {
-    await $`just ${`n_vm_host_share=${settings.nVmHostShare}`} export-scratch-roots ${gateway}`;
-  }
+  await exportScratchRoots(settings, [gateway]);
   return gateway;
 };
 
@@ -143,7 +142,9 @@ export interface PreparedTests {
  */
 export const prepareTests = async (run: TestRun): Promise<PreparedTests> => {
   const { settings, target, nixArgs } = run;
-  const outputs = await nixBuildOutputs(settings, target, nixArgs);
+  const outputs = await nixBuildOutputs(settings, target, {
+    extra: nixArgs,
+  });
   const gateway = needsGateway(settings, target)
     ? await prepareGateway(settings, nixArgs)
     : undefined;
