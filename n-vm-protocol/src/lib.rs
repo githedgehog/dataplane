@@ -767,6 +767,49 @@ pub const CRASHES_SHARE_PATH: &str = "/vm.crashes";
 /// writable window.
 pub const CMDLINE_CRASHES_MOUNT: &str = "n_it.crashes_mount";
 
+// == The report share ==
+//
+// A third writable window, for the run's report rather than its inputs.
+// bolero writes its report to `BOLERO_REPORT` (rewriting it as the run goes
+// on, through a `.partial` file beside it), and a campaign keeps that file in
+// the property's directory -- the directory that also holds the corpus and
+// artifact directories.  So this share is usually the *parent* of the other
+// two, and `n-it` mounts it first and the others over it: the guest reaches
+// each file through one share only.
+
+/// The forwarded variable naming where bolero writes its report.
+pub const ENV_REPORT: &str = "BOLERO_REPORT";
+
+/// Path to the Unix socket of the virtiofs daemon serving the report's
+/// directory.
+pub const VIRTIOFSD_REPORT_SOCKET_PATH: &str = "/vm/virtiofsd-report.sock";
+
+/// The virtiofs tag identifying the writable report share in the guest.
+pub const VIRTIOFS_REPORT_TAG: &str = "report";
+
+/// Container path at which the host report directory is bind-mounted.
+pub const REPORT_SHARE_PATH: &str = "/vm.report";
+
+/// Kernel command-line key carrying the guest path at which the writable
+/// report share should be mounted.
+///
+/// Absent when no engine was asked for a report, or when its directory is
+/// one the other shares already open.
+pub const CMDLINE_REPORT_MOUNT: &str = "n_it.report_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the report share is mounted.
+pub const ENV_REPORT_MOUNT: &str = "N_VM_REPORT_MOUNT";
+
+/// The directory bolero's report goes in, from the value of [`ENV_REPORT`]:
+/// the file's parent, which must be writable for the report's `.partial`
+/// file and its rename.  [`None`] for an empty value or a bare file name.
+#[must_use]
+pub fn report_dir(value: &str) -> Option<&str> {
+    let (dir, file) = value.trim_end_matches('/').rsplit_once('/')?;
+    (!file.is_empty()).then_some(if dir.is_empty() { "/" } else { dir })
+}
+
 /// Container-tier environment variable carrying the guest path at which
 /// the corpus share is mounted.
 pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
@@ -777,7 +820,7 @@ pub const ENV_CRASHES_MOUNT: &str = "N_VM_CRASHES_MOUNT";
 
 /// One writable window into the guest, described end to end.
 ///
-/// The two shares differ only in *which host directory backs them*; every
+/// The shares differ only in *which host directory backs them*; every
 /// step between -- bind mount, daemon, tag, kernel command line, guest
 /// mount -- is identical.  Grouping the four constants that spell one share
 /// lets each tier iterate [`WRITABLE_SHARES`] instead of carrying a second
@@ -805,6 +848,16 @@ pub struct WritableShare {
     pub env_key: &'static str,
 }
 
+/// The share holding bolero's report on the run.
+pub const REPORT_SHARE: WritableShare = WritableShare {
+    role: "report",
+    tag: VIRTIOFS_REPORT_TAG,
+    container_path: REPORT_SHARE_PATH,
+    socket_path: VIRTIOFSD_REPORT_SOCKET_PATH,
+    cmdline_key: CMDLINE_REPORT_MOUNT,
+    env_key: ENV_REPORT_MOUNT,
+};
+
 /// The share holding generated inputs.
 pub const CORPUS_SHARE: WritableShare = WritableShare {
     role: "corpus",
@@ -829,8 +882,9 @@ pub const CRASHES_SHARE: WritableShare = WritableShare {
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
-/// a test can extend.
-pub const WRITABLE_SHARES: [WritableShare; 2] = [CORPUS_SHARE, CRASHES_SHARE];
+/// a test can extend.  The report share comes first because its directory
+/// usually encloses the other two (`n-it` mounts parents first regardless).
+pub const WRITABLE_SHARES: [WritableShare; 3] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1459,6 +1513,35 @@ mod fuzz_dirs_tests {
         let dirs = fuzz_dirs("/corpus /seed-a /seed-b -artifact_prefix=/crashes/");
         assert_eq!(dirs.corpus, Some("/corpus"));
         assert_eq!(dirs.crashes, Some("/crashes"));
+    }
+
+    /// The report's directory is the file's parent.
+    #[test]
+    fn the_report_goes_in_its_files_parent() {
+        assert_eq!(report_dir("/c/bin/test/report.json"), Some("/c/bin/test"));
+        assert_eq!(report_dir("/report.json"), Some("/"));
+        assert_eq!(report_dir("report.json"), None);
+        assert_eq!(report_dir(""), None);
+    }
+
+    /// Every share is its own window: no two share a tag, socket, container
+    /// path, command-line key or environment variable.
+    #[test]
+    fn writable_shares_are_distinct() {
+        let fields: [fn(&WritableShare) -> &str; 6] = [
+            |s| s.role,
+            |s| s.tag,
+            |s| s.container_path,
+            |s| s.socket_path,
+            |s| s.cmdline_key,
+            |s| s.env_key,
+        ];
+        for field in fields {
+            let mut seen: Vec<&str> = WRITABLE_SHARES.iter().map(field).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), WRITABLE_SHARES.len());
+        }
     }
 
     /// One directory, not two shares over it.

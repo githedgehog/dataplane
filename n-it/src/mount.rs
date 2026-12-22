@@ -124,15 +124,23 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// which is the point: a fuzz target is deliberately provoking misbehaviour
 /// and must not be able to damage the developer's source tree.
 ///
-/// There are two, with opposite lifetimes: a corpus is a cache that a run
-/// may deliberately start without, while a crash is a finding that must not
-/// be lost.  The engine puts them in unrelated trees for that reason, so one
-/// share cannot cover both.
+/// The corpus and crashes shares have opposite lifetimes: a corpus is a
+/// cache that a run may deliberately start without, while a crash is a
+/// finding that must not be lost.  The engine puts them in unrelated trees
+/// for that reason, so one share cannot cover both.  A third, for bolero's
+/// report, opens the report's directory, which in a campaign encloses the
+/// other two.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
 fn mount_writable_shares() {
-    for (share, target) in crate::writable_mounts() {
+    // Parents first: the report share usually encloses the corpus and
+    // crashes directories, and a share mounted over another must come after
+    // it, or the later mount hides the earlier one.  Stable, so shares at the
+    // same depth keep `WRITABLE_SHARES` order.
+    let mut mounts: Vec<_> = crate::writable_mounts().iter().collect();
+    mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
+    for (share, target) in mounts {
         // Usually the mount point already exists, having come from the
         // read-only workspace share.  A corpus directed outside the
         // workspace -- `FUZZ_CORPUS_ROOT=/tmp/...` -- has no such

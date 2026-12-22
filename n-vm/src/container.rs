@@ -78,6 +78,13 @@ struct ResolvedShare {
 /// back to `bolero`'s own default beside the test.  There is no crashes
 /// window in that case: the fallback directory encloses both.
 ///
+/// `report` is the raw value of `BOLERO_REPORT`, empty when unset.  Its
+/// directory gets a window of its own (unless the corpus or crashes window
+/// is that directory already), so that the report on a run in the guest
+/// reaches the host as it does for one outside a VM.  A campaign keeps the
+/// report beside the corpus and artifact directories, so this window
+/// usually encloses the other two; see [`n_vm_protocol::REPORT_SHARE`].
+///
 /// `engine` is passed in rather than read here so this stays a pure
 /// function of its inputs, matching [`Accel::from_env`]'s convention -- a
 /// test of it should not have to mutate the process environment.
@@ -92,6 +99,7 @@ struct ResolvedShare {
 fn plan_writable_shares(
     vm_config: &crate::config::VmConfig,
     engine: &str,
+    report: &str,
     workspace: &Path,
 ) -> Result<Vec<(n_vm_protocol::WritableShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
@@ -125,11 +133,17 @@ fn plan_writable_shares(
         }
     };
 
+    let crashes = dirs.crashes.map(absolute);
+    let report = n_vm_protocol::report_dir(report)
+        .map(absolute)
+        .filter(|dir| *dir != corpus && Some(dir) != crashes.as_ref());
+
     // `WRITABLE_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
+        (n_vm_protocol::REPORT_SHARE, report),
         (n_vm_protocol::CORPUS_SHARE, Some(corpus)),
-        (n_vm_protocol::CRASHES_SHARE, dirs.crashes.map(absolute)),
+        (n_vm_protocol::CRASHES_SHARE, crashes),
     ]
     .into_iter()
     .filter_map(|(share, dir)| dir.map(|dir| (share, dir)))
@@ -154,8 +168,9 @@ fn resolve_writable_shares(
     // The raw value, before `write_forwarded_env` rewrites it: these are
     // host paths, and this tier is the only one that can act on them.
     let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
+    let report = std::env::var(n_vm_protocol::ENV_REPORT).unwrap_or_default();
 
-    plan_writable_shares(vm_config, &engine, &workspace)?
+    plan_writable_shares(vm_config, &engine, &report, &workspace)?
         .into_iter()
         .map(|(share, host_dir)| {
             // Created here, as the invoking user: the guest sees the
@@ -1538,9 +1553,13 @@ mod tests {
     /// whole read-only guest rests on.
     #[test]
     fn a_test_that_is_not_a_fuzz_target_gets_no_writable_share() {
-        let plan =
-            plan_writable_shares(&crate::config::VmConfig::DEFAULT, ENGINE, Path::new("/ws"))
-                .expect("an ordinary test cannot fail to plan");
+        let plan = plan_writable_shares(
+            &crate::config::VmConfig::DEFAULT,
+            ENGINE,
+            "",
+            Path::new("/ws"),
+        )
+        .expect("an ordinary test cannot fail to plan");
         assert!(plan.is_empty());
     }
 
@@ -1550,7 +1569,7 @@ mod tests {
     /// the case that failed: `0 files found`, and nothing saved.
     #[test]
     fn the_engine_names_both_windows() {
-        let plan = plan_writable_shares(&fuzz_config(), ENGINE, Path::new("/ws"))
+        let plan = plan_writable_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
             .expect("both directories are named");
         let got: Vec<_> = plan
             .iter()
@@ -1570,7 +1589,7 @@ mod tests {
     /// `__fuzz__` encloses the crashes directory too.
     #[test]
     fn without_an_engine_the_corpus_falls_back_beside_the_test() {
-        let plan = plan_writable_shares(&fuzz_config(), "", Path::new("/ws"))
+        let plan = plan_writable_shares(&fuzz_config(), "", "", Path::new("/ws"))
             .expect("the fallback is derivable from the source file");
         let got: Vec<_> = plan
             .iter()
@@ -1588,7 +1607,7 @@ mod tests {
             source_file: None,
             ..crate::config::VmConfig::DEFAULT
         };
-        let err = plan_writable_shares(&config, "", Path::new("/ws"))
+        let err = plan_writable_shares(&config, "", "", Path::new("/ws"))
             .expect_err("nothing names a corpus directory");
         assert!(matches!(err, ContainerError::CorpusDirUnresolvable { .. }));
     }
@@ -1599,9 +1618,59 @@ mod tests {
     /// overmount.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
-        let plan = plan_writable_shares(&fuzz_config(), "/tmp/scratch-corpus", Path::new("/ws"))
-            .expect("an absolute path needs no anchor");
+        let plan =
+            plan_writable_shares(&fuzz_config(), "/tmp/scratch-corpus", "", Path::new("/ws"))
+                .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
+    }
+
+    /// A campaign's layout: the report beside the corpus and artifact
+    /// directories, so its window encloses theirs and comes first.
+    #[test]
+    fn a_campaigns_report_gets_the_propertys_directory() {
+        let engine =
+            "-max_len=64 -max_total_time=20 -artifact_prefix=/c/b/t/artifacts/ /c/b/t/corpus";
+        let plan = plan_writable_shares(
+            &fuzz_config(),
+            engine,
+            "/c/b/t/report.json",
+            Path::new("/ws"),
+        )
+        .expect("every directory is named");
+        let got: Vec<_> = plan
+            .iter()
+            .map(|(share, dir)| (share.role, dir.to_str().expect("utf-8")))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("report", "/c/b/t"),
+                ("corpus", "/c/b/t/corpus"),
+                ("crashes", "/c/b/t/artifacts"),
+            ],
+        );
+    }
+
+    /// A report in a directory already open needs no window of its own, and
+    /// an ordinary test gets none even if a report was asked for.
+    #[test]
+    fn a_report_window_only_when_it_adds_one() {
+        let plan = plan_writable_shares(
+            &fuzz_config(),
+            ENGINE,
+            "/ws/.fuzz-corpus/reconcile_fuzz/report.json",
+            Path::new("/ws"),
+        )
+        .expect("both directories are named");
+        assert!(plan.iter().all(|(share, _)| share.role != "report"));
+        let plan = plan_writable_shares(
+            &crate::config::VmConfig::DEFAULT,
+            ENGINE,
+            "/c/report.json",
+            Path::new("/ws"),
+        )
+        .expect("an ordinary test cannot fail to plan");
+        assert!(plan.is_empty());
     }
 
     /// Builds a representative [`ContainerParams`] for use in config

@@ -262,8 +262,11 @@ file, all properties get the base budget.
 
 Nextest allows each test ten minutes beyond the longest configured budget for
 seed replay and VM startup and shutdown, plus `FUZZ_MERGE_SECONDS` for the merge below. For VM tests with `CorpusPolicy::Fuzz`,
-n-vm mounts the corpus and artifact directories writable in the guest and sets
-the VM deadline from the property's budget.
+n-vm mounts the corpus and artifact directories writable in the guest, and the
+directory of Bolero's report too, and sets the VM deadline from the property's
+budget. The corpus merge does not work in a guest yet: libFuzzer's merge reruns
+itself through a shell, which the guest lacks, so a VM property keeps its corpus
+unmerged and its record says why.
 
 #### Inputs and reports
 
@@ -299,7 +302,7 @@ Each row records the budget, execution rate, coverage growth, generator validity
 corpus size, the corpus merge and peak memory. `source` says where the counters came
 from: the final report (`report`); for a run that crashed, timed out or ran out of
 memory, its last report (`checkpoint`); or nowhere (`none`), when a property left
-inputs but no report, as a VM guest does: its log is still in `stderr.log`. Only final reports
+inputs but no report (its log is still in `stderr.log`). Only final reports
 carry a coverage verdict, judged on edges gained after seed replay by the rule that
 stops a run on a plateau:
 
