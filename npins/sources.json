@@ -41,9 +41,9 @@
       },
       "branch": "pr/daniel-noland/campaign",
       "submodules": false,
-      "revision": "6080186c5290376e1b3689a5d70a6a6df8325d92",
-      "url": "https://github.com/githedgehog/bolero/archive/6080186c5290376e1b3689a5d70a6a6df8325d92.tar.gz",
-      "hash": "sha256-VPRX1bA5pKfpLTtFN4nQM8q3DcretpyVI6bHj2oQGMI=",
+      "revision": "bc28707abf578ad6117d71266292b8dad945a52a",
+      "url": "https://github.com/githedgehog/bolero/archive/bc28707abf578ad6117d71266292b8dad945a52a.tar.gz",
+      "hash": "sha256-QQyO3eorDh43CkqUFseazc0XBjT+dopb94yRpYj1q8Y=",
       "frozen": true
     },
     "crate-devlink": {
