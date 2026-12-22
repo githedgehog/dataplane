@@ -16,7 +16,7 @@ import {
 } from "./nix.ts";
 import { $ } from "./run.ts";
 import { arbitrarySettings } from "./settings.arbitrary.ts";
-import { SettingsError, parseSettings } from "./settings.ts";
+import { SettingsError, parseSettings, platformTarget } from "./settings.ts";
 
 /** The `--argstr` names and values in `args`, in order. */
 const argstrs = (args: readonly string[]): [string, string][] => {
@@ -128,6 +128,18 @@ for (const sets of cases) {
       new Map(argstrs(justArgs)),
     );
     assert.equal(nixArgs(settings).length, justArgs.length);
+  });
+}
+
+for (const platform of ["x86-64-v3", "zen4", "aarch64", "wasm32-wasip1"]) {
+  test(`platformTarget agrees with the justfile for ${platform}`, async () => {
+    const { settings } = parseSettings(
+      await words(await evaluate({ platform }, "_ts_settings")),
+    );
+    assert.deepEqual(platformTarget(platform), {
+      libc: settings.libc,
+      kernel: settings.kernel,
+    });
   });
 }
 

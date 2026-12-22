@@ -132,21 +132,10 @@ version:
 # OCI repo to push images to
 
 oci_repo := "127.0.0.1:30000"
+# Set to "true" to push without verifying the registry's TLS certificate
 oci_insecure := ""
 # Set to "http" to push to an OCI registry over plain HTTP (no TLS)
 oci := ""
-oci_name := "githedgehog/dataplane"
-oci_frr_prefix := "githedgehog/dataplane/frr"
-oci_image_dataplane := oci_repo + "/" + oci_name + ":" + version
-oci_image_dataplane_debugger := oci_repo + "/" + oci_name + "/debugger:" + version
-oci_image_dataplane_validator := oci_repo + "/" + oci_name + "/validator:" + version
-oci_image_frr_host := oci_repo + "/" + oci_frr_prefix + "-host:" + version
-
-[private]
-_skopeo_dest_insecure := if oci_insecure == "true" { "--dest-tls-verify=false" } else if oci == "http" { "--dest-tls-verify=false" } else { "" }
-[private]
-_oras_insecure := if oci == "http" { "--plain-http" } else if oci_insecure == "true" { "--insecure" } else { "" }
-
 [private]
 nightly := "false"
 
@@ -209,7 +198,11 @@ _ts_settings := \
     + " --jobs=" + quote(jobs) \
     + " --cores=" + quote(cores) \
     + " --filter=" + quote(filter) \
-    + " --n-vm-host-share=" + quote(n_vm_host_share)
+    + " --n-vm-host-share=" + quote(n_vm_host_share) \
+    + " --docker-sock=" + quote(docker_sock) \
+    + " --oci-repo=" + quote(oci_repo) \
+    + " --oci=" + quote(oci) \
+    + " --oci-insecure=" + quote(oci_insecure)
 
 # Build a nix derivation with standard build arguments
 build target="containers.dataplane" *args: _ts
@@ -599,51 +592,9 @@ export-scratch-roots *extra:
         "${copied}" "${store}" "${kept}" \
         "$(nix path-info -S "${resolved[@]}" 2>/dev/null | awk '{t+=$2} END {printf "%.1f GiB", t/1024/1024/1024}')"
 
-[private]
-[script]
-_refuse-instrumented-artifact:
-    if [ -n '{{ instrument }}' ] && [ '{{ instrument }}' != "none" ]; then
-      printf 'refusing to build a container at instrument=%s: an instrumented build is a diagnostic,\n' '{{ instrument }}' >&2
-      printf 'not an artifact, and instrumentation is not part of the version -- so this image would\n' >&2
-      printf 'take a clean image tag and replace it.\n' >&2
-      exit 1
-    fi
-
-# Build the dataplane container image
-[script]
-build-container target="dataplane" *args: _refuse-instrumented-artifact (build (if target == "validator" { "workspace.validator" } else { "containers." + target }) args)
-    {{ _just_debuggable_ }}
-    declare -xr DOCKER_HOST="${DOCKER_HOST:-unix://{{docker_sock}}}"
-    case "{{target}}" in
-        "dataplane")
-            docker load < ./results/containers.dataplane
-            docker tag "ghcr.io/githedgehog/dataplane:{{version}}" "{{oci_image_dataplane}}"
-            echo "imported {{ oci_image_dataplane }}"
-            ;;
-        "dataplane-debugger")
-            docker load < ./results/containers.dataplane-debugger
-            docker tag "ghcr.io/githedgehog/dataplane/debugger:{{version}}" "{{oci_image_dataplane_debugger}}"
-            echo "imported {{ oci_image_dataplane_debugger }}"
-            ;;
-        "debug-tools")
-            # Uses nix only to produce a base image with the runtime closure (glibc, bash, etc.)
-            # then layers locally-compiled cargo binaries on top via Dockerfile.
-            # See the `build-container-quick` recipe.
-            docker load < ./results/containers.debug-tools
-            echo "imported debug-tools:dev"
-            ;;
-        "frr.host")
-            docker load < ./results/containers.frr.host
-            docker tag "ghcr.io/githedgehog/dataplane/frr-host:{{version}}" "{{oci_image_frr_host}}"
-            echo "imported {{oci_image_frr_host}}"
-            ;;
-        "validator")
-            echo "NOTE: validator image is wasm and not containerized"
-            ;;
-        *)
-            >&2 echo "{{target}} is not a valid container"
-            exit 99
-    esac
+# Load a container image into Docker or build the WASM validator.
+build-container target="dataplane" *args: _ts
+    @{{ _node }} scripts/ts/bin/container.ts {{ _ts_settings }} -- build {{ quote(target) }} {{ args }}
 
 # WARNING: The resulting image must NEVER be pushed to a shared registry.
 # NOTE: this recipe intentionally does not depend on build-container "debug-tools" to make the call fast.
@@ -660,113 +611,17 @@ build-container-quick:
         .
     echo "imported dataplane:dev"
 
-# Build and push the dataplane container
-[script]
-push-container target="dataplane" *args: (build-container target args) && version
-    {{ _just_debuggable_ }}
-    declare -xr DOCKER_HOST="${DOCKER_HOST:-unix://{{docker_sock}}}"
+# Build and publish a container image or the WASM validator.
+push-container target="dataplane" *args: _ts
+    @{{ _node }} scripts/ts/bin/container.ts {{ _ts_settings }} -- push {{ quote(target) }} {{ args }}
 
-    # Preserve completed builds across transient registry failures. Skopeo
-    # retries blobs; this outer loop retries known-safe, idempotent whole pushes
-    # and announces them so registry degradation remains visible.
-    retry() {
-        declare -r what="$1"
-        shift
-        declare -ri attempts=4
-        declare -i attempt=1
-        declare -i delay
-        declare log
-        log="$(mktemp)"
-        declare -r log
-        while true; do
-            # Stream multi-gigabyte pushes so they do not appear hung.
-            if "$@" 2>&1 | tee "${log}"; then
-                rm -f -- "${log}"
-                return 0
-            fi
-            if [ "${attempt}" -ge "${attempts}" ]; then
-                >&2 echo "::error::${what} failed after ${attempts} attempts"
-                rm -f -- "${log}"
-                return 1
-            fi
-            # Match registry status and transport vocabulary shared by skopeo
-            # and oras. Bound 403 so it cannot match inside a digest.
-            if ! grep -qiE \
-                    -e 'blob upload (unknown|invalid)|blob transfer' \
-                    -e '\b(403|429|500|502|503|504)\b' \
-                    -e 'forbidden|denied|too many requests|rate limit' \
-                    -e 'internal server error|bad gateway|service unavailable|gateway time-?out' \
-                    -e 'temporarily unavailable|try again' \
-                    -e 'unexpected EOF|connection reset|broken pipe|i/o timeout|TLS handshake' \
-                    "${log}"; then
-                >&2 echo "::error::${what} failed with a non-retryable error"
-                rm -f -- "${log}"
-                return 1
-            fi
-            delay=$(( 5 * 2 ** (attempt - 1) + RANDOM % 5 ))
-            >&2 echo "::warning::${what} failed (attempt ${attempt}/${attempts}), retrying in ${delay}s"
-            sleep "${delay}"
-            attempt=$(( attempt + 1 ))
-        done
-    }
+# Publish release builds of dataplane and the WASM validator.
+push: _ts
+    {{ _node }} scripts/ts/bin/container.ts {{ _ts_settings }} -- release
 
-    push_image() {
-        declare -r image="$1"
-        retry "push of ${image}" \
-            skopeo copy --retry-times=3 --src-daemon-host="${DOCKER_HOST}" \
-                {{ _skopeo_dest_insecure }} "docker-daemon:${image}" "docker://${image}"
-        echo "Pushed ${image}"
-    }
-
-    case "{{target}}" in
-        "dataplane")
-            push_image "{{ oci_image_dataplane }}"
-            ;;
-        "dataplane-debugger")
-            push_image "{{ oci_image_dataplane_debugger }}"
-            ;;
-        "debug-tools")
-            >&2 echo "do not push the debug tools!"
-            exit 1
-            ;;
-        "frr.host")
-            push_image "{{oci_image_frr_host}}"
-            ;;
-        "validator")
-            if [ "{{platform}}" != "wasm32-wasip1" ]; then
-              >&2 echo "Pushing non wasm32-wasip1 validator images is not supported, set platform=wasm32-wasip1"
-              exit 1
-            fi
-            pushd ./results/workspace.validator/bin
-            retry "push of {{ oci_image_dataplane_validator }}" \
-                oras push {{ _oras_insecure }} --annotation version="{{ version }}" "{{ oci_image_dataplane_validator }}" ./validator.wasm
-            popd
-            echo "Pushed {{ oci_image_dataplane_validator }}"
-            ;;
-        *)
-            >&2 echo "{{target}} is not a valid container"
-            exit 99
-    esac
-
-# Note: deliberately ignores all recipe parameters save version, debug_justfile,
-# oci_repo, oci, oci_insecure, and the jobs/cores build-parallelism caps.
-# Pushes all release container images.
-[script]
-push:
-    {{ _just_debuggable_ }}
-    for container in dataplane validator; do
-        if [ "${container}" = "validator" ]; then
-          platform="wasm32-wasip1"
-        else
-          platform="x86-64-v3"
-        fi
-        just jobs="{{jobs}}" cores="{{cores}}" debug_justfile="{{debug_justfile}}" oci_repo="{{oci_repo}}" oci="{{oci}}" oci_insecure="{{oci_insecure}}" version="{{version}}" profile=release platform="${platform}" sanitize= instrument=none push-container "${container}"
-    done
-
-# Print names of container images to build or push
-[script]
-print-container-tags:
-    echo "{{ oci_image_dataplane }}"
+# Print the tagged dataplane image reference.
+print-container-tags: _ts
+    @{{ _node }} scripts/ts/bin/container.ts {{ _ts_settings }} -- tags
 
 # Check dependency licenses, bans, sources and security advisories
 [arg("advisories", long="no-advisories", value="false")]
