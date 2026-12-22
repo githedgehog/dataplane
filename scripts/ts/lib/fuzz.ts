@@ -353,9 +353,9 @@ export const fuzzArchive = async (
 
   await dropIdleLogs(root);
   // A report that fails must not hide nextest's status.
-  const stats =
-    await $`${process.execPath} scripts/fuzz-stats.ts ${root}`.noThrow();
-  if (stats.code !== 0) ci.warning(`fuzz-stats could not summarise ${root}`);
+  const stats = await $`bolero-campaign stats ${root}`.noThrow();
+  if (stats.code !== 0)
+    ci.warning(`bolero-campaign stats could not summarise ${root}`);
 
   // Slow inputs are not failures.
   const findings = (await filesUnder(root))

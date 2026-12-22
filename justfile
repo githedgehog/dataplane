@@ -793,10 +793,11 @@ fuzz-prune campaign: _ts
 fuzz-calibrate campaign calibration: _ts
     @{{ _node }} scripts/ts/bin/fuzz.ts {{ _ts_settings }} -- calibrate {{ quote(campaign) }} {{ quote(calibration) }}
 
-# Regenerate the summary from the saved reports and logs.
+# Regenerate the summary from the saved reports (bolero-campaign, from the
+# bolero fork, is on the dev shell's PATH).
 [doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
-fuzz-stats package="tests.all" *args: _ts
-    {{ _node }} scripts/fuzz-stats.ts "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
+fuzz-stats package="tests.all" *args:
+    bolero-campaign stats "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]

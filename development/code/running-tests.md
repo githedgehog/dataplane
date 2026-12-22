@@ -287,14 +287,14 @@ the report about once a second while the run goes on, and a last time, marked fi
 when libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
 saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`. The recipe
 summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
-Run `just fuzz-stats [package]` to regenerate them. Nextest writes its JUnit report
+Run `just fuzz-stats [package]` (`bolero-campaign stats`) to regenerate them. Nextest writes its JUnit report
 to `target/nextest/fuzz/junit.xml`.
 
 Each row records the budget, execution rate, coverage growth, generator validity,
 corpus size, the corpus merge and peak memory. `source` says where the counters came
 from: the final report (`report`); for a run that crashed, timed out or ran out of
-memory, its last report (`checkpoint`); or, with no report at all (a VM guest that
-cannot write one), the last progress line in its log (`log`). Only final reports
+memory, its last report (`checkpoint`); or nowhere (`none`), when a property left
+inputs but no report, as a VM guest does: its log is still in `stderr.log`. Only final reports
 carry a coverage verdict, judged on edges gained after seed replay by the rule that
 stops a run on a plateau:
 
