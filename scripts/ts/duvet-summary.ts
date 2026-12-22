@@ -276,7 +276,7 @@ const details = (r: Recorded): Markdown | null => {
     ),
     ...(r.accepted.length
       ? [
-          markup`Accepted, with the reason recorded in \`scripts/ts/spec-interlock.ts\`:`,
+          markup`Accepted, with the reason recorded in \`.duvet/accepted-mutants.toml\`:`,
           join(
             r.accepted.map((a) => markup`- ${code(a.mutant)} -- ${a.reason}`),
             "\n",

@@ -24,6 +24,7 @@ Everything under `.duvet/` is committed except `reports/`.
 | `.duvet/specifications/**.txt` | Vendored specification text; duvet fetches only when the file is missing, so the report needs no network |
 | `.duvet/requirements/**/section-*.toml` | Requirements extracted from that text; generated, never hand-edited |
 | `.duvet/snapshot.txt` | The committed report; `just duvet-check` fails when it drifts |
+| `.duvet/accepted-mutants.toml` | Surviving mutants judged equivalent, each with the reason; read by `just spec-interlock` |
 
 ## Writing a citation
 
@@ -143,7 +144,7 @@ nix-shell --run "just duvet-summary --results /tmp/i.json"             # verdict
 ```
 
 It is mutation testing, so it is far too slow for ordinary CI; run it when adding or changing a `type=test` citation.
-Survivors judged equivalent are recorded, with the reasoning, in the `ACCEPTED` list in `scripts/ts/spec-interlock.ts`.
+Survivors judged equivalent are recorded, with the reasoning, in `.duvet/accepted-mutants.toml`.
 
 [BCP]: https://www.rfc-editor.org/rfc/rfc2026#section-5
 [duvet]: https://awslabs.github.io/duvet/
