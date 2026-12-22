@@ -757,7 +757,11 @@ depgraph:
 
 # Verify and pin guest kernels (linux, flatcar, ubuntu). Defaults to all three.
 pin-kernels *kernels: _ts
-    {{ _node }} scripts/ts/bin/pins.ts {{ kernels }}
+    {{ _node }} scripts/ts/bin/pins.ts kernels {{ kernels }}
+
+# Update npins, the Opengrep hash, guest kernels and the rustdoc header.
+bump-pins: _ts
+    {{ _node }} scripts/ts/bin/pins.ts bump
 
 # Regenerate the rustdoc header for the pinned KaTeX and Mermaid versions.
 update-doc-headers: _ts

@@ -23,6 +23,7 @@ import {
   newestFlatcar,
   newestLongterm,
   newestUbuntuKernel,
+  opengrepUrl,
   parsePackages,
 } from "./pins.ts";
 
@@ -245,4 +246,11 @@ test("npins recording a different download from the checked one pins nothing", a
     );
     assert.equal(await readFile(join(npins, "sources.json"), "utf8"), before);
   });
+});
+
+test("opengrep's binary is its release's manylinux asset", () => {
+  assert.equal(
+    opengrepUrl("v1.33.1"),
+    "https://github.com/opengrep/opengrep/releases/download/v1.33.1/opengrep_manylinux_x86",
+  );
 });
