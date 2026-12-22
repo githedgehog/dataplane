@@ -695,8 +695,8 @@ impl Hash for FlowKey {
 impl<Buf: PacketBufferMut> TryFrom<&Packet<Buf>> for FlowKey {
     type Error = FlowKeyError;
     fn try_from(packet: &Packet<Buf>) -> Result<Self, Self::Error> {
-        // A non-first fragment carries no transport header. The parser may still read one from
-        // the fragment's payload, and ports taken from there would match some unrelated flow.
+        // A non-first fragment carries no transport header. Headers built in code may still
+        // have one, and ports taken from there would match some unrelated flow.
         if packet.headers().is_non_first_fragment() {
             return Err(FlowKeyError::NoFlowKeyData);
         }
@@ -1204,7 +1204,7 @@ mod tests {
 
             let src_vpcd = packet.meta().src_vpcd;
 
-            // What a non-first fragment's transport header holds is payload: no key.
+            // A non-first fragment has no transport header to take a key from.
             if packet.headers().is_non_first_fragment() {
                 return Some((None, packet));
             }
