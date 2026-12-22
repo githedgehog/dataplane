@@ -281,8 +281,9 @@ the counts before and after, and the seconds the merge took, in `minimized`. A m
 that fails or runs out of `FUZZ_MERGE_SECONDS` (600 by default) keeps the corpus as
 it was and leaves its output in `merge.log`; 0 skips the merge.
 
-Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`) when
-libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
+Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`). It rewrites
+the report about once a second while the run goes on, and a last time, marked final,
+when libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
 saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`. The recipe
 summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
 Run `just fuzz-stats [package]` to regenerate them. Nextest writes its JUnit report
@@ -290,16 +291,19 @@ to `target/nextest/fuzz/junit.xml`.
 
 Each row records the budget, execution rate, coverage growth, generator validity,
 corpus size, the corpus merge and peak memory. `source` says where the counters came
-from: the report, or, for a run that crashed, timed out or ran out of memory, the
-last progress line in its log. Only reports carry a coverage verdict, judged on
-edges gained after seed replay by the rule that stops a run on a plateau:
+from: the final report (`report`); for a run that crashed, timed out or ran out of
+memory, its last report (`checkpoint`); or, with no report at all (a VM guest that
+cannot write one), the last progress line in its log (`log`). Only final reports
+carry a coverage verdict, judged on edges gained after seed replay by the rule that
+stops a run on a plateau:
 
 - `discovering` means coverage grew within the last doubling.
 - `plateaued` means the run met the minimum count and quiet period.
 - `inconclusive` covers the rest, such as a run too short to judge.
 
 Check `stopped_on_plateau` to see whether libFuzzer actually stopped early.
-The summary also flags runs without a report, runs whose seed replay took the whole
+The summary also flags runs that did not end (`unfinished`), runs without a report
+(`no-report`), runs whose seed replay took the whole
 budget (`replay-only`; libFuzzer's time limit includes the replay), slow runs, low
 generator validity, flat coverage and large late jumps. Coverage counters are shared
 across threads, so a late jump can come from a background task. The wrapper sets
