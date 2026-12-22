@@ -137,8 +137,8 @@ fn mount_writable_shares() {
     // Parents first: the report share usually encloses the corpus and
     // crashes directories, and a share mounted over another must come after
     // it, or the later mount hides the earlier one.  Stable, so shares at the
-    // same depth keep `WRITABLE_SHARES` order.
-    let mut mounts: Vec<_> = crate::writable_mounts().iter().collect();
+    // same depth keep `FUZZ_SHARES` order.
+    let mut mounts: Vec<_> = crate::fuzz_mounts().iter().collect();
     mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
     for (share, target) in mounts {
         // Usually the mount point already exists, having come from the

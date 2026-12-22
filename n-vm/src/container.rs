@@ -57,7 +57,7 @@ fn engine_time_limit() -> Option<u64> {
 /// The host half of [`crate::config::ActiveShare`]: this side knows the host
 /// directory to bind-mount, the other side knows only what arrived.
 struct ResolvedShare {
-    share: n_vm_protocol::WritableShare,
+    share: n_vm_protocol::FuzzShare,
     host_dir: PathBuf,
     guest_path: String,
 }
@@ -101,7 +101,7 @@ fn plan_writable_shares(
     engine: &str,
     report: &str,
     workspace: &Path,
-) -> Result<Vec<(n_vm_protocol::WritableShare, PathBuf)>, ContainerError> {
+) -> Result<Vec<(n_vm_protocol::FuzzShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
         return Ok(Vec::new());
     }
@@ -138,7 +138,7 @@ fn plan_writable_shares(
         .map(absolute)
         .filter(|dir| *dir != corpus && Some(dir) != crashes.as_ref());
 
-    // `WRITABLE_SHARES` order, which every tier relies on: the container
+    // `FUZZ_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
         (n_vm_protocol::REPORT_SHARE, report),

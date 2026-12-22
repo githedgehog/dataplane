@@ -46,12 +46,12 @@ static VSOCK_ALLOCATION: OnceLock<VsockAllocation> = OnceLock::new();
 /// Populated during early init from the kernel command line, and empty
 /// unless the test is a fuzz target -- in which case the guest has no
 /// writable view of the source tree at all.
-static WRITABLE_MOUNTS: OnceLock<Vec<(n_vm_protocol::WritableShare, String)>> = OnceLock::new();
+static FUZZ_MOUNTS: OnceLock<Vec<(n_vm_protocol::FuzzShare, String)>> = OnceLock::new();
 
 /// Returns the writable share mount points parsed from the kernel command
 /// line.
-pub(crate) fn writable_mounts() -> &'static [(n_vm_protocol::WritableShare, String)] {
-    WRITABLE_MOUNTS.get().map_or(&[], Vec::as_slice)
+pub(crate) fn fuzz_mounts() -> &'static [(n_vm_protocol::FuzzShare, String)] {
+    FUZZ_MOUNTS.get().map_or(&[], Vec::as_slice)
 }
 
 /// Returns the vsock allocation parsed from the kernel command line.
@@ -143,7 +143,7 @@ fn main() -> Infallible {
             .set(alloc)
             .expect("VSOCK_ALLOCATION already initialized");
 
-        let mounts: Vec<_> = n_vm_protocol::WRITABLE_SHARES
+        let mounts: Vec<_> = n_vm_protocol::FUZZ_SHARES
             .iter()
             .filter_map(|share| {
                 let path = cmdline.split_whitespace().find_map(|tok| {
@@ -157,9 +157,9 @@ fn main() -> Infallible {
                 Some((*share, path.to_owned()))
             })
             .collect();
-        WRITABLE_MOUNTS
+        FUZZ_MOUNTS
             .set(mounts)
-            .expect("WRITABLE_MOUNTS already initialized");
+            .expect("FUZZ_MOUNTS already initialized");
 
         let alloc = vsock_allocation();
         eprintln!(

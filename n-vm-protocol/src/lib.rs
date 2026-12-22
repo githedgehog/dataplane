@@ -818,16 +818,16 @@ pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
 /// the crashes share is mounted.
 pub const ENV_CRASHES_MOUNT: &str = "N_VM_CRASHES_MOUNT";
 
-/// One writable window into the guest, described end to end.
+/// One window into the guest for a fuzz target's files, described end to end.
 ///
 /// The shares differ only in *which host directory backs them*; every
 /// step between -- bind mount, daemon, tag, kernel command line, guest
 /// mount -- is identical.  Grouping the four constants that spell one share
-/// lets each tier iterate [`WRITABLE_SHARES`] instead of carrying a second
+/// lets each tier iterate [`FUZZ_SHARES`] instead of carrying a second
 /// copy of the same five-line sequence, which is how the first share's
 /// pieces drifted apart in the first place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WritableShare {
+pub struct FuzzShare {
     /// What this share is for, for logs and error messages.
     pub role: &'static str,
     /// virtiofs tag the guest mounts by.
@@ -849,7 +849,7 @@ pub struct WritableShare {
 }
 
 /// The share holding bolero's report on the run.
-pub const REPORT_SHARE: WritableShare = WritableShare {
+pub const REPORT_SHARE: FuzzShare = FuzzShare {
     role: "report",
     tag: VIRTIOFS_REPORT_TAG,
     container_path: REPORT_SHARE_PATH,
@@ -859,7 +859,7 @@ pub const REPORT_SHARE: WritableShare = WritableShare {
 };
 
 /// The share holding generated inputs.
-pub const CORPUS_SHARE: WritableShare = WritableShare {
+pub const CORPUS_SHARE: FuzzShare = FuzzShare {
     role: "corpus",
     tag: VIRTIOFS_CORPUS_TAG,
     container_path: CORPUS_SHARE_PATH,
@@ -869,7 +869,7 @@ pub const CORPUS_SHARE: WritableShare = WritableShare {
 };
 
 /// The share holding crash artifacts.
-pub const CRASHES_SHARE: WritableShare = WritableShare {
+pub const CRASHES_SHARE: FuzzShare = FuzzShare {
     role: "crashes",
     tag: VIRTIOFS_CRASHES_TAG,
     container_path: CRASHES_SHARE_PATH,
@@ -884,7 +884,7 @@ pub const CRASHES_SHARE: WritableShare = WritableShare {
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.  The report share comes first because its directory
 /// usually encloses the other two (`n-it` mounts parents first regardless).
-pub const WRITABLE_SHARES: [WritableShare; 3] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE];
+pub const FUZZ_SHARES: [FuzzShare; 3] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1528,7 +1528,7 @@ mod fuzz_dirs_tests {
     /// path, command-line key or environment variable.
     #[test]
     fn writable_shares_are_distinct() {
-        let fields: [fn(&WritableShare) -> &str; 6] = [
+        let fields: [fn(&FuzzShare) -> &str; 6] = [
             |s| s.role,
             |s| s.tag,
             |s| s.container_path,
@@ -1537,10 +1537,10 @@ mod fuzz_dirs_tests {
             |s| s.env_key,
         ];
         for field in fields {
-            let mut seen: Vec<&str> = WRITABLE_SHARES.iter().map(field).collect();
+            let mut seen: Vec<&str> = FUZZ_SHARES.iter().map(field).collect();
             seen.sort_unstable();
             seen.dedup();
-            assert_eq!(seen.len(), WRITABLE_SHARES.len());
+            assert_eq!(seen.len(), FUZZ_SHARES.len());
         }
     }
 

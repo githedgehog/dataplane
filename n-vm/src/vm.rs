@@ -547,7 +547,7 @@ pub struct TestVm<B: HypervisorBackend> {
     /// The virtiofsd child process serving the read-only root share.
     virtiofsd: tokio::process::Child,
     /// One virtiofsd child process per writable share, in
-    /// [`n_vm_protocol::WRITABLE_SHARES`] order.
+    /// [`n_vm_protocol::FUZZ_SHARES`] order.
     ///
     /// Empty for an ordinary test.  Held only so that `kill_on_drop` tears
     /// the daemons down with the VM.
