@@ -52,7 +52,7 @@ test("nix build gets the target, its out-link, and the extra arguments last", as
       fc.stringMatching(/^[a-z][a-z.-]*$/),
       fc.array(fc.string()),
       (settings, target, extra) => {
-        const args = nixBuildArgs(settings, target, extra);
+        const args = nixBuildArgs(settings, target, { extra });
         assert.deepEqual(args.slice(0, 4), [
           "build",
           "-f",
@@ -156,7 +156,9 @@ test("a build whose outputs are used refuses --dry-run", async () => {
   await fc.assert(
     fc.asyncProperty(arbitrarySettings, async (settings) => {
       await assert.rejects(
-        nixBuildOutputs(settings, "pkgs.hello", ["--dry-run", "--no-link"]),
+        nixBuildOutputs(settings, "pkgs.hello", {
+          extra: ["--dry-run", "--no-link"],
+        }),
         SettingsError,
       );
     }),

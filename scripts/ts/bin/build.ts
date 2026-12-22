@@ -16,6 +16,6 @@ await runMain("build", async () => {
   if (target === undefined || target === "") {
     throw new SettingsError("no target to build");
   }
-  await nixBuild(settings, target, extra);
+  await nixBuild(settings, target, { extra });
   return 0;
 });
