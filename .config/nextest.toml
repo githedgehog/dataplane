@@ -203,7 +203,9 @@ failure-output = "immediate-final"
 command = { command-line = "scripts/corpus-replay-wrapper.sh", relative-to = "workspace-root" }
 target-runner = "within-wrapper"
 
+# bolero-campaign, from the bolero fork the workspace pins, is on the dev
+# shell's PATH; `just fuzz-archive` configures it with BOLERO_CAMPAIGN_*.
 [scripts.wrapper.fuzz-corpus]
-command = { command-line = "scripts/fuzz-wrapper.sh", relative-to = "workspace-root" }
+command = "bolero-campaign wrap --"
 # Keep the target runner inside the wrapper so emulated tests use QEMU.
 target-runner = "within-wrapper"

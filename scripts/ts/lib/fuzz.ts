@@ -3,7 +3,8 @@
 
 // Coverage-guided fuzz campaigns over a Nix-built test archive: running one
 // (`just fuzz-archive`), and the cache upkeep CI does after it. The engine
-// side, one property at a time, is scripts/fuzz-wrapper.sh's.
+// side, one property at a time, is bolero-campaign's (`wrap`), from the bolero
+// fork, as nextest's wrapper.
 
 import {
   copyFile,
@@ -107,11 +108,12 @@ export const fuzzSeconds = (time: string): number => {
 };
 
 /**
- * A binary id or test name as a directory name, as scripts/fuzz-wrapper.sh
- * makes it: anything but letters, digits, `_`, `.` and `-` becomes `_`.
+ * A binary id or test name as a directory name, as bolero-campaign makes it:
+ * every byte but letters, digits, `_`, `.` and `-` becomes `_`, so a character
+ * of several bytes in UTF-8 becomes several.
  */
 export const slug = (name: string): string =>
-  name.replace(/[^A-Za-z0-9_.-]/g, "_");
+  name.replace(/[^A-Za-z0-9_.-]/gu, (c) => "_".repeat(Buffer.byteLength(c)));
 
 /** The directory of a property under a campaign root: `<binary>/<test>`. */
 export const propertyDir = (binary: string, test: string): string =>
@@ -304,19 +306,24 @@ export const fuzzArchive = async (
     ...testRootsEnv(settings),
     // The fuzz profile leaves out the only tests that boot the gateway.
     DATAPLANE_TEST_GATEWAY_ROOTFS: undefined,
-    FUZZ_CAMPAIGN_ROOT: root,
-    FUZZ_LIBFUZZER_FLAGS: [
+    BOLERO_CAMPAIGN_ROOT: root,
+    BOLERO_CAMPAIGN_LIBFUZZER_FLAGS: [
       `-max_len=${options["max-len"]}`,
       `-len_control=${options["len-control"]}`,
       `-plateau_doublings=${options["plateau-doublings"]}`,
       `-plateau_min_runs=${options["plateau-min-runs"]}`,
       "-print_final_stats=1",
     ].join(" "),
-    FUZZ_SECONDS: String(seconds),
-    FUZZ_MERGE_SECONDS: String(options["merge-seconds"]),
-    FUZZ_NEW_FACTOR:
+    BOLERO_CAMPAIGN_SECONDS: String(seconds),
+    BOLERO_CAMPAIGN_MERGE_SECONDS: String(options["merge-seconds"]),
+    BOLERO_CAMPAIGN_NEW_FACTOR:
       calibrated === undefined ? undefined : String(options["new-factor"]),
-    FUZZ_CALIBRATED: calibrated,
+    BOLERO_CAMPAIGN_CALIBRATED: calibrated,
+    // The wrapper runs each property with one test thread, to keep libtest's
+    // 60-second warning out of coverage; guests need the same.
+    N_VM_FORWARD_ENV: [process.env["N_VM_FORWARD_ENV"], "RUST_TEST_THREADS"]
+      .filter(Boolean)
+      .join(","),
   };
 
   // List the tests first, so that `prune` keeps the corpora of tests an

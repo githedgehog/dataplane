@@ -10,7 +10,7 @@ const isNotFound = (e: unknown): boolean =>
 // Run `fuzz-stats.ts <campaign-root> [--top N]` to write stats.tsv and
 // stats.jsonl with one row per property.
 //
-// Each property's directory, as scripts/fuzz-wrapper.sh leaves it, holds:
+// Each property's directory, as bolero-campaign's wrapper leaves it, holds:
 //
 // - report.json: Bolero's report (`BOLERO_REPORT`). Bolero rewrites it about
 //   once a second while a run goes on, and a last time, marked final, when

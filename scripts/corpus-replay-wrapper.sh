@@ -13,7 +13,7 @@
 set -euo pipefail
 
 if [[ -n "${FUZZ_REPLAY_ROOT:-}" ]]; then
-    # Match the directory names in scripts/fuzz-wrapper.sh.
+    # Match the directory names bolero-campaign makes.
     slug() {
         printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
     }

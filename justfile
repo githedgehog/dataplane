@@ -82,7 +82,7 @@ fuzz_calibration := env("FUZZ_CALIBRATION", "")
 fuzz_new_factor := env("FUZZ_NEW_FACTOR", "4")
 
 # After a campaign, each property's corpus is merged down to the inputs that
-# cover its features (scripts/fuzz-wrapper.sh). This bounds each merge; one
+# cover its features (bolero-campaign wrap). This bounds each merge; one
 # that runs out keeps the corpus as it was. 0 disables the merge.
 fuzz_merge_seconds := env("FUZZ_MERGE_SECONDS", "600")
 

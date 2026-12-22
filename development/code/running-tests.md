@@ -275,7 +275,8 @@ inputs. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
 
 libFuzzer keeps every input that ever added a feature, so a corpus carried over
 between campaigns only grows, and campaigns and test runs replay all of it. After a
-property passes, the wrapper merges its corpus (libFuzzer's `-merge=1`) down to the
+property passes, the fuzz profile's nextest wrapper (`bolero-campaign wrap`, from the
+Bolero fork the workspace pins) merges its corpus (libFuzzer's `-merge=1`) down to the
 smallest set of inputs with the same features, typically a third of it, and records
 the counts before and after, and the seconds the merge took, in `minimized`. A merge
 that fails or runs out of `FUZZ_MERGE_SECONDS` (600 by default) keeps the corpus as

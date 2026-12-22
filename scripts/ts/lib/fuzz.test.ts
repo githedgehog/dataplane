@@ -41,10 +41,13 @@ test("a time budget reads as whole seconds", () => {
   }
 });
 
-test("a directory name is slugged as the wrapper slugs it", async () => {
+test("a directory name is slugged byte by byte, as tr slugs it", async () => {
   await fc.assert(
     fc.asyncProperty(
-      fc.string({ unit: fc.constantFrom(..."ab_.-:/ ()<>#09"), maxLength: 12 }),
+      fc.string({
+        unit: fc.constantFrom(..."ab_.-:/ ()<>#09", "ü", "\u{1F980}"),
+        maxLength: 12,
+      }),
       async (name) => {
         const tr = await $`tr -c ${"A-Za-z0-9_.-"} _`.stdinText(name).text();
         assert.equal(slug(name), tr);
