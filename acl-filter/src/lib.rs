@@ -235,8 +235,6 @@ impl<Buf: PacketBufferMut> TryFrom<&Packet<Buf>> for PacketSummary {
                 return Err(DoneReason::Malformed);
             }
         };
-        // The parser may have read ports and flags from fragment payload.
-        let transport = transport.filter(|_| !matches!(upper, UpperLayerProto::NonFirstFragment));
         let ports = transport.and_then(|t| t.src_port().zip(t.dst_port()));
         let tcp_flags = match transport {
             Some(Transport::Tcp(tcp)) => Some(tcp.flags()),

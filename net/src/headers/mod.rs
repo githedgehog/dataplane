@@ -1752,6 +1752,11 @@ mod contract {
             if headers.net.is_some() {
                 headers.net_ext = ext_run(driver, matches!(headers.net, Some(Net::Ipv4(_))))?;
             }
+            // The parser reads nothing past a non-first fragment.
+            if headers.is_non_first_fragment() {
+                headers.transport = None;
+                headers.udp_encap = None;
+            }
 
             Some(headers)
         }

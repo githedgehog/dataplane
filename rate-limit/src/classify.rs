@@ -211,8 +211,6 @@ impl Fields {
             UpperLayerProto::NonFirstFragment => NextHeader::FRAGMENT,
             UpperLayerProto::Indeterminate => return None,
         };
-        // The parser may have read ports and flags from fragment payload.
-        let transport = transport.filter(|_| !matches!(upper, UpperLayerProto::NonFirstFragment));
         let ports = transport.and_then(|t| t.src_port().zip(t.dst_port()));
         Some(Fields {
             proto,

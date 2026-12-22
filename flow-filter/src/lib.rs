@@ -174,11 +174,7 @@ impl FlowFilter {
             src_ip: net.src_addr(),
             dst_ip: net.dst_addr(),
             proto,
-            // The parser may have read ports from fragment payload.
-            ports: match upper {
-                UpperLayerProto::NonFirstFragment => None,
-                _ => transport.and_then(|t| t.src_port().zip(t.dst_port())),
-            },
+            ports: transport.and_then(|t| t.src_port().zip(t.dst_port())),
             gate: revalidation_gate,
         };
         Classification::Lookup {
