@@ -183,11 +183,8 @@ mod test {
     use flow_entry::flow_table::FlowInfo;
     use net::FlowKey;
     use net::buffer::TestBuffer;
-    use net::flows::ConnState;
-    use net::flows::conn_tracking::{FlowSide, next_status};
     use net::flows::nat_state::FlowTimeout;
     use net::flows::nat_state::NatFlowState;
-    use net::headers::TryTcp;
     use net::ip::NextHeader;
     use net::ip::UnicastIpAddr;
     use net::packet::{Packet, VpcDiscriminant};
@@ -366,49 +363,6 @@ mod test {
             hash_of(&first_reverse),
             hash_of(&second_reverse),
             "the reverse keys compare equal but hash apart, so they would not collide in the table"
-        );
-    }
-
-    /// A non-first fragment carries no transport header, even if its payload looks like one. It
-    /// must not move the status of the flow it hits.
-    ///
-    /// Port forwarding currently drops such packets when it fails to translate them, before
-    /// updating the flow status. This test checks the state machine directly, in case we
-    /// translate fragments in the future.
-    #[test]
-    fn a_non_first_fragment_does_not_move_the_flow_status() {
-        use etherparse::{IpFragOffset, IpNumber, Ipv4Header, TcpHeader};
-
-        // Fragment payload that looks like a TCP ACK, which would establish a two-way flow.
-        let mut tcp = TcpHeader::new(1234, 8001, 0, 0);
-        tcp.ack = true;
-        let mut payload = Vec::new();
-        tcp.write(&mut payload).unwrap_or_else(|_| unreachable!());
-
-        #[allow(clippy::cast_possible_truncation)]
-        let mut ip = Ipv4Header::new(
-            payload.len() as u16,
-            64,
-            IpNumber::TCP,
-            [3, 3, 3, 1],
-            [172, 16, 0, 1],
-        )
-        .unwrap_or_else(|_| unreachable!());
-        ip.fragment_offset = IpFragOffset::try_new(185).unwrap_or_else(|_| unreachable!());
-
-        let mut bytes = vec![2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00];
-        ip.write(&mut bytes).unwrap_or_else(|_| unreachable!());
-        bytes.extend_from_slice(&payload);
-        let packet: Packet<TestBuffer> =
-            Packet::new(TestBuffer::from_raw_data(&bytes)).unwrap_or_else(|_| unreachable!());
-        assert!(
-            packet.try_tcp().is_some_and(net::tcp::Tcp::ack),
-            "the parser must read a TCP ACK from the fragment payload, or this tests nothing"
-        );
-
-        assert_eq!(
-            next_status(&packet, FlowSide::Initiator, ConnState::TwoWay),
-            ConnState::TwoWay
         );
     }
 }

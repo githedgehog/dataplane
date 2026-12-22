@@ -1594,7 +1594,7 @@ fn probe_from_packet(
     let upper = pkt.upper_layer_proto();
     let proto = match upper {
         UpperLayerProto::Carried(proto) => proto,
-        UpperLayerProto::NonFirstFragment => net::ip::NextHeader::FRAGMENT,
+        UpperLayerProto::NonFirstFragment(_) => net::ip::NextHeader::FRAGMENT,
         UpperLayerProto::Indeterminate => return Err(DoneReason::Malformed),
     };
     Ok(Probe {
@@ -1606,7 +1606,7 @@ fn probe_from_packet(
         dst_ip: net.dst_addr(),
         proto,
         ports: match upper {
-            UpperLayerProto::NonFirstFragment => None,
+            UpperLayerProto::NonFirstFragment(_) => None,
             _ => pkt
                 .try_transport()
                 .and_then(|t| t.src_port().zip(t.dst_port())),

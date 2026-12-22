@@ -961,9 +961,11 @@ pub mod contract {
                 .unwrap();
             let mut headers = match common_eth_type {
                 CommonEthType::Ipv4 => {
-                    let ipv4 = ipv4::GenWithNextHeader(NextHeader::ICMP)
+                    let mut ipv4 = ipv4::GenWithNextHeader(NextHeader::ICMP)
                         .generate(driver)
                         .unwrap();
+                    // An ICMP header is parsed only from a first fragment.
+                    ipv4.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
                     let error_msg_generator = Icmp4ErrorMsgGenerator;
                     let icmp4 = error_msg_generator.generate(driver).unwrap();
                     let inner_ip_generator = Icmp4EmbeddedHeadersGenerator;

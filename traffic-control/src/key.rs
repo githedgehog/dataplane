@@ -104,8 +104,8 @@ impl Key {
 
 /// The protocol `proto` the IP header of `headers` names, with ports if they follow that header.
 fn l4(headers: &Headers, proto: u8) -> L4 {
-    // Ports behind extension headers or fragmentation are not where a NIC looks for them.
-    if !headers.net_ext().is_empty() || headers.is_non_first_fragment() {
+    // Ports behind extension headers are not where a NIC looks for them.
+    if !headers.net_ext().is_empty() {
         return L4::Proto(proto);
     }
     let ports = |t: &Transport| {
