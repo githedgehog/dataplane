@@ -161,7 +161,8 @@ vm = { max-threads = 1 }
 
 # Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
 # limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
-# Replay each property's fuzz corpus, if `FUZZ_REPLAY_ROOT` names one. Other
+# Replay each property's fuzz corpus, if `BOLERO_CAMPAIGN_REPLAY_ROOT` names
+# a campaign (the justfile sets it from `FUZZ_REPLAY_ROOT`). Other
 # profiles inherit this; `fuzz` replaces it with its own wrapper.
 [[profile.default.scripts]]
 filter = "all()"
@@ -200,7 +201,7 @@ fail-fast = false
 failure-output = "immediate-final"
 
 [scripts.wrapper.corpus-replay]
-command = { command-line = "scripts/corpus-replay-wrapper.sh", relative-to = "workspace-root" }
+command = "bolero-campaign replay --"
 target-runner = "within-wrapper"
 
 # bolero-campaign, from the bolero fork the workspace pins, is on the dev

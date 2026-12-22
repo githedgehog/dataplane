@@ -172,9 +172,8 @@ Full samples always enforce coverage.
 
 `just test`, `just test-each` and `just coverage-archive` replay the corpus a fuzz campaign
 kept for each property, from `.fuzz-corpus/tests.all` (set `FUZZ_REPLAY_ROOT` to another
-campaign, or to an empty string to replay none). A nextest wrapper,
-`scripts/corpus-replay-wrapper.sh`, points Bolero at the property's `corpus` directory
-through `BOLERO_CORPUS_DIRS`.
+campaign, or to an empty string to replay none). nextest's wrapper, `bolero-campaign
+replay`, points Bolero at the property's `corpus` directory through `BOLERO_CORPUS_DIRS`.
 
 By default replay takes at most half of the property's own budget: a property that asks
 for 64 iterations runs 64 inputs, up to 32 of them shuffled from its corpus, and a
@@ -271,7 +270,9 @@ the VM deadline from the property's budget.
 Each property reuses its own inputs under
 `.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
 replaying other tests' inputs. The adjacent `artifacts` directory holds crash
-inputs. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+inputs; the summary lists them at its end. To replay one, run its test from an
+ordinary (not fuzzing) build with `BOLERO_CORPUS_DIRS` naming its directory and
+`BOLERO_CORPUS_REPLAY=all`. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
 
 libFuzzer keeps every input that ever added a feature, so a corpus carried over
 between campaigns only grows, and campaigns and test runs replay all of it. After a
@@ -289,7 +290,8 @@ Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`). It rewrit
 the report about once a second while the run goes on, and a last time, marked final,
 when libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
 saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`. The recipe
-summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
+summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`,
+after dropping the logs of tests that never fuzzed.
 Run `just fuzz-stats [package]` (`bolero-campaign stats`) to regenerate them. Nextest writes its JUnit report
 to `target/nextest/fuzz/junit.xml`.
 

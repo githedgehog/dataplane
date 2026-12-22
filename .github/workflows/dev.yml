@@ -257,7 +257,7 @@ jobs:
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       # Replay what the fuzz campaigns found: each property's corpus counts
-      # against its own iteration budget (scripts/corpus-replay-wrapper.sh).
+      # against its own iteration budget (`bolero-campaign replay`).
       # Only fuzz.yml on main updates this cache. Keep the path and key
       # prefix in sync with that workflow.
       - &restore-fuzz-corpus
