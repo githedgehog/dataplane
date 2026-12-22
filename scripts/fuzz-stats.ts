@@ -12,14 +12,16 @@ const isNotFound = (e: unknown): boolean =>
 //
 // Each property's directory, as scripts/fuzz-wrapper.sh leaves it, holds:
 //
-// - report.json: Bolero's report (`BOLERO_REPORT`), written when libFuzzer's
-//   loop ends normally, on its time budget or on a plateau. It carries the
-//   coverage verdict, judged by the same rule that stops a run on a plateau,
-//   so nothing here judges coverage again.
-// - stderr.log: libFuzzer's log. Read only when there is no report: a run that
-//   crashed, timed out or ran out of memory, or a VM guest that could not
-//   write the report. It gives the counters at the last progress line, and no
-//   verdict.
+// - report.json: Bolero's report (`BOLERO_REPORT`). Bolero rewrites it about
+//   once a second while a run goes on, and a last time, marked final, when
+//   libFuzzer's loop ends normally, on its time budget or on a plateau. A final
+//   report carries the coverage verdict, judged by the same rule that stops a
+//   run on a plateau, so nothing here judges coverage again. A report that is
+//   not final is from a run that crashed, timed out or ran out of memory: its
+//   counters are used, its verdict is not.
+// - stderr.log: libFuzzer's log. Read only when there is no report at all: a
+//   VM guest that could not write one, or a Bolero too old to write it before
+//   the end. It gives the counters at the last progress line, and no verdict.
 // - id, budget, minimized and artifacts/: the wrapper's own records.
 
 /** Flag properties below this execution rate as slow. */
@@ -33,8 +35,12 @@ const LOW_VALID_PCT = 50;
 const LATE_JUMP_WINDOW = 0.05;
 const LATE_JUMP_SHARE = 0.5;
 
-/** The part of Bolero's report (schema 2) read here. */
+/** The part of Bolero's report (schema 2 or 3) read here. */
 interface Report {
+  /** Schema 3; a schema 2 report is always final. */
+  final?: boolean;
+  /** Schema 3: the run was still replaying its seed corpus. */
+  seeding?: boolean;
   verdict: Verdict;
   plateau_doublings: number;
   plateau_min_runs: number;
@@ -64,9 +70,12 @@ type Verdict = "discovering" | "plateaued" | "inconclusive";
 interface Row {
   binary: string;
   test: string;
-  /** Where the counters came from: Bolero's report, or libFuzzer's log. */
-  source: "report" | "log";
-  /** Null without a report: a run that did not end normally is not judged. */
+  /**
+   * Where the counters came from: Bolero's final report, the last report of a
+   * run that did not end normally, or libFuzzer's log.
+   */
+  source: "report" | "checkpoint" | "log";
+  /** Null without a final report: a run that did not end normally is not judged. */
   verdict: Verdict | null;
   classes: string[];
   /** Doublings since the last new edge; null if no edge was gained. */
@@ -137,9 +146,35 @@ function fromReport(r: Report): [Counters, number | null] {
     .filter((p) => p[edgesAt] !== null)
     .map((p) => [p[runsAt], p[edgesAt]] as [number, number]);
   const seconds = r.end.elapsed_micros / 1e6;
+  const final = r.final ?? true;
+  // A run killed while it replayed its seed corpus never started fuzzing:
+  // its report starts where it ended.
+  if (r.seeding) {
+    return [{
+      source: "checkpoint",
+      verdict: null,
+      quiet_doublings: null,
+      stopped_on_plateau: false,
+      execs: r.end.runs,
+      fuzz_execs: 0,
+      exec_per_sec: seconds > 0 ? round(r.end.runs / seconds) : null,
+      seconds: round(seconds),
+      edges_start: null,
+      edges_end: r.end.edges,
+      edge_gain: null,
+      last_edge_exec: null,
+      late_jump: 0,
+      features_start: null,
+      features_end: r.end.features,
+      valid_pct: r.generated > 0 ? round((100 * r.valid) / r.generated) : null,
+      corpus: r.end.corpus_units,
+      slowest_unit_s: r.slowest_input_secs,
+      peak_rss_mb: r.end.peak_rss_mb,
+    }, null];
+  }
   return [{
-    source: "report",
-    verdict: r.verdict,
+    source: final ? "report" : "checkpoint",
+    verdict: final ? r.verdict : null,
     quiet_doublings: r.quiet_doublings === null
       ? null
       : round(r.quiet_doublings, 2),
@@ -247,6 +282,7 @@ function classify(row: Omit<Row, "classes">, seedCorpus: number | null) {
   const classes: string[] = [];
   if (row.artifacts > 0) classes.push("finding");
   if (row.source === "log") classes.push("no-report");
+  if (row.source === "checkpoint") classes.push("unfinished");
   // libFuzzer's time limit runs from the start of seed replay, so a large
   // corpus of slow inputs can leave none of the budget for fuzzing.
   if (row.fuzz_execs === 0) classes.push("replay-only");
@@ -395,6 +431,7 @@ function summary(rows: Row[], top: number, rule: string | null): string {
     const c of [
       "finding",
       "no-report",
+      "unfinished",
       "replay-only",
       "slow",
       "low-valid",
@@ -433,7 +470,12 @@ function summary(rows: Row[], top: number, rule: string | null): string {
     (r) => `${n(r.exec_per_sec)}/s gain ${n(r.edge_gain)}`,
   );
   section(
-    "no-report: the run did not end normally, so counters come from its log",
+    "unfinished: the run did not end normally; counters from its last report",
+    count("unfinished"),
+    (r) => `execs ${n(r.execs)} findings ${n(r.artifacts)}`,
+  );
+  section(
+    "no-report: no report at all, so counters come from its log",
     count("no-report"),
     (r) => `execs ${n(r.execs)} findings ${n(r.artifacts)}`,
   );

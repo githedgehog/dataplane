@@ -25,7 +25,7 @@ slug() {
 declare -r dir="${FUZZ_CAMPAIGN_ROOT}/$(slug "${NEXTEST_BINARY_ID}")/$(slug "${NEXTEST_TEST_NAME}")"
 mkdir -p "${dir}/corpus" "${dir}/artifacts"
 # A local campaign root outlives its runs; drop the last run's records.
-rm -f "${dir}/report.json" "${dir}/minimized" "${dir}/merge.log"
+rm -f "${dir}/report.json" "${dir}/report.json.partial" "${dir}/minimized" "${dir}/merge.log"
 # Keep the original names for the report.
 printf '%s\t%s\n' "${NEXTEST_BINARY_ID}" "${NEXTEST_TEST_NAME}" > "${dir}/id"
 
