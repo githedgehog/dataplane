@@ -533,7 +533,7 @@ checksum = "b1b08cb4ecbb540b940016b0a0f35b7e48ab0cc372ab88150c351de4cc469959"
 [[package]]
 name = "bolero"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-afl",
  "bolero-engine",
@@ -549,7 +549,7 @@ dependencies = [
 [[package]]
 name = "bolero-afl"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-engine",
  "cc",
@@ -558,7 +558,7 @@ dependencies = [
 [[package]]
 name = "bolero-engine"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "anyhow",
  "bolero-generator",
@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "bolero-generator"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-generator-derive",
  "either",
@@ -583,7 +583,7 @@ dependencies = [
 [[package]]
 name = "bolero-generator-derive"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "indexmap",
  "proc-macro-crate",
@@ -595,7 +595,7 @@ dependencies = [
 [[package]]
 name = "bolero-honggfuzz"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-engine",
 ]
@@ -603,7 +603,7 @@ dependencies = [
 [[package]]
 name = "bolero-kani"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-engine",
 ]
@@ -611,7 +611,7 @@ dependencies = [
 [[package]]
 name = "bolero-libafl"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-engine",
  "libafl",
@@ -622,7 +622,7 @@ dependencies = [
 [[package]]
 name = "bolero-libfuzzer"
 version = "0.14.0"
-source = "git+https://github.com/githedgehog/bolero.git?rev=a6c783be5d371da63c5a1ac4836343e2a291047c#a6c783be5d371da63c5a1ac4836343e2a291047c"
+source = "git+https://github.com/githedgehog/bolero.git?rev=9c46b94abc11be1f04e3fef6b8c2937bb1e7e428#9c46b94abc11be1f04e3fef6b8c2937bb1e7e428"
 dependencies = [
  "bolero-engine",
  "cc",
