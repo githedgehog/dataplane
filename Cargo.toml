@@ -605,15 +605,15 @@ left-right = { git = "https://github.com/githedgehog/left-right.git", rev = "8e8
 # The githedgehog fork of bolero, road-tested here before any of it goes upstream: the
 # honggfuzz re-vendor and fixes, afl fixes, and the libafl engine. 0.14.0 is not published.
 # Follows hh/v0.14.0 (see `[workspace.metadata.git-branches]`); all nine `rev`s move together.
-bolero = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-afl = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-engine = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-generator = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-kani = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
-bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "cc8b6b86fb1b81d88b485a07d5f0aaa5ebd32bda" }
+bolero = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-afl = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-engine = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-generator = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-kani = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
+bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "a6c783be5d371da63c5a1ac4836343e2a291047c" }
 # pest pins psm = "=0.1.24", one release before upstream taught psm's build script to skip
 # its assembly under Miri (rust-lang/stacker@4045bf9). Without that, cross-target Miri
 # runs try to assemble the target's .s file with the host toolchain. The psm-0.1.24-miri
