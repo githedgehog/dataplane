@@ -160,7 +160,7 @@ impl FlowFilter {
         let proto = match upper {
             UpperLayerProto::Carried(proto) => proto,
             // Allow unrestricted exposes to match without inferring a transport.
-            UpperLayerProto::NonFirstFragment => NextHeader::FRAGMENT,
+            UpperLayerProto::NonFirstFragment(_) => NextHeader::FRAGMENT,
             UpperLayerProto::Indeterminate => {
                 debug!("{nfi}: Could not determine the upper-layer protocol, dropping packet");
                 packet.done(DoneReason::Malformed);

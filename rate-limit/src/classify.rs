@@ -208,7 +208,7 @@ impl Fields {
         let upper = packet.upper_layer_proto();
         let proto = match upper {
             UpperLayerProto::Carried(proto) => proto,
-            UpperLayerProto::NonFirstFragment => NextHeader::FRAGMENT,
+            UpperLayerProto::NonFirstFragment(_) => NextHeader::FRAGMENT,
             UpperLayerProto::Indeterminate => return None,
         };
         let ports = transport.and_then(|t| t.src_port().zip(t.dst_port()));

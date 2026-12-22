@@ -289,8 +289,9 @@ pub enum NetExt {
 pub enum UpperLayerProto {
     /// The resolved protocol. Supported transport headers must be present.
     Carried(NextHeader),
-    /// A non-first fragment, with no upper-layer header.
-    NonFirstFragment,
+    /// A non-first fragment, with no upper-layer header. The protocol is known for IPv4, and for
+    /// IPv6 unless the fragmented part starts with an extension header.
+    NonFirstFragment(Option<NextHeader>),
     /// Missing IP header, incomplete extension chain, or unparsed transport header.
     Indeterminate,
 }
@@ -301,7 +302,7 @@ impl UpperLayerProto {
     pub fn carried(self) -> Option<NextHeader> {
         match self {
             UpperLayerProto::Carried(proto) => Some(proto),
-            UpperLayerProto::NonFirstFragment | UpperLayerProto::Indeterminate => None,
+            UpperLayerProto::NonFirstFragment(_) | UpperLayerProto::Indeterminate => None,
         }
     }
 }
@@ -1059,11 +1060,6 @@ impl Headers {
     /// Resolve the upper-layer protocol through the parsed extension headers.
     #[must_use]
     pub fn upper_layer_proto(&self) -> UpperLayerProto {
-        // Check first: a non-first fragment carries no upper-layer header.
-        if self.is_non_first_fragment() {
-            return UpperLayerProto::NonFirstFragment;
-        }
-
         let Some(base) = self.net.as_ref() else {
             return UpperLayerProto::Indeterminate;
         };
@@ -1076,6 +1072,16 @@ impl Headers {
             Some(NetExt::Ipv6Auth(h)) => h.next_header(),
             None => base.next_header(),
         };
+
+        // A non-first fragment carries no upper-layer header. Parsing stops at its IPv4 or
+        // Fragment header, so `next` is its protocol, unless an IPv6 one names an extension header.
+        if self.is_non_first_fragment() {
+            let proto = match base {
+                Net::Ipv4(_) => Some(next),
+                Net::Ipv6(_) => Some(next).filter(|n| !n.is_ipv6_extension()),
+            };
+            return UpperLayerProto::NonFirstFragment(proto);
+        }
 
         // Parsing stopped before the end of the extension chain.
         if next.is_ipv6_extension() {
@@ -3447,7 +3453,7 @@ mod fragment_upper_layer_proto {
             let headers = headers_with_fragment(offset, more);
             assert_eq!(
                 headers.upper_layer_proto(),
-                UpperLayerProto::NonFirstFragment,
+                UpperLayerProto::NonFirstFragment(Some(NextHeader::TCP)),
                 "offset {offset} more={more} named a protocol whose header is not present"
             );
         }
@@ -3513,7 +3519,8 @@ mod fragment_upper_layer_proto {
                         if offset == 0 {
                             UpperLayerProto::Carried(NextHeader::TCP)
                         } else {
-                            UpperLayerProto::NonFirstFragment
+                            // The fragmented part starts with Destination Options.
+                            UpperLayerProto::NonFirstFragment(None)
                         },
                         "offset={offset}, more={more}, hop_by_hop={hop_by_hop}"
                     );
@@ -3524,19 +3531,22 @@ mod fragment_upper_layer_proto {
 
     #[test]
     fn a_non_first_ipv4_fragment_is_reported_as_a_fragment() {
-        for (offset, more) in [(1u16, true), (1, false), (185, false)] {
-            let mut headers = Headers::new();
-            let mut ip = Ipv4::default();
-            ip.set_fragment_offset(FragOffset::new(offset).unwrap_or_else(|_| unreachable!()));
-            ip.set_more_fragments(more);
-            ip.set_next_header(NextHeader::UDP);
-            headers.set_net(Some(Net::Ipv4(ip)));
+        // AUTH is an IPv6 extension number, but an IPv4 protocol field still names it.
+        for proto in [NextHeader::UDP, NextHeader::AUTH] {
+            for (offset, more) in [(1u16, true), (1, false), (185, false)] {
+                let mut headers = Headers::new();
+                let mut ip = Ipv4::default();
+                ip.set_fragment_offset(FragOffset::new(offset).unwrap_or_else(|_| unreachable!()));
+                ip.set_more_fragments(more);
+                ip.set_next_header(proto);
+                headers.set_net(Some(Net::Ipv4(ip)));
 
-            assert_eq!(
-                headers.upper_layer_proto(),
-                UpperLayerProto::NonFirstFragment,
-                "IPv4 offset {offset} more={more} was not recognised as a fragment"
-            );
+                assert_eq!(
+                    headers.upper_layer_proto(),
+                    UpperLayerProto::NonFirstFragment(Some(proto)),
+                    "IPv4 offset {offset} more={more} {proto:?} was not recognised as a fragment"
+                );
+            }
         }
     }
 
