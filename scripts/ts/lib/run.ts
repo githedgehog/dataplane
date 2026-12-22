@@ -13,14 +13,31 @@ export const REPO = fileURLToPath(new URL("../../..", import.meta.url)).replace(
   "",
 );
 
+// Use system utilities for options Dax lacks, including `cp -a`.
+const SYSTEM_COMMANDS = [
+  "cat",
+  "cp",
+  "echo",
+  "mkdir",
+  "mv",
+  "printenv",
+  "pwd",
+  "rm",
+  "sleep",
+  "test",
+  "touch",
+  "which",
+] as const;
+
 /**
  * Run in the repository root with stdin at EOF. A nonzero exit throws
  * unless the caller uses `.noThrow()`.
- *
- * Dax implements some commands itself. Use `node:fs` for file operations.
  */
 export const $ = build$({
-  commandBuilder: new CommandBuilder().cwd(REPO).stdin("null"),
+  commandBuilder: SYSTEM_COMMANDS.reduce(
+    (builder, name) => builder.unregisterCommand(name),
+    new CommandBuilder().cwd(REPO).stdin("null"),
+  ),
 });
 
 /** Whether `e` is dax's error for a command that failed. */
