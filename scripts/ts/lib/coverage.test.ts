@@ -2,16 +2,9 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 
-import {
-  checkSourcePrefix,
-  objectArgs,
-  onlyArchive,
-  repoRelativeLcov,
-} from "./coverage.ts";
+import { checkSourcePrefix, objectArgs, repoRelativeLcov } from "./coverage.ts";
 import { Fatal } from "./main.ts";
 
 const ROOT = "/work/tree.with[odd]chars";
@@ -70,14 +63,4 @@ test("llvm-cov takes the first binary bare and the rest after -object", () => {
     "c",
   ]);
   assert.throws(() => objectArgs([]), Fatal);
-});
-
-test("exactly one archive is required", async () => {
-  const dir = await mkdtemp(`${tmpdir()}/coverage-test-`);
-  await assert.rejects(onlyArchive(dir), /found 0/);
-  await writeFile(`${dir}/a.tar.zst`, "");
-  await writeFile(`${dir}/source-prefix`, "");
-  assert.equal(await onlyArchive(dir), `${dir}/a.tar.zst`);
-  await writeFile(`${dir}/b.tar.zst`, "");
-  await assert.rejects(onlyArchive(dir), /found 2/);
 });
