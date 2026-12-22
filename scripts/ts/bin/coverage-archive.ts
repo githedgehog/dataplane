@@ -24,7 +24,6 @@ import {
 import {
   checkSourcePrefix,
   objectArgs,
-  onlyArchive,
   repoRelativeLcov,
 } from "../lib/coverage.ts";
 import { readJson } from "../lib/json.ts";
@@ -32,6 +31,7 @@ import { fatal, runMain } from "../lib/main.ts";
 import {
   BinariesMetadata,
   extractedBinaries,
+  onlyArchive,
   testRootsEnv,
   testTarget,
 } from "../lib/nextest.ts";

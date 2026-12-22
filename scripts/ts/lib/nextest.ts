@@ -4,15 +4,28 @@
 // Running the tests from a Nix-built nextest archive on this machine.
 
 import { existsSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 
 import * as z from "zod";
 
-import { REPO } from "./run.ts";
+import { fatal } from "./main.ts";
+import { nixBuildOutputs } from "./nix.ts";
+import { $, REPO } from "./run.ts";
 import type { Settings } from "./settings.ts";
+import { shellWords } from "./words.ts";
 
 /** The default.nix attribute holding the test archive for `pkg`. */
 export const testTarget = (pkg: string): string =>
   pkg === "tests.all" ? "tests.all" : `tests.pkg.${pkg}`;
+
+/** The one `.tar.zst` archive in `dir`. */
+export const onlyArchive = async (dir: string): Promise<string> => {
+  const archives = (await readdir(dir)).filter((f) => f.endsWith(".tar.zst"));
+  if (archives.length !== 1) {
+    fatal(`expected exactly one archive in ${dir}, found ${archives.length}`);
+  }
+  return `${dir}/${archives[0]}`;
+};
 
 /**
  * The environment `#[n_vm::test]` tests need to find the scratch-container
@@ -59,3 +72,100 @@ export const extractedBinaries = (
       `${extract}/target/${path.startsWith(built) ? path.slice(built.length) : path}`,
   );
 };
+
+/** The archives holding init's VM tests, which boot the gateway image. */
+const GATEWAY_ARCHIVES = new Set(["tests.all", "tests.pkg", "tests.pkg.init"]);
+
+/**
+ * The filters the justfile derives from the `loom` and `shuttle` features,
+ * which select only their concurrency models and so none of init's VM tests.
+ */
+export const MODEL_FILTERS: ReadonlySet<string> = new Set([
+  "shuttle",
+  "::concurrency_model::loom",
+]);
+
+/**
+ * Whether testing `target` needs the gateway image. Coverage skips init's VM
+ * tests, and so do the Loom and Shuttle filters; any other filter may select
+ * them.
+ */
+export const needsGateway = (settings: Settings, target: string): boolean =>
+  !MODEL_FILTERS.has(settings.filter) &&
+  !settings.instrument.includes("coverage") &&
+  GATEWAY_ARCHIVES.has(target);
+
+export interface TestRun {
+  readonly settings: Settings;
+  /** The default.nix attribute holding the archive(s). */
+  readonly target: string;
+  /** Extra arguments for `nix build`. */
+  readonly nixArgs: readonly string[];
+}
+
+/** What `prepareTests` readied. */
+export interface PreparedTests {
+  /** The store paths the archives were built to, one per output. */
+  readonly outputs: readonly string[];
+  /** The environment for nextest. */
+  readonly env: Record<string, string | undefined>;
+}
+
+/**
+ * Builds what `run` needs and readies this machine to run it. Expects `just
+ * setup-roots` to have run.
+ */
+export const prepareTests = async (run: TestRun): Promise<PreparedTests> => {
+  const { settings, target, nixArgs } = run;
+  const outputs = await nixBuildOutputs(settings, target, nixArgs);
+  // Built on its own so its commit tag stays out of the archive, and after
+  // setup-roots has exported the other files to the Docker host.
+  let gateway: string | undefined;
+  if (needsGateway(settings, target)) {
+    const [built] = await nixBuildOutputs(settings, "gateway-rootfs", nixArgs);
+    gateway = built ?? fatal("gateway-rootfs built nothing");
+    if (settings.nVmHostShare !== "") {
+      await $`just ${`n_vm_host_share=${settings.nVmHostShare}`} export-scratch-roots ${gateway}`;
+    }
+  }
+  // trybuild runs Cargo offline. Populate the cache that Nix skips.
+  await $`cargo fetch --locked`;
+  return {
+    outputs,
+    env: {
+      ...testRootsEnv(settings),
+      // Unset rather than left to a previous run's results/gateway-rootfs.
+      DATAPLANE_TEST_GATEWAY_ROOTFS: gateway,
+    },
+  };
+};
+
+/** The `.tar.zst` test archives in `outputs`, in order. */
+export const archivesIn = async (
+  outputs: readonly string[],
+): Promise<string[]> => {
+  const archives: string[] = [];
+  for (const output of outputs) {
+    for (const file of (await readdir(output)).sort()) {
+      if (file.endsWith(".tar.zst")) {
+        archives.push(`${output}/${file}`);
+      }
+    }
+  }
+  return archives;
+};
+
+/**
+ * Run nextest with the parsed filter and return its exit status.
+ * Allow empty runs because some platforms ignore every test in an archive.
+ */
+export const runArchive = async (
+  archive: string,
+  filter: string,
+  env: Record<string, string | undefined>,
+): Promise<number> =>
+  (
+    await $`cargo nextest run --archive-file ${archive} --workspace-remap ${REPO} --no-tests pass ${shellWords(filter)}`
+      .env(env)
+      .noThrow()
+  ).code;
