@@ -28,17 +28,38 @@ Use a `function` declaration only where an arrow function cannot express the def
 
 ## Reading other tools' output
 
-Describe JSON from other tools, such as duvet or nextest, with a [zod](https://zod.dev) schema and read it with `readJson` or `parseJson` from `lib/json.ts`.
+Describe JSON from other tools, such as duvet or nextest, with a [zod] schema and read it with `readJson` or `parseJson` from `lib/json.ts`.
 Take the type from the schema with `z.infer` instead of writing it separately.
 A change in the tool's output then fails with the path to the field that changed instead of producing a wrong report.
 
 Describe only the fields the script reads; zod drops the others.
 Put a schema in `lib/` when more than one script reads the same data.
 
+## Settings
+
+Recipes hand the justfile's settings over as flags from one variable, `_ts_settings`:
+
+```just
+build target *args: _ts
+    {{ _node }} scripts/ts/bin/build.ts {{ _ts_settings }} -- {{ quote(target) }} {{ args }}
+```
+
+`scripts/ts/lib/settings.ts` parses and validates them, so a typo such as `profile=relase` fails before anything runs.
+To run a step with one setting changed, call its function with `{ ...settings, instrument: ["coverage"] }` rather than running `just` again:
+a nested `just` gets only the settings passed to it by hand.
+
+While bash recipes remain, the justfile computes the derived settings (`libc`, `kernel`, the tag) and passes them in, so that logic is not written twice.
+
 ## Tests
 
-Put tests beside the module in `name.test.ts` using `node:test` and `node:assert`.
-`just lint-ts` also runs `node --test` and `prettier --check`.
+Put tests beside the module, as `name.test.ts`, using `node:test` and `node:assert`.
+Prefer [property-based tests], with [fast-check].
+`fc.assert` returns a promise: `await` it, or a failing property is reported only after its test has passed.
+`just lint-ts` runs the tests with `node --test`, along with `tsc` and `prettier --check`.
+
+[fast-check]: https://fast-check.dev/
+[property-based tests]: ./property-testing.md
+[zod]: https://zod.dev
 
 ## npm packages
 
