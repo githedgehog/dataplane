@@ -104,8 +104,8 @@ done
 # The guest kernels, which npins cannot discover releases of on its own: scripts/ts/lib/pins.ts picks each version from
 # an upstream index and checks what it pins against the digest upstream publishes.
 # - linux-fancy, built from kernel.org source: the newest release of one longterm series.
-node scripts/ts/bin/pins.ts linux
+just pin-kernels linux
 # - The Flatcar kernel and PXE image the `flatcar` kernel profile boots: the newest stable release.
-node scripts/ts/bin/pins.ts flatcar
+just pin-kernels flatcar
 # - The Ubuntu kernel the `ubuntu` kernel profile boots: the newest generic kernel in one suite.
-node scripts/ts/bin/pins.ts ubuntu
+just pin-kernels ubuntu

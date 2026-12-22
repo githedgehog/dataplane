@@ -5,17 +5,26 @@
 // indexes and freeze verified pins so `npins update` leaves them alone.
 
 import { createHash } from "node:crypto";
-import { copyFile, cp, mkdtemp, open, rename, rm } from "node:fs/promises";
+import {
+  copyFile,
+  cp,
+  mkdtemp,
+  open,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import * as z from "zod";
 
+import { updateDocHeaders } from "./doc-headers.ts";
 import { readJson, validate } from "./json.ts";
 import { fatal } from "./main.ts";
 import { npinsDirectory, sourcesJson } from "./npins.ts";
-import { $ } from "./run.ts";
+import { $, REPO } from "./run.ts";
 
 /**
  * Orders version strings with runs of digits compared as numbers, so
@@ -395,3 +404,48 @@ export const KERNELS = {
   flatcar: pinFlatcar,
   ubuntu: pinUbuntu,
 } as const;
+
+// --- opengrep ----------------------------------------------------------------------
+
+const OpengrepSources = z.object({
+  pins: z.object({ opengrep: z.object({ version: z.string() }) }),
+});
+
+/** Where the opengrep binary's content hash is kept, from the repository root. */
+const OPENGREP_HASH = "nix/pkgs/opengrep/binary.sri";
+
+/** The opengrep release binary for release tag `version`. */
+export const opengrepUrl = (version: string): string =>
+  `https://github.com/opengrep/opengrep/releases/download/${version}/opengrep_manylinux_x86`;
+
+/**
+ * The npins tag identifies the Opengrep release. Hash the binary separately
+ * because npins expects a tarball.
+ */
+export const updateOpengrepHash = async (): Promise<void> => {
+  const { version } = (await readJson(OpengrepSources, sourcesJson())).pins
+    .opengrep;
+  const hash =
+    await $`nix-prefetch-url --type sha256 ${opengrepUrl(version)}`.text();
+  const sri =
+    await $`nix hash convert --hash-algo sha256 --to sri ${hash}`.text();
+  await writeFile(join(REPO, OPENGREP_HASH), `${sri}\n`);
+};
+
+// --- everything ----------------------------------------------------------------------
+
+/** Refresh pins before regenerating the header that embeds their versions. */
+export const bumpPins = async (): Promise<void> => {
+  const steps: readonly (readonly [string, () => PromiseLike<unknown>])[] = [
+    ["npins update", () => $`npins update`],
+    ["opengrep binary hash", updateOpengrepHash],
+    ...Object.entries(KERNELS).map(
+      ([name, pin]) => [`${name} kernel`, pin] as const,
+    ),
+    ["rustdoc header", updateDocHeaders],
+  ];
+  for (const [what, step] of steps) {
+    console.log(`bump-pins: ${what}`);
+    await step();
+  }
+};
