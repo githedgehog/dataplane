@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail;
           git config user.name "github-actions[bot]"
           git config user.email "<224724778+hedgehog-dataplane-update[bot]@users.noreply.github.com>"
-          bash scripts/bump.sh
+          just bump-pins
           if ! git diff --quiet; then
               git add -u
               git commit -sm "bump(nix)!: nix pins"
