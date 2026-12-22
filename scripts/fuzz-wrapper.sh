@@ -6,7 +6,7 @@
 # properties time out replaying other tests' inputs before fuzzing starts.
 #
 # Create a separate corpus for each test because libFuzzer needs the
-# directory at startup. The recipe cleans up unused logs afterward.
+# directory at startup. `just fuzz-archive` cleans up unused logs afterward.
 
 set -euo pipefail
 
@@ -16,7 +16,8 @@ set -euo pipefail
 : "${NEXTEST_BINARY_ID:?set by nextest for each test}"
 : "${NEXTEST_TEST_NAME:?set by nextest for each test}"
 
-# Match the directory names used by calibration and pruning in the justfile.
+# Match the directory names in scripts/ts/lib/fuzz.ts (`slug`), which
+# calibration and pruning use.
 slug() {
     printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
 }
@@ -45,7 +46,8 @@ if [ -n "${FUZZ_CALIBRATED:-}" ]; then
 fi
 printf '%s\t%s\n' "${budget}" "${reason}" > "${dir}/budget"
 
-# Bolero splits on spaces. The recipe checks the root and slug handles the rest.
+# Bolero splits on spaces. `just fuzz-archive` checks the root and slug
+# handles the rest.
 export BOLERO_LIBFUZZER_ARGS="${FUZZ_LIBFUZZER_FLAGS} -max_total_time=${budget} -artifact_prefix=${dir}/artifacts/ ${dir}/corpus"
 
 # Libtest's 60-second warning can inflate process-wide coverage.

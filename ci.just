@@ -98,66 +98,15 @@ fuzz_calibration_file := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-c
 
 # Use only statistics written during this campaign.
 [doc("Keep this campaign's statistics as the next campaigns' calibration")]
-[script]
 fuzz-calibrate:
-    declare -r stats="{{ fuzz_campaign }}/stats.jsonl"
-    declare -r marker="{{ fuzz_campaign }}/.started"
-    if [ ! -s "${stats}" ] || [ ! "${stats}" -nt "${marker}" ]; then
-      >&2 echo "::error::no statistics from this campaign (${stats}); not calibrating"
-      exit 1
-    fi
-    mkdir -p "$(dirname "{{ fuzz_calibration_file }}")"
-    cp "${stats}" "{{ fuzz_calibration_file }}"
-    echo "calibration: $(wc -l < "{{ fuzz_calibration_file }}") properties -> {{ fuzz_calibration_file }}"
+    just fuzz-calibrate "{{ fuzz_campaign }}" "{{ fuzz_calibration_file }}"
 
 # Prune against the archive's test list so interrupted campaigns keep
 # inputs for tests they never reached. Require a fresh list and at least
 # one new stderr.log before deleting anything.
 [doc("Drop corpora of tests the archive no longer holds, before caching the rest")]
-[script]
 fuzz-prune:
-    declare -r root="{{ fuzz_campaign }}"
-    declare -r marker="${root}/.started"
-    declare -r tests="${root}/.tests"
-    if [ ! -e "${marker}" ]; then
-      >&2 echo "::error::${marker} is missing; no campaign started here"
-      exit 1
-    fi
-    if [ ! "${tests}" -nt "${marker}" ] || [ ! -s "${tests}" ]; then
-      >&2 echo "::error::no test list from this campaign (${tests}); not caching its corpus"
-      exit 1
-    fi
-    declare -A known=()
-    while IFS= read -r rel; do
-      known["${rel}"]=1
-    done < "${tests}"
-    declare -i ran=0
-    declare -a gone=()
-    for dir in "${root}"/*/*/; do
-      dir="${dir%/}"
-      [ -d "${dir}/corpus" ] || continue
-      if [ "${dir}/stderr.log" -nt "${marker}" ]; then
-        ran+=1
-      fi
-      if [ -z "${known["${dir#"${root}"/}"]:-}" ]; then
-        gone+=("${dir}")
-      fi
-    done
-    if [ "${ran}" -eq 0 ]; then
-      >&2 echo "::error::no property ran this campaign; not caching its corpus"
-      exit 1
-    fi
-    if [ "${#gone[@]}" -gt 0 ]; then
-      rm -r -- "${gone[@]}"
-    fi
-    declare -r corpora="$(find "${root}" -mindepth 3 -maxdepth 3 -type d -name corpus ! -empty | wc -l)"
-    declare -r inputs="$(find "${root}" -path '*/corpus/*' -type f | wc -l)"
-    declare -r bytes="$(find "${root}" -path '*/corpus/*' -type f -printf '%s\n' | awk '{ s += $1 } END { print s + 0 }')"
-    declare -r summary="fuzz corpus: ${corpora} corpora, ${inputs} inputs, $(( bytes / 1048576 )) MiB; ${ran} tests ran; dropped ${#gone[@]} the archive no longer holds"
-    echo "${summary}"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf '%s\n' "${summary}" >> "${GITHUB_STEP_SUMMARY}"
-    fi
+    just fuzz-prune "{{ fuzz_campaign }}"
 
 # Optimized fuzz builds let schedule explorers cover more interleavings.
 shuttle profile="checked":
