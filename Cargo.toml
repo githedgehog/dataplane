@@ -338,6 +338,7 @@ dplane-rpc = "hh-master-10.7"
 ethtool2 = "main"
 fixin = "main"
 left-right = "hh/shuttle"
+parking_lot = "hh/core-0.9.12-futex-fix"
 rtnetlink = "hh/tc-actions5"
 stacker = "psm-0.1.24-miri"
 
@@ -619,3 +620,12 @@ bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "4
 # runs try to assemble the target's .s file with the host toolchain. The psm-0.1.24-miri
 # branch is 0.1.24 plus that backport; drop this once pest relaxes the pin.
 psm = { git = "https://github.com/githedgehog/stacker.git", rev = "d6ac3abdb7d902e957e9f78232cc11323e3d4137" }
+# parking_lot_core 0.9.12 passes `&AtomicI32` to the variadic futex syscall where `*mut u32`
+# belongs, which Miri (nightly >= 2026-09-10, rust-lang/rust#161734) rejects as UB whenever a
+# contended dashmap shard parks. Upstream fixed it in Amanieu/parking_lot#539 but released the
+# fix only as 0.10, which dashmap 6 and parking_lot 0.12 (crossterm, serial_test) cannot take.
+# This rev is the #539 merge commit, unmodified upstream and still versioned 0.9.12, so it
+# satisfies their `^0.9` requirements. The 0.10 copy used by parking_lot 0.13 is unaffected.
+# Drop once dashmap releases parking_lot_core 0.10 support (xacrimon/dashmap#374) or a 0.9.x
+# with the fix ships.
+parking_lot_core = { git = "https://github.com/githedgehog/parking_lot.git", rev = "093e28ed23e91267c4a2b4f67d6cc908d0392c78" }
