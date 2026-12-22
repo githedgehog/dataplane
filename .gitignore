@@ -24,6 +24,8 @@ sysroot
 devroot
 testroot
 vmroot
+# `just node-modules` links it to the Nix-built packages.
+/scripts/ts/node_modules
 
 # n-vm host share (see `n_vm_host_share` in the justfile)
 .n-vm-share

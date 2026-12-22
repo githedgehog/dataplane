@@ -1,10 +1,19 @@
-#!/usr/bin/env -S deno run --allow-read --allow-run --allow-write
+#!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+
+import { $, REPO } from "./lib/run.ts";
+
+/** Runs `cmd` in the repository with `env` added, capturing its output. */
+const run = (
+  cmd: string,
+  args: readonly string[],
+  env: Record<string, string> = {},
+) => $`${cmd} ${args}`.env(env).quiet().noThrow();
 
 const join = (...parts: string[]) => parts.join("/").replaceAll(/\/+/g, "/");
-const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 
 const IMPLEMENTATION = "CITATION";
 const TEST = "TEST";
@@ -66,11 +75,11 @@ const ACCEPTED: Accepted[] = [
   },
 ];
 
-function stableName(mutant: string): string {
+const stableName = (mutant: string): string => {
   const match = MUTANT_LINE.exec(mutant);
   if (!match) return mutant;
   return `${match[1]}: ${mutant.slice(match[0].length)}`;
-}
+};
 
 interface Region {
   path: string;
@@ -108,39 +117,21 @@ interface Report {
   statuses: Record<string, Status>;
 }
 
-async function run(
-  cmd: string,
-  args: string[],
-  env: Record<string, string> = {},
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  const output = await new Deno.Command(cmd, {
-    args,
-    cwd: REPO,
-    env,
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  const decode = (b: Uint8Array) => new TextDecoder().decode(b);
-  return {
-    code: output.code,
-    stdout: decode(output.stdout),
-    stderr: decode(output.stderr),
-  };
-}
+const readText = (path: string) => readFile(path, "utf8");
 
-async function lineCounts(
+const lineCounts = async (
   pkg: string,
   tests: string[],
   paths: string[],
   outDir: string,
   sharedTarget: string,
-): Promise<Map<string, number> | null> {
+): Promise<Map<string, number> | null> => {
   const env = {
     LLVM_COV: join(REPO, "devroot", "bin", "llvm-cov"),
     LLVM_PROFDATA: join(REPO, "devroot", "bin", "llvm-profdata"),
     CARGO_TARGET_DIR: sharedTarget,
   };
-  await Deno.mkdir(outDir, { recursive: true });
+  await mkdir(outDir, { recursive: true });
 
   const step = async (args: string[]) => {
     const { code, stderr } = await run("cargo", args, env);
@@ -154,8 +145,8 @@ async function lineCounts(
 
   const jsonPath = join(outDir, "coverage.json");
   const ok =
-    await step(["llvm-cov", "clean", "--workspace", "--profraw-only"]) &&
-    await step([
+    (await step(["llvm-cov", "clean", "--workspace", "--profraw-only"])) &&
+    (await step([
       "llvm-cov",
       "--no-report",
       "--branch",
@@ -164,14 +155,14 @@ async function lineCounts(
       pkg,
       "-E",
       testFilterset(tests),
-    ]) &&
-    await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]);
+    ])) &&
+    (await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]));
   if (!ok) return null;
 
   const counts = new Map<string, number>();
   let report;
   try {
-    report = JSON.parse(await Deno.readTextFile(jsonPath));
+    report = JSON.parse(await readText(jsonPath));
   } catch (e) {
     console.log(`    warning: coverage report unreadable: ${e}`);
     return null;
@@ -186,22 +177,24 @@ async function lineCounts(
     }
   }
   return counts;
-}
+};
 
-async function duvetReport(jsonPath: string): Promise<Report> {
+const duvetReport = async (jsonPath: string): Promise<Report> => {
   const { code } = await run("duvet", ["report", "--json", jsonPath]);
   if (code !== 0) throw new Error("duvet report failed");
-  return JSON.parse(await Deno.readTextFile(jsonPath));
-}
+  return JSON.parse(await readText(jsonPath));
+};
 
-function skipCitationBlock(lines: string[], start: number): number {
+const skipCitationBlock = (lines: string[], start: number): number => {
   let i = start;
   while (i < lines.length) {
     const line = lines[i];
     const stripped = line.trim();
     if (
-      stripped === "" || CITATION_LINE.test(line) ||
-      stripped.startsWith("//") || ATTRIBUTE_LINE.test(line)
+      stripped === "" ||
+      CITATION_LINE.test(line) ||
+      stripped.startsWith("//") ||
+      ATTRIBUTE_LINE.test(line)
     ) {
       i += 1;
       continue;
@@ -209,9 +202,9 @@ function skipCitationBlock(lines: string[], start: number): number {
     break;
   }
   return i;
-}
+};
 
-function itemExtent(lines: string[], start: number): number {
+const itemExtent = (lines: string[], start: number): number => {
   let depth = 0;
   let opened = false;
   let i = start;
@@ -225,43 +218,46 @@ function itemExtent(lines: string[], start: number): number {
     if (!opened && code.trimEnd().endsWith(";")) return i;
   }
   return i;
-}
+};
 
-async function readLines(path: string): Promise<string[]> {
-  return (await Deno.readTextFile(path)).split("\n");
-}
+const readLines = async (path: string): Promise<string[]> => {
+  return (await readText(path)).split("\n");
+};
 
-async function implementationRegion(
+const implementationRegion = async (
   source: string,
   line: number,
-): Promise<Region> {
+): Promise<Region> => {
   const lines = await readLines(join(REPO, source));
   const start = skipCitationBlock(lines, line - 1);
   return { path: source, start: start + 1, end: itemExtent(lines, start) + 1 };
-}
+};
 
-async function testName(
+const testName = async (
   source: string,
   line: number,
-): Promise<[string, Region]> {
+): Promise<[string, Region]> => {
   const lines = await readLines(join(REPO, source));
   const start = skipCitationBlock(lines, line - 1);
   for (let i = start; i < Math.min(start + 5, lines.length); i += 1) {
     const match = FN_LINE.exec(lines[i]);
     if (match) {
-      return [match[1], {
-        path: source,
-        start: i + 1,
-        end: itemExtent(lines, i) + 1,
-      }];
+      return [
+        match[1],
+        {
+          path: source,
+          start: i + 1,
+          end: itemExtent(lines, i) + 1,
+        },
+      ];
     }
   }
   throw new Error(
     `${source}:${line}: a type=test citation does not precede a function`,
   );
-}
+};
 
-async function collect(report: Report): Promise<Triple[]> {
+const collect = async (report: Report): Promise<Triple[]> => {
   const triples: Triple[] = [];
   for (const [index, status] of Object.entries(report.statuses)) {
     if (status.citation === undefined || status.test === undefined) continue;
@@ -292,19 +288,19 @@ async function collect(report: Report): Promise<Triple[]> {
     }
   }
   return triples;
-}
+};
 
-async function packageOf(path: string): Promise<string> {
+const packageOf = async (path: string): Promise<string> => {
   const manifest = join(REPO, path.split("/")[0], "Cargo.toml");
-  for (const line of (await Deno.readTextFile(manifest)).split("\n")) {
+  for (const line of (await readText(manifest)).split("\n")) {
     if (line.startsWith("name")) {
       return line.split("=")[1].trim().replaceAll('"', "");
     }
   }
   throw new Error(`${manifest}: no package name`);
-}
+};
 
-function mutantFilter(regions: Region[]): string {
+const mutantFilter = (regions: Region[]): string => {
   const byFile = new Map<string, Set<number>>();
   for (const region of regions) {
     const lines = byFile.get(region.path) ?? new Set<number>();
@@ -316,31 +312,31 @@ function mutantFilter(regions: Region[]): string {
     return `${escaped}:(${[...lines].sort((a, b) => a - b).join("|")}):`;
   });
   return `^(?:${parts.join("|")})`;
-}
+};
 
-function selectRegions(mutants: string[], regions: Region[]): string[] {
+const selectRegions = (mutants: string[], regions: Region[]): string[] => {
   return mutants.filter((mutant) => {
     const match = MUTANT_LINE.exec(mutant);
     if (!match) return false;
     const [, path, line] = match;
-    return regions.some((r) =>
-      r.path === path && r.start <= Number(line) && Number(line) < r.end
+    return regions.some(
+      (r) => r.path === path && r.start <= Number(line) && Number(line) < r.end,
     );
   });
-}
+};
 
-function testFilterset(tests: string[]): string {
+const testFilterset = (tests: string[]): string => {
   return tests.map((name) => `test(/(^|::)${name}$/)`).join(" + ");
-}
+};
 
 interface Suite {
   testcases?: Record<string, { "filter-match"?: { status?: string } }>;
 }
 
-async function missingTests(
+const missingTests = async (
   pkg: string,
   tests: string[],
-): Promise<string[] | null> {
+): Promise<string[] | null> => {
   const { code, stdout } = await run("cargo", [
     "nextest",
     "list",
@@ -364,10 +360,11 @@ async function missingTests(
       if (testcase["filter-match"]?.status === "matches") selected.push(name);
     }
   }
-  return tests.filter((name) =>
-    !selected.some((full) => full === name || full.endsWith(`::${name}`))
+  return tests.filter(
+    (name) =>
+      !selected.some((full) => full === name || full.endsWith(`::${name}`)),
   );
-}
+};
 
 const TERMINAL = new Set([
   "CaughtMutant",
@@ -383,16 +380,14 @@ interface Outcome {
   summary: string;
 }
 
-async function auditMutants(
+const auditMutants = async (
   outDir: string,
   code: number,
   tests: string[],
-): Promise<Result | null> {
+): Promise<Result | null> => {
   const readJson = async (name: string) => {
     try {
-      return JSON.parse(
-        await Deno.readTextFile(join(outDir, "mutants.out", name)),
-      );
+      return JSON.parse(await readText(join(outDir, "mutants.out", name)));
     } catch {
       return null;
     }
@@ -402,8 +397,7 @@ async function auditMutants(
   if (!outcomes || !Array.isArray(generated)) {
     return {
       outcome: "error",
-      detail:
-        `cargo mutants exited ${code} without writing a readable mutants.out; nothing was measured`,
+      detail: `cargo mutants exited ${code} without writing a readable mutants.out; nothing was measured`,
     };
   }
   const all: Outcome[] = outcomes.outcomes ?? [];
@@ -411,44 +405,41 @@ async function auditMutants(
   if (!baseline) {
     return {
       outcome: "error",
-      detail:
-        `cargo mutants exited ${code} without recording a baseline; nothing was measured`,
+      detail: `cargo mutants exited ${code} without recording a baseline; nothing was measured`,
     };
   }
   if (baseline.summary !== "Success") {
     return {
       outcome: "failing",
-      detail: `${
-        tests.join(", ")
-      } do not pass against unmutated code (baseline ${baseline.summary}); no mutant says anything until they do`,
+      detail: `${tests.join(
+        ", ",
+      )} do not pass against unmutated code (baseline ${baseline.summary}); no mutant says anything until they do`,
     };
   }
   const tested = all.filter((o) => o.scenario !== "Baseline");
   if (tested.length !== generated.length) {
     return {
       outcome: "error",
-      detail:
-        `cargo mutants exited ${code} having tested ${tested.length} of the ${generated.length} mutants it generated; the buckets are a partial run`,
+      detail: `cargo mutants exited ${code} having tested ${tested.length} of the ${generated.length} mutants it generated; the buckets are a partial run`,
     };
   }
   const unclassified = tested.filter((o) => !TERMINAL.has(o.summary));
   if (unclassified.length) {
     return {
       outcome: "error",
-      detail: `cargo mutants left ${unclassified.length} mutants in ${
-        [...new Set(unclassified.map((o) => o.summary))].join(", ")
-      }, which is not a result this tool knows how to read`,
+      detail: `cargo mutants left ${unclassified.length} mutants in ${[
+        ...new Set(unclassified.map((o) => o.summary)),
+      ].join(", ")}, which is not a result this tool knows how to read`,
     };
   }
   if (!COMPLETED.has(code)) {
     return {
       outcome: "error",
-      detail:
-        `cargo mutants exited ${code}, which does not mean a completed run; the buckets are not evidence`,
+      detail: `cargo mutants exited ${code}, which does not mean a completed run; the buckets are not evidence`,
     };
   }
   return null;
-}
+};
 
 interface Result {
   outcome:
@@ -470,12 +461,12 @@ interface Result {
   timeout?: string[];
 }
 
-async function runTriple(
+const runTriple = async (
   triple: Triple,
   output: string,
   jobs: number,
   used: Set<Accepted>,
-): Promise<Result> {
+): Promise<Result> => {
   const pkg = await packageOf(triple.implementations[0].path);
   const testPackages = new Set(
     await Promise.all(triple.testSites.map((s) => packageOf(s.path))),
@@ -483,17 +474,16 @@ async function runTriple(
   if (testPackages.size !== 1 || !testPackages.has(pkg)) {
     return {
       outcome: "unsupported",
-      detail: `implementation in ${pkg}, tests in ${
-        [...testPackages].join(", ")
-      }`,
+      detail: `implementation in ${pkg}, tests in ${[...testPackages].join(
+        ", ",
+      )}`,
     };
   }
   const missing = await missingTests(pkg, triple.tests);
   if (missing === null) {
     return {
       outcome: "error",
-      detail:
-        `cargo nextest list failed for ${pkg}; the citation was not checked`,
+      detail: `cargo nextest list failed for ${pkg}; the citation was not checked`,
     };
   }
   if (missing.length) {
@@ -517,16 +507,16 @@ async function runTriple(
     Array.from(
       { length: r.end - r.start },
       (_, i) => `${r.path}:${r.start + i}`,
-    )
+    ),
   );
   const executable = regionLines.filter((key) => counts?.has(key));
   const executed = executable.filter((key) => (counts?.get(key) ?? 0) > 0);
   if (counts && executable.length && !executed.length) {
     return {
       outcome: "uncovered",
-      detail: `${triple.tests.join(", ")} never executes ${
-        triple.implementations.map(showRegion).join(", ")
-      }; the citation cannot be testing this requirement`,
+      detail: `${triple.tests.join(", ")} never executes ${triple.implementations
+        .map(showRegion)
+        .join(", ")}; the citation cannot be testing this requirement`,
     };
   }
   const mutation = await run("cargo", [
@@ -554,7 +544,7 @@ async function runTriple(
     const path = join(outDir, "mutants.out", `${name}.txt`);
     let text: string;
     try {
-      text = await Deno.readTextFile(path);
+      text = await readText(path);
     } catch {
       return [];
     }
@@ -570,9 +560,10 @@ async function runTriple(
 
   const accepted: Accepted[] = [];
   const missed = survived.filter((mutant) => {
-    const entry = ACCEPTED.find((a) =>
-      a.requirement === `${triple.spec}#${triple.section}` &&
-      a.mutant === stableName(mutant)
+    const entry = ACCEPTED.find(
+      (a) =>
+        a.requirement === `${triple.spec}#${triple.section}` &&
+        a.mutant === stableName(mutant),
     );
     if (entry) {
       accepted.push(entry);
@@ -582,14 +573,15 @@ async function runTriple(
     return true;
   });
   if (!caught.length && !missed.length && !accepted.length) {
-    const why = unviable.length || timeout.length
-      ? `${unviable.length} unviable and ${timeout.length} timed out, so none could be tested`
-      : "generated no mutants";
+    const why =
+      unviable.length || timeout.length
+        ? `${unviable.length} unviable and ${timeout.length} timed out, so none could be tested`
+        : "generated no mutants";
     return {
       outcome: "no-mutants",
-      detail: `the cited region ${
-        triple.implementations.map(showRegion).join(", ")
-      } ${why}; the citation cannot be checked this way`,
+      detail: `the cited region ${triple.implementations
+        .map(showRegion)
+        .join(", ")} ${why}; the citation cannot be checked this way`,
       unviable,
       timeout,
     };
@@ -608,7 +600,7 @@ async function runTriple(
     unviable,
     timeout,
   };
-}
+};
 
 interface Recorded {
   index: string;
@@ -627,7 +619,7 @@ interface Recorded {
   timeout: number;
 }
 
-function parseArgs(argv: string[]) {
+const parseArgs = (argv: string[]) => {
   const args = {
     list: false,
     help: false,
@@ -671,16 +663,16 @@ function parseArgs(argv: string[]) {
     }
   }
   return args;
-}
+};
 
-async function main(): Promise<number> {
-  const args = parseArgs(Deno.args);
+const main = async (): Promise<number> => {
+  const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
       "usage: spec-interlock.ts [--list] [--only <requirement>]... [--jobs N]",
     );
     console.log(
-      "  [--results <path>] records the verdicts as JSON for scripts/duvet-summary.ts",
+      "  [--results <path>] records the verdicts as JSON for scripts/ts/duvet-summary.ts",
     );
     console.log(
       "  results and the instrumented build are kept under target/spec-interlock; the build is",
@@ -695,14 +687,14 @@ async function main(): Promise<number> {
   let triples = await collect(report);
   if (args.only.length) {
     triples = triples.filter((t) => args.only.includes(t.index));
-    const unmatched = args.only.filter((id) =>
-      !triples.some((t) => t.index === id)
+    const unmatched = args.only.filter(
+      (id) => !triples.some((t) => t.index === id),
     );
     if (unmatched.length) {
       console.error(
-        `error: no requirement carrying both citations is numbered ${
-          unmatched.join(", ")
-        }; \`--list\` prints the numbers`,
+        `error: no requirement carrying both citations is numbered ${unmatched.join(
+          ", ",
+        )}; \`--list\` prints the numbers`,
       );
       return 1;
     }
@@ -736,7 +728,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  await Deno.mkdir(args.output, { recursive: true });
+  await mkdir(args.output, { recursive: true });
   const used = new Set<Accepted>();
   const recorded: Recorded[] = [];
   let failures = 0;
@@ -763,9 +755,9 @@ async function main(): Promise<number> {
     } else if (result.outcome === "decorative") {
       failures += 1;
       console.log(
-        `    DECORATIVE: ${result.missed!.length} mutants survive ${
-          triple.tests.join(", ")
-        }`,
+        `    DECORATIVE: ${result.missed!.length} mutants survive ${triple.tests.join(
+          ", ",
+        )}`,
       );
       if (result.unreached?.length) {
         console.log(
@@ -793,8 +785,8 @@ async function main(): Promise<number> {
       failures += 1;
       console.log(`    ${result.outcome.toUpperCase()}: ${result.detail}`);
     }
-    const skipped = (result.unviable?.length ?? 0) +
-      (result.timeout?.length ?? 0);
+    const skipped =
+      (result.unviable?.length ?? 0) + (result.timeout?.length ?? 0);
     if (skipped && result.outcome !== "no-mutants") {
       console.log(
         `    (${skipped} unviable or timed out, not counted either way)`,
@@ -838,7 +830,7 @@ async function main(): Promise<number> {
   }
 
   if (args.results) {
-    await Deno.writeTextFile(
+    await writeFile(
       args.results,
       `${JSON.stringify({ requirements: recorded }, null, 2)}\n`,
     );
@@ -851,6 +843,6 @@ async function main(): Promise<number> {
     }/${triples.length} requirements hold their citations`,
   );
   return failures ? 1 : 0;
-}
+};
 
-if (import.meta.main) Deno.exit(await main());
+process.exitCode = await main();

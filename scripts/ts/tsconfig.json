@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true,
+    // Reject syntax that requires JavaScript generation.
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    // Node needs the extension on relative imports (`./lib/run.ts`).
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

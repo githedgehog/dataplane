@@ -411,6 +411,13 @@ jobs:
         with:
           recipe: "nixfmt"
 
+      - name: "lint-ts"
+        id: "lint-ts"
+        continue-on-error: true
+        uses: *just
+        with:
+          recipe: "lint-ts"
+
       - name: "check-lint-wiring"
         id: "check-lint-wiring"
         continue-on-error: true
@@ -474,6 +481,7 @@ jobs:
             actionlint=${{ steps.actionlint.outcome }}
             markdownlint=${{ steps.markdownlint.outcome }}
             nixfmt=${{ steps.nixfmt.outcome }}
+            lint-ts=${{ steps.lint-ts.outcome }}
             check-lint-wiring=${{ steps.check-lint-wiring.outcome }}
             check-push-filter=${{ steps.check-push-filter.outcome }}
             check-deps-reuse=${{ steps.check-deps-reuse.outcome }}

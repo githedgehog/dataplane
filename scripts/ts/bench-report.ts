@@ -1,13 +1,17 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
+import { readFileSync } from "node:fs";
 
 type Metric = { Int: number } | { Float: number };
 
-type Metrics = { Both: [Metric, Metric] } | { Left: Metric } | {
-  Right: Metric;
-};
+type Metrics =
+  | { Both: [Metric, Metric] }
+  | { Left: Metric }
+  | {
+      Right: Metric;
+    };
 
 interface Record_ {
   id: string | null;
@@ -40,9 +44,9 @@ const HEADLINE: Record<string, string[]> = {
   Massif: ["PeakBytes"],
 };
 
-function value(m: Metric): number {
+const value = (m: Metric): number => {
   return "Int" in m ? m.Int : m.Float;
-}
+};
 
 interface Row {
   bench: string;
@@ -53,7 +57,7 @@ interface Row {
   pct: number | null;
 }
 
-function rows(records: Record_[]): Row[] {
+const rows = (records: Record_[]): Row[] => {
   const out: Row[] = [];
   for (const rec of records) {
     const bench = rec.id ? `${rec.function_name} ${rec.id}` : rec.function_name;
@@ -67,33 +71,35 @@ function rows(records: Record_[]): Row[] {
         const m = entry.metrics;
         // Both: [new, baseline]; Left: new only; Right: baseline only.
         // Baseline-only rows currently appear in the "after" column.
-        const now = "Both" in m
-          ? value(m.Both[0])
-          : "Left" in m
-          ? value(m.Left)
-          : value(m.Right);
+        const now =
+          "Both" in m
+            ? value(m.Both[0])
+            : "Left" in m
+              ? value(m.Left)
+              : value(m.Right);
         const before = "Both" in m ? value(m.Both[1]) : null;
-        const pct = before === null || before === 0
-          ? null
-          : ((now - before) / before) * 100;
+        const pct =
+          before === null || before === 0
+            ? null
+            : ((now - before) / before) * 100;
         out.push({ bench, tool: profile.tool, metric, now, before, pct });
       }
     }
   }
   return out;
-}
+};
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 const pct = (p: number | null) =>
   p === null ? "—" : `${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
 
-function bar(p: number | null, worst: number): string {
+const bar = (p: number | null, worst: number): string => {
   if (p === null || worst === 0 || Math.abs(p) < 0.005) return "";
   const width = Math.min(10, Math.round((Math.abs(p) / worst) * 10));
   return (p >= 0 ? "▰" : "▱").repeat(Math.max(1, width));
-}
+};
 
-function table(rs: Row[]): string {
+const table = (rs: Row[]): string => {
   const worst = Math.max(0, ...rs.map((r) => Math.abs(r.pct ?? 0)));
   const head =
     "| benchmark | tool | metric | before | after | change | |\n|---|---|---|---:|---:|---:|---|";
@@ -104,9 +110,9 @@ function table(rs: Row[]): string {
       } | ${fmt(r.now)} | ${pct(r.pct)} | ${bar(r.pct, worst)} |`,
   );
   return [head, ...body].join("\n");
-}
+};
 
-function chart(rs: Row[]): string {
+const chart = (rs: Row[]): string => {
   const shown = rs.filter(
     (r) => r.tool === "Callgrind" && r.metric === "Ir" && r.pct !== null,
   );
@@ -123,17 +129,17 @@ function chart(rs: Row[]): string {
     `    bar [${values}]`,
     "```",
   ].join("\n");
-}
+};
 
-function main() {
-  const args = Deno.args.filter((a) => !a.startsWith("--"));
-  const flags = Deno.args.filter((a) => a.startsWith("--"));
-  const rawThreshold = flags.find((f) => f.startsWith("--threshold="))
-    ?.split("=")[1] ?? "5";
+const main = () => {
+  const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+  const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
+  const rawThreshold =
+    flags.find((f) => f.startsWith("--threshold="))?.split("=")[1] ?? "5";
   const threshold = Number(rawThreshold);
   if (!Number.isFinite(threshold)) {
     console.error(`error: --threshold=${rawThreshold} is not a number`);
-    Deno.exit(1);
+    process.exit(1);
   }
   const headlineOnly = flags.includes("--headline-only");
 
@@ -141,10 +147,10 @@ function main() {
     console.error(
       "usage: bench-report.ts <run.jsonl> [--threshold=N] [--headline-only]",
     );
-    Deno.exit(2);
+    process.exit(2);
   }
 
-  const records: Record_[] = Deno.readTextFileSync(args[0])
+  const records: Record_[] = readFileSync(args[0], "utf8")
     .split("\n")
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line));
@@ -158,9 +164,10 @@ function main() {
         acc === null || Math.abs(r.pct!) > Math.abs(acc.pct!) ? r : acc,
       null,
     );
-  const worst = worstOf(
-    compared.filter((r) => r.tool === "Callgrind" && r.metric === "Ir"),
-  ) ?? worstOf(compared);
+  const worst =
+    worstOf(
+      compared.filter((r) => r.tool === "Callgrind" && r.metric === "Ir"),
+    ) ?? worstOf(compared);
   const stark = worst !== null && Math.abs(worst.pct!) >= threshold;
 
   const alloc = worstOf(
@@ -169,9 +176,8 @@ function main() {
         r.tool === "DHAT" && r.metric === "TotalBytes" && Math.abs(r.pct!) >= 1,
     ),
   );
-  const allocNote = alloc === null
-    ? ""
-    : `; bytes allocated ${pct(alloc.pct)} (DHAT)`;
+  const allocNote =
+    alloc === null ? "" : `; bytes allocated ${pct(alloc.pct)} (DHAT)`;
 
   if (compared.length === 0) {
     console.log(
@@ -205,6 +211,6 @@ function main() {
       "anything that changes data layout rather than instruction count. See " +
       "`development/code/benchmarking.md`.",
   );
-}
+};
 
 main();
