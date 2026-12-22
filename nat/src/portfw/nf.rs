@@ -559,13 +559,13 @@ mod race {
             1,
         );
         bytes.extend_from_slice(&fragment.to_bytes());
-        // These are fragment body bytes, not headers, despite what the parser sees.
+        // These are fragment body bytes, not headers, though they look like headers.
         bytes.extend_from_slice(&[6, 0, 1, 4, 0, 0, 0, 0]);
         let mut body = TcpHeader::new(1234, 8001, 0, 0);
         body.syn = true;
         body.write(&mut bytes).unwrap();
         let mut packet = Packet::new(TestBuffer::from_raw_data(&bytes)).unwrap();
-        assert_eq!(packet.transport_dst_port().map(NonZero::get), Some(8001));
+        assert_eq!(packet.transport_dst_port(), None);
         let original_headers = packet.headers().clone();
         arrival.stamp(&mut packet);
 
@@ -617,9 +617,9 @@ mod race {
 
         let mut packet = Packet::new(TestBuffer::from_raw_data(&bytes)).unwrap();
         assert_eq!(
-            packet.transport_dst_port().map(NonZero::get),
-            Some(8001),
-            "the parser must read the destination port from the fragment payload"
+            packet.transport_dst_port(),
+            None,
+            "the parser must not read a transport header from the fragment payload"
         );
         let original_headers = packet.headers().clone();
         arrival.stamp(&mut packet);

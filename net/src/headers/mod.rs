@@ -663,6 +663,11 @@ pub enum Header {
 impl Header {
     fn parse_payload(&self, cursor: &mut Reader) -> Option<Header> {
         match self {
+            // Stop parsing beyond IPv4 or IPv6 Fragment header if the packet
+            // corresponds to a fragment that is not the first one
+            Header::Ipv4(ipv4) if ipv4.fragment_offset().value() != 0 => None,
+            Header::Fragment(h) if h.fragment_offset().value() != 0 => None,
+
             Header::Eth(eth) => eth.parse_payload(cursor).map(Header::from),
             Header::Vlan(vlan) => vlan.parse_payload(cursor).map(Header::from),
             Header::Ipv4(ipv4) => ipv4.parse_payload(cursor).map(Header::from),
@@ -712,13 +717,6 @@ impl Parse for Headers {
         // the header that did not fit.  This matches the MAX_VLANS handling but
         // the caller has no way to detect a partial parse.
         //
-        // TODO: stop at a non-first fragment.  Its payload is body octets, but
-        // the parser reads a transport header (and, for IPv6, extension headers)
-        // out of it all the same.  Every consumer has to know to check
-        // `is_non_first_fragment` or `upper_layer_proto` before trusting
-        // `transport()`; static NAT and `FlowKey` did not, until they were fixed.
-        // Stopping here would change what tests such as
-        // `fragment_offsets_are_checked_before_following_extensions` expect.
         let mut prior = Header::Eth(eth);
         // Offset of `prior` from the Ethernet header. When the header stack is full, rewind here
         // so this header and all following bytes remain in the payload, including any parsed ahead.
@@ -1048,20 +1046,20 @@ impl Headers {
     /// Whether this IPv4 or IPv6 packet has a nonzero fragment offset.
     #[must_use]
     pub fn is_non_first_fragment(&self) -> bool {
-        if self
-            .net_ext
-            .iter()
-            .any(|ext| matches!(ext, NetExt::Fragment(h) if h.fragment_offset().value() != 0))
-        {
-            return true;
+        match self.net.as_ref() {
+            Some(Net::Ipv4(ip)) => ip.fragment_offset().value() != 0,
+            Some(Net::Ipv6(_)) => self
+                .net_ext
+                .iter()
+                .any(|ext| matches!(ext, NetExt::Fragment(h) if h.fragment_offset().value() != 0)),
+            None => false,
         }
-        matches!(self.net.as_ref(), Some(Net::Ipv4(ip)) if ip.fragment_offset().value() != 0)
     }
 
     /// Resolve the upper-layer protocol through the parsed extension headers.
     #[must_use]
     pub fn upper_layer_proto(&self) -> UpperLayerProto {
-        // Check first: the parser may interpret fragment payload as headers.
+        // Check first: a non-first fragment carries no upper-layer header.
         if self.is_non_first_fragment() {
             return UpperLayerProto::NonFirstFragment;
         }
@@ -2008,8 +2006,10 @@ mod contract {
             match common_eth_type {
                 CommonEthType::Ipv4 => {
                     let common_next_header: ipv4::CommonNextHeader = driver.produce()?;
-                    let ipv4 =
+                    let mut ipv4 =
                         ipv4::GenWithNextHeader(common_next_header.into()).generate(driver)?;
+                    // A transport header is parsed only from a first fragment.
+                    ipv4.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
                     match common_next_header {
                         ipv4::CommonNextHeader::Tcp => {
                             let tcp: Tcp = driver.produce()?;
@@ -3497,10 +3497,12 @@ mod fragment_upper_layer_proto {
 
                     let (headers, _) =
                         Headers::parse(&bytes).unwrap_or_else(|e| unreachable!("{e:?}"));
-                    assert!(matches!(
-                        headers.transport(),
-                        Some(super::Transport::Tcp(_))
-                    ));
+                    // The body of a non-first fragment is not parsed.
+                    assert_eq!(
+                        matches!(headers.transport(), Some(super::Transport::Tcp(_))),
+                        offset == 0,
+                        "offset={offset}, more={more}, hop_by_hop={hop_by_hop}"
+                    );
                     assert_eq!(
                         headers.upper_layer_proto(),
                         if offset == 0 {

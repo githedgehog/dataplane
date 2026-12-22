@@ -377,16 +377,18 @@ mod test {
     /// translate fragments in the future.
     #[test]
     fn a_non_first_fragment_does_not_move_the_flow_status() {
-        use etherparse::{IpFragOffset, IpNumber, Ipv4Header, TcpHeader};
+        use etherparse::{IpNumber, Ipv4Header, TcpHeader};
+        use net::headers::TryIpv4Mut;
+        use net::ipv4::frag_offset::FragOffset;
 
-        // Fragment payload that looks like a TCP ACK, which would establish a two-way flow.
+        // A TCP ACK, which would establish a two-way flow.
         let mut tcp = TcpHeader::new(1234, 8001, 0, 0);
         tcp.ack = true;
         let mut payload = Vec::new();
         tcp.write(&mut payload).unwrap_or_else(|_| unreachable!());
 
         #[allow(clippy::cast_possible_truncation)]
-        let mut ip = Ipv4Header::new(
+        let ip = Ipv4Header::new(
             payload.len() as u16,
             64,
             IpNumber::TCP,
@@ -394,17 +396,19 @@ mod test {
             [172, 16, 0, 1],
         )
         .unwrap_or_else(|_| unreachable!());
-        ip.fragment_offset = IpFragOffset::try_new(185).unwrap_or_else(|_| unreachable!());
 
         let mut bytes = vec![2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00];
         ip.write(&mut bytes).unwrap_or_else(|_| unreachable!());
         bytes.extend_from_slice(&payload);
-        let packet: Packet<TestBuffer> =
+        let mut packet: Packet<TestBuffer> =
             Packet::new(TestBuffer::from_raw_data(&bytes)).unwrap_or_else(|_| unreachable!());
-        assert!(
-            packet.try_tcp().is_some_and(net::tcp::Tcp::ack),
-            "the parser must read a TCP ACK from the fragment payload, or this tests nothing"
-        );
+        // The parser reads no TCP header from a non-first fragment. Make the packet one after
+        // parsing, so it still has the TCP ACK to ignore.
+        packet
+            .try_ipv4_mut()
+            .unwrap_or_else(|| unreachable!())
+            .set_fragment_offset(FragOffset::new(185).unwrap_or_else(|_| unreachable!()));
+        assert!(packet.try_tcp().is_some_and(net::tcp::Tcp::ack));
 
         assert_eq!(
             next_status(&packet, FlowSide::Initiator, ConnState::TwoWay),
