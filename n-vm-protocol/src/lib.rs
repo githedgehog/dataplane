@@ -784,12 +784,11 @@ pub const CMDLINE_CRASHES_MOUNT: &str = "n_it.crashes_mount";
 // == The report share ==
 //
 // A third writable window, for the run's report rather than its inputs.
-// bolero writes its report to `BOLERO_REPORT` (rewriting it as the run goes
-// on, through a `.partial` file beside it), and a campaign keeps that file in
-// the property's directory -- the directory that also holds the corpus and
-// artifact directories.  So this share is usually the *parent* of the other
-// two, and `n-it` mounts it first and the others over it: the guest reaches
-// each file through one share only.
+// bolero writes its report to `BOLERO_REPORT`, rewriting it as the run goes on
+// through a `.partial` file beside it, so it needs a directory it may write to.
+// The one the report is wanted in may hold anything, the whole checkout for
+// one, so the guest gets an empty directory instead, and the host tier moves
+// the report from there when the run ends.
 
 /// The forwarded variable naming where bolero writes its report.
 pub const ENV_REPORT: &str = "BOLERO_REPORT";
@@ -807,30 +806,25 @@ pub const REPORT_SHARE_PATH: &str = "/vm.report";
 /// Kernel command-line key carrying the guest path at which the writable
 /// report share should be mounted.
 ///
-/// Absent when no engine was asked for a report, or when its directory is
-/// one the other shares already open.
+/// Absent when no engine was asked for a report.
 pub const CMDLINE_REPORT_MOUNT: &str = "n_it.report_mount";
 
 /// Container-tier environment variable carrying the guest path at which
 /// the report share is mounted.
 pub const ENV_REPORT_MOUNT: &str = "N_VM_REPORT_MOUNT";
 
-/// The directory bolero's report goes in, from the value of [`ENV_REPORT`]:
-/// the file's parent, which must be writable for the report's `.partial`
-/// file and its rename.  [`None`] for an empty value or a bare file name.
-#[must_use]
-pub fn report_dir(value: &str) -> Option<&str> {
-    let (dir, file) = value.trim_end_matches('/').rsplit_once('/')?;
-    (!file.is_empty()).then_some(if dir.is_empty() { "/" } else { dir })
-}
-
 // == The seeds share ==
 //
 // The one read-only window.  libfuzzer reads every positional directory
-// after the first as a seed corpus, and a guest reads the workspace and
-// the other shares anyway; a seed directory anywhere else -- the input of
-// a campaign's corpus merge, under a `FUZZ_CORPUS_ROOT` outside the
-// workspace -- needs a window of its own, and only to read.
+// after the first as a seed corpus, and a replay reads those that
+// `BOLERO_CORPUS_DIRS` names.  A guest reads the workspace and the other
+// shares anyway; a directory anywhere else -- a campaign's corpus, under a
+// `FUZZ_CORPUS_ROOT` outside the workspace -- needs a window of its own, and
+// only to read.
+
+/// The forwarded variable naming the directories whose inputs a test without
+/// an engine replays, separated as in `PATH`.
+pub const ENV_CORPUS_DIRS: &str = "BOLERO_CORPUS_DIRS";
 
 /// Path to the Unix socket of the virtiofs daemon serving seed corpora.
 pub const VIRTIOFSD_SEEDS_SOCKET_PATH: &str = "/vm/virtiofsd-seeds.sock";
@@ -844,8 +838,8 @@ pub const SEEDS_SHARE_PATH: &str = "/vm.seeds";
 /// Kernel command-line key carrying the guest path at which the read-only
 /// seeds share should be mounted.
 ///
-/// Absent unless the engine reads a seed directory the guest cannot
-/// otherwise see.
+/// Absent unless the test reads a seed directory the guest cannot otherwise
+/// see.
 pub const CMDLINE_SEEDS_MOUNT: &str = "n_it.seeds_mount";
 
 /// Container-tier environment variable carrying the guest path at which
@@ -1012,9 +1006,7 @@ pub const SEEDS_SHARE: GuestShare = GuestShare {
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
-/// a test can extend.  The report share comes first because its directory
-/// usually encloses the corpus and crashes ones (`n-it` mounts parents
-/// first regardless).
+/// a test can extend.
 pub const GUEST_SHARES: [GuestShare; 5] = [
     REPORT_SHARE,
     CORPUS_SHARE,
@@ -1022,6 +1014,14 @@ pub const GUEST_SHARES: [GuestShare; 5] = [
     SEEDS_SHARE,
     COVERAGE_SHARE,
 ];
+
+/// Directory in the guest under which a share is mounted, by its role, if its
+/// host directory is outside the workspace.
+///
+/// The guest's root is read-only, so a mount point for such a directory
+/// cannot be made at the host's path; `/run` is a tmpfs, where `n-it` can make
+/// one.  A share inside the workspace is mounted over its read-only self.
+pub const GUEST_SHARES_DIR: &str = "/run/n-vm-shares";
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1150,16 +1150,53 @@ pub fn is_forwarded(name: &str, extra: Option<&str>) -> bool {
 /// see the `#[corpus]` share. Without the rewrite the fuzzer ran, found inputs, and wrote them
 /// to a directory that did not exist, so nothing ever came back.
 ///
-/// Substring replacement rather than path parsing, because the value is an opaque
-/// space-separated argument list in which paths appear both alone and glued to a flag by `=`.
-/// A trailing separator on `host_root` is ignored so that `/a/b` and `/a/b/` behave alike.
+/// See [`remap_paths`] for what counts as naming one.
 #[must_use]
 pub fn remap_workspace_paths(value: &str, host_root: &str) -> String {
-    let host_root = host_root.trim_end_matches('/');
-    if host_root.is_empty() {
-        return value.to_owned();
+    remap_paths(value, &[(host_root, &format!("/{VM_WORKSPACE_DIR}"))])
+}
+
+/// Rewrites each path in `value` that is, or is under, the first of a pair of
+/// directories to the same path under the second. The innermost directory wins.
+///
+/// The value is an opaque list in which paths appear alone, glued to a flag by `=`, or joined
+/// by `:`, so this looks for the directories in it rather than parse it. It takes whole path
+/// components only: a rewrite of `/c/corpus` leaves `/c/corpus.merged` and `/mnt/c/corpus` be.
+/// A trailing separator on a directory is ignored, and an empty one, which no path is under,
+/// is skipped.
+#[must_use]
+pub fn remap_paths(value: &str, dirs: &[(&str, &str)]) -> String {
+    let separates = |c: char| c.is_whitespace() || "=:,;'\"".contains(c);
+    let mut dirs: Vec<(&str, &str)> = dirs
+        .iter()
+        .map(|(host, guest)| (host.trim_end_matches('/'), *guest))
+        .filter(|(host, _)| !host.is_empty())
+        .collect();
+    dirs.sort_by_key(|(host, _)| std::cmp::Reverse(host.len()));
+
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    let mut at_start = true;
+    while let Some(c) = rest.chars().next() {
+        let found = dirs.iter().filter(|_| at_start).find_map(|(host, guest)| {
+            let after = rest.strip_prefix(host)?;
+            let whole = after
+                .chars()
+                .next()
+                .is_none_or(|c| c == '/' || separates(c));
+            whole.then_some((after, *guest))
+        });
+        if let Some((after, guest)) = found {
+            out.push_str(guest);
+            rest = after;
+            at_start = false;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            at_start = separates(c);
+        }
     }
-    value.replace(host_root, &format!("/{VM_WORKSPACE_DIR}"))
+    out
 }
 
 /// The variable through which a fuzz supervisor hands libfuzzer its command line.
@@ -1428,8 +1465,36 @@ mod remap_tests {
         );
     }
 
-    /// An out-of-workspace caller has no `/workspace`, and an empty root would otherwise splice
-    /// the mount point between every character.
+    /// A directory whose name another only starts or ends with is not the one meant.
+    #[test]
+    fn only_whole_path_components_are_rewritten() {
+        for value in ["/w2/corpus", "/w.old", "/mnt/w/corpus", "-x=/a/w", "x/w"] {
+            assert_eq!(remap_workspace_paths(value, "/w"), value);
+        }
+        assert_eq!(
+            remap_workspace_paths("/w:/w2:/w", "/w"),
+            "/workspace:/w2:/workspace"
+        );
+    }
+
+    /// A merge names a corpus and the one it replaces, one inside the other or side by side.
+    #[test]
+    fn the_innermost_directory_wins() {
+        let dirs = [
+            ("/c/corpus", "/run/seeds"),
+            ("/c/corpus.merged", "/run/corpus"),
+            ("/c/corpus/crashes/", "/run/crashes"),
+        ];
+        assert_eq!(
+            remap_paths(
+                "-merge=1 /c/corpus.merged /c/corpus -artifact_prefix=/c/corpus/crashes/",
+                &dirs
+            ),
+            "-merge=1 /run/corpus /run/seeds -artifact_prefix=/run/crashes/"
+        );
+    }
+
+    /// An out-of-workspace caller has no `/workspace`, and an empty root is under every path.
     #[test]
     fn an_empty_root_is_left_alone() {
         assert_eq!(remap_workspace_paths("/w/corpus", ""), "/w/corpus");
@@ -1661,15 +1726,6 @@ mod fuzz_dirs_tests {
         assert_eq!(dirs.corpus, Some("/corpus"));
         assert_eq!(dirs.crashes, Some("/crashes"));
         assert_eq!(dirs.seeds, ["/seed-a", "/seed-b"]);
-    }
-
-    /// The report's directory is the file's parent.
-    #[test]
-    fn the_report_goes_in_its_files_parent() {
-        assert_eq!(report_dir("/c/bin/test/report.json"), Some("/c/bin/test"));
-        assert_eq!(report_dir("/report.json"), Some("/"));
-        assert_eq!(report_dir("report.json"), None);
-        assert_eq!(report_dir(""), None);
     }
 
     /// Every share is its own window: no two share a tag, socket, container

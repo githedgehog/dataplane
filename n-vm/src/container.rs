@@ -79,19 +79,18 @@ struct ResolvedShare {
 /// back to `bolero`'s own default beside the test.  There is no crashes
 /// window in that case: the fallback directory encloses both.
 ///
-/// `report` is the raw value of `BOLERO_REPORT`, empty when unset.  Its
-/// directory gets a window of its own (unless the corpus or crashes window
-/// is that directory already), so that the report on a run in the guest
-/// reaches the host as it does for one outside a VM.  A campaign keeps the
-/// report beside the corpus and artifact directories, so this window
-/// usually encloses the other two; see [`n_vm_protocol::REPORT_SHARE`].
+/// Seed directories -- every positional after the first, and `replayed`, those
+/// a test without an engine replays -- are only read.  Most need nothing: the
+/// guest sees the workspace read-only, and a seed inside a directory another
+/// share opens is read through that share.  The one left over gets the
+/// read-only seeds window; a campaign kept outside the workspace has its
+/// corpus read this way, by its merge and by a replay.
 ///
-/// Seed directories -- every positional after the first -- are only read.
-/// Most need nothing: the guest sees the workspace read-only, and a seed
-/// inside a directory another share opens is read through that share.  The
-/// one left over gets the read-only seeds window; a corpus merge in a
-/// campaign kept outside the workspace reads the corpus it replaces this
-/// way.
+/// An ordinary VM test opens no window but that one: it may hold a property
+/// too, with inputs to replay, but nothing in it asks to write.
+///
+/// The report has a window too, but no say in this plan; see
+/// [`StagedReport`].
 ///
 /// `engine` is passed in rather than read here so this stays a pure
 /// function of its inputs, matching [`Accel::from_env`]'s convention -- a
@@ -109,11 +108,15 @@ struct ResolvedShare {
 fn plan_fuzz_shares(
     vm_config: &crate::config::VmConfig,
     engine: &str,
-    report: &str,
+    replayed: &[PathBuf],
     workspace: &Path,
 ) -> Result<Vec<(n_vm_protocol::GuestShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
-        return Ok(Vec::new());
+        let seeds = unreachable_seeds(replayed.to_vec(), &[], workspace)?;
+        return Ok(seeds
+            .map(|dir| (n_vm_protocol::SEEDS_SHARE, dir))
+            .into_iter()
+            .collect());
     }
     let dirs = n_vm_protocol::fuzz_dirs(engine);
 
@@ -144,41 +147,142 @@ fn plan_fuzz_shares(
     };
 
     let crashes = dirs.crashes.map(absolute);
-    let report = n_vm_protocol::report_dir(report)
-        .map(absolute)
-        .filter(|dir| *dir != corpus && Some(dir) != crashes.as_ref());
-
-    let open: Vec<&Path> = [
-        report.as_deref(),
-        Some(corpus.as_path()),
-        crashes.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let mut unreachable: Vec<PathBuf> = dirs
-        .seeds
-        .iter()
-        .map(|dir| absolute(dir))
-        .filter(|dir| !dir.starts_with(workspace) && !open.iter().any(|o| dir.starts_with(o)))
+    let open: Vec<&Path> = [Some(corpus.as_path()), crashes.as_deref()]
+        .into_iter()
+        .flatten()
         .collect();
-    unreachable.sort();
-    unreachable.dedup();
-    if unreachable.len() > 1 {
-        return Err(ContainerError::SeedsUnreachable { dirs: unreachable });
-    }
+    let seeds = dirs.seeds.iter().map(|dir| absolute(dir));
+    let seeds = unreachable_seeds(seeds.chain(replayed.iter().cloned()), &open, workspace)?;
 
     // `GUEST_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
-        (n_vm_protocol::REPORT_SHARE, report),
         (n_vm_protocol::CORPUS_SHARE, Some(corpus)),
         (n_vm_protocol::CRASHES_SHARE, crashes),
-        (n_vm_protocol::SEEDS_SHARE, unreachable.pop()),
+        (n_vm_protocol::SEEDS_SHARE, seeds),
     ]
     .into_iter()
     .filter_map(|(share, dir)| dir.map(|dir| (share, dir)))
     .collect())
+}
+
+/// The one of `seeds` that the guest sees neither in the workspace nor in the
+/// `open` directories, if there is one.
+///
+/// # Errors
+///
+/// [`ContainerError::SeedsUnreachable`] if there are several: there is one
+/// window for them.
+fn unreachable_seeds(
+    seeds: impl IntoIterator<Item = PathBuf>,
+    open: &[&Path],
+    workspace: &Path,
+) -> Result<Option<PathBuf>, ContainerError> {
+    let mut dirs: Vec<PathBuf> = seeds
+        .into_iter()
+        .filter(|dir| !dir.starts_with(workspace) && !open.iter().any(|o| dir.starts_with(o)))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    if dirs.len() > 1 {
+        return Err(ContainerError::SeedsUnreachable { dirs });
+    }
+    Ok(dirs.pop())
+}
+
+/// Where the guest mounts a share of `host_dir`: over its read-only self if it
+/// is in the workspace, and otherwise where there can be a mount point.
+fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Path) -> String {
+    match host_dir.strip_prefix(workspace) {
+        // Joining an empty path would add a separator.
+        Ok(rel) if rel.as_os_str().is_empty() => format!("/{VM_WORKSPACE_DIR}"),
+        Ok(rel) if !workspace.as_os_str().is_empty() => {
+            format!("/{VM_WORKSPACE_DIR}/{}", rel.display())
+        }
+        _ => format!("{}/{}", n_vm_protocol::GUEST_SHARES_DIR, share.role),
+    }
+}
+
+/// The directory a guest writes bolero's report to, on its way to where
+/// `BOLERO_REPORT` wants it.
+///
+/// Writing a report takes a writable directory, and the one it is wanted in
+/// may hold anything: for `BOLERO_REPORT=$PWD/report.json`, the checkout the
+/// guest must not write to.  So the guest gets this one, with nothing else in
+/// it, and dropping this moves the report on.  That is the end of the run,
+/// however it ends but by `SIGKILL`; `std::process::exit` runs no destructors
+/// and needs this dropped first.
+struct StagedReport {
+    dir: PathBuf,
+    destination: PathBuf,
+}
+
+impl StagedReport {
+    /// The report's name in the staging directory.
+    const FILE: &str = "report.json";
+
+    /// Stages the report that `value`, that of `BOLERO_REPORT`, asks for, if
+    /// it does, in a new directory `dir`.
+    ///
+    /// A device, such as `/dev/stdout`, is the guest's own, which reaches
+    /// the host as the rest of its output does.
+    fn new(value: &str, workspace: &Path, dir: PathBuf) -> Result<Option<Self>, ContainerError> {
+        // Relative to the workspace, the guest's working directory.
+        let destination = workspace.join(value);
+        if value.is_empty() || ["/dev", "/proc"].iter().any(|d| destination.starts_with(d)) {
+            return Ok(None);
+        }
+        // What an earlier process with this ID left is not this run's.
+        let _ = std::fs::remove_dir_all(&dir);
+        for path in [destination.parent(), dir.parent()].into_iter().flatten() {
+            std::fs::create_dir_all(path).map_err(|e| Self::error(path, e))?;
+        }
+        std::fs::create_dir(&dir).map_err(|e| Self::error(&dir, e))?;
+        Ok(Some(Self { dir, destination }))
+    }
+
+    fn error(path: &Path, source: std::io::Error) -> ContainerError {
+        ContainerError::ShareDirCreate {
+            role: n_vm_protocol::REPORT_SHARE.role,
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    /// Moves the report, if the guest wrote one, to its destination, as bolero
+    /// would have written it there: whole, and through a symlink.
+    fn deliver(&self) -> std::io::Result<()> {
+        let staged = self.dir.join(Self::FILE);
+        // Not through a link: the guest made this file, and could have it name
+        // one of the host's.
+        match std::fs::symlink_metadata(&staged) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(std::io::Error::other("the guest's report is not a file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let destination = self
+            .destination
+            .canonicalize()
+            .unwrap_or_else(|_| self.destination.clone());
+        let mut partial = destination.clone().into_os_string();
+        partial.push(".partial");
+        // A copy, since the two may be on different filesystems.
+        std::fs::copy(&staged, &partial)?;
+        std::fs::rename(&partial, &destination)
+    }
+}
+
+impl Drop for StagedReport {
+    fn drop(&mut self) {
+        if let Err(e) = self.deliver() {
+            eprintln!(
+                "n-vm: could not write the report to {}: {e}",
+                self.destination.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// Creates the planned directories and works out where the guest sees them.
@@ -191,21 +295,28 @@ fn plan_fuzz_shares(
 fn resolve_shares(
     vm_config: &crate::config::VmConfig,
     test_name: &str,
+    report: Option<&StagedReport>,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
-    let mut planned = Vec::new();
-    let mut host_root = String::new();
-    if vm_config.is_fuzz_target() {
-        let workspace = workspace_root().ok_or(ContainerError::CorpusWithoutWorkspace)?;
-        host_root = workspace.to_str().unwrap_or_default().to_owned();
-
-        // The raw value, before `write_forwarded_env` rewrites it: these are
-        // host paths, and this tier is the only one that can act on them.
-        let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
-        let report = std::env::var(n_vm_protocol::ENV_REPORT).unwrap_or_default();
-        planned = plan_fuzz_shares(vm_config, &engine, &report, &workspace)?;
-    } else if let Some(root) = workspace_root().as_deref().and_then(Path::to_str) {
-        host_root = root.to_owned();
+    let workspace = workspace_root();
+    if vm_config.is_fuzz_target() && workspace.is_none() {
+        return Err(ContainerError::CorpusWithoutWorkspace);
     }
+    let workspace = workspace.unwrap_or_default();
+
+    // The raw values, before `write_forwarded_env` rewrites them: these are
+    // host paths, and this tier is the only one that can act on them.
+    let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
+    let replayed = std::env::var_os(n_vm_protocol::ENV_CORPUS_DIRS).unwrap_or_default();
+    let replayed: Vec<PathBuf> = std::env::split_paths(&replayed)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
+
+    // `GUEST_SHARES` order again.
+    let mut planned: Vec<_> = report
+        .map(|report| (n_vm_protocol::REPORT_SHARE, report.dir.clone()))
+        .into_iter()
+        .collect();
+    planned.extend(plan_fuzz_shares(vm_config, &engine, &replayed, &workspace)?);
     let coverage = std::env::var(n_vm_protocol::ENV_LLVM_PROFILE_FILE).unwrap_or_default();
     if let Some(dir) = coverage_dir(&coverage, test_name) {
         planned.push((n_vm_protocol::COVERAGE_SHARE, dir));
@@ -231,14 +342,10 @@ fn resolve_shares(
             if share == n_vm_protocol::COVERAGE_SHARE {
                 create_container_profile(&host_dir)?;
             }
-            let guest_path = n_vm_protocol::remap_workspace_paths(
-                host_dir.to_str().unwrap_or_default(),
-                &host_root,
-            );
             Ok(ResolvedShare {
                 share,
+                guest_path: guest_path(share, &host_dir, &workspace),
                 host_dir,
-                guest_path,
             })
         })
         .collect()
@@ -710,6 +817,28 @@ impl ContainerParams {
         mounts
     }
 
+    /// A directory for what this run hands its container, `kind` of it, and
+    /// under a name of its own: nextest runs each test in its own process and
+    /// several containers are created in parallel, so a shared one would race.
+    ///
+    /// Under `<share>/tmp` when a host share is configured, else the ordinary
+    /// temporary directory: this path is a bind mount source, so the daemon
+    /// has to be able to resolve it, and a container-local /tmp is exactly
+    /// what it cannot.  Getting this wrong is silent in the worst way -- the
+    /// daemon would create an empty directory and the guest would come up with
+    /// no environment at all, which nothing else can report.
+    fn handover_dir(&self, kind: &str) -> PathBuf {
+        let parent = match n_vm_protocol::host_share_dir() {
+            Some(share) => PathBuf::from(share).join(n_vm_protocol::HOST_SHARE_TMP_SUBDIR),
+            None => std::env::temp_dir(),
+        };
+        parent.join(format!(
+            "n-vm-{kind}-{}-{}",
+            std::process::id(),
+            self.test_name.replace("::", "_"),
+        ))
+    }
+
     /// Writes the variables this tier should carry into the guest, returning
     /// the host directory to bind-mount at [`VM_ENV_DIR`].
     ///
@@ -724,34 +853,31 @@ impl ContainerParams {
     /// "I was given no environment", and a bolero test that loses
     /// `BOLERO_LIBFUZZER_ARGS` does not fail -- it quietly stops fuzzing and
     /// still passes.  This is the only place the loss is visible.
-    /// The directory to write a forwarded-environment directory into.
-    ///
-    /// `<share>/tmp` when a host share is configured, else the ordinary
-    /// temporary directory.
-    fn env_parent_dir() -> PathBuf {
-        match n_vm_protocol::host_share_dir() {
-            Some(share) => PathBuf::from(share).join(n_vm_protocol::HOST_SHARE_TMP_SUBDIR),
-            None => std::env::temp_dir(),
-        }
-    }
-
     fn write_forwarded_env(
         &self,
         rss_limit_mib: Option<u32>,
-        coverage_guest_path: Option<&str>,
+        shares: &[ResolvedShare],
     ) -> Result<Option<PathBuf>, ContainerError> {
         let extra = std::env::var(n_vm_protocol::ENV_FORWARD).ok();
         // Values are rewritten, not just carried. A forwarded variable that names a host path
         // points nowhere in the guest, where the workspace lives at `/workspace` rather than at
-        // whatever it is called here -- see `remap_workspace_paths`, and `BOLERO_LIBFUZZER_ARGS`
-        // for why it matters.
-        let host_root = workspace_root()
-            .and_then(|root| root.to_str().map(str::to_owned))
-            .unwrap_or_default();
+        // whatever it is called here, and a share from outside it somewhere else again -- see
+        // `remap_workspace_paths`, and `BOLERO_LIBFUZZER_ARGS` for why it matters.
+        let workspace = workspace_root().unwrap_or_default();
+        let guest_workspace = format!("/{VM_WORKSPACE_DIR}");
+        let mut dirs = vec![(
+            workspace.to_str().unwrap_or_default(),
+            guest_workspace.as_str(),
+        )];
+        dirs.extend(
+            shares
+                .iter()
+                .filter_map(|active| Some((active.host_dir.to_str()?, active.guest_path.as_str()))),
+        );
         let mut vars: Vec<(String, String)> = std::env::vars()
             .filter(|(name, _)| n_vm_protocol::is_forwarded(name, extra.as_deref()))
             .map(|(name, value)| {
-                let value = n_vm_protocol::remap_workspace_paths(&value, &host_root);
+                let value = n_vm_protocol::remap_paths(&value, &dirs);
                 // The one forwarded value this tier reads rather than carries. A libfuzzer
                 // command line can ask the fuzzer to supervise copies of itself, which in the
                 // guest means `system(3)` against a root that has no shell -- see
@@ -773,14 +899,19 @@ impl ContainerParams {
                 (name, value)
             })
             .collect();
-        // Not carried but chosen: the host's profile path names nothing in
-        // the guest, which writes to its mount of the coverage share.
-        if let Some(dir) = coverage_guest_path {
-            vars.retain(|(name, _)| name != n_vm_protocol::ENV_LLVM_PROFILE_FILE);
-            vars.push((
-                n_vm_protocol::ENV_LLVM_PROFILE_FILE.to_owned(),
-                format!("{dir}/{}", n_vm_protocol::COVERAGE_GUEST_PATTERN),
-            ));
+        // Not carried but chosen: the guest writes its profiles and its
+        // report to its mounts of their shares, not where the host would.
+        for active in shares {
+            let (name, file) = match active.share {
+                n_vm_protocol::COVERAGE_SHARE => (
+                    n_vm_protocol::ENV_LLVM_PROFILE_FILE,
+                    n_vm_protocol::COVERAGE_GUEST_PATTERN,
+                ),
+                n_vm_protocol::REPORT_SHARE => (n_vm_protocol::ENV_REPORT, StagedReport::FILE),
+                _ => continue,
+            };
+            vars.retain(|(var, _)| var != name);
+            vars.push((name.to_owned(), format!("{}/{file}", active.guest_path)));
         }
         if vars.is_empty() {
             return Ok(None);
@@ -790,21 +921,7 @@ impl ContainerParams {
         // passing one.
         vars.sort();
 
-        // Keyed by pid and test name: nextest runs each test in its own
-        // process and several containers are created in parallel, so a
-        // shared path would race.
-        // Under the share directory when there is one: this path is a bind
-        // mount source, so the daemon has to be able to resolve it, and a
-        // container-local /tmp is exactly what it cannot. Getting this wrong
-        // is silent in the worst way -- the daemon would create an empty
-        // directory and the guest would come up with no environment at all,
-        // which is the loss the doc comment above says nothing else can
-        // report.
-        let dir = Self::env_parent_dir().join(format!(
-            "n-vm-env-{}-{}",
-            std::process::id(),
-            self.test_name.replace("::", "_"),
-        ));
+        let dir = self.handover_dir("env");
         let path = dir.join(n_vm_protocol::ENV_FILE_NAME);
 
         let encoded =
@@ -1231,8 +1348,9 @@ impl<'a> ContainerGuard<'a> {
         Ok(())
     }
 
-    /// Cleans up before terminating; process exit does not run destructors.
-    async fn abort_on_signal(&mut self, signal: &str) -> ! {
+    /// Cleans up before terminating; process exit does not run destructors,
+    /// so the `report` is delivered here.
+    async fn abort_on_signal(&mut self, signal: &str, report: Option<StagedReport>) -> ! {
         eprintln!(
             "n-vm: {signal} received; removing container {} and its image",
             self.container_id()
@@ -1240,6 +1358,7 @@ impl<'a> ContainerGuard<'a> {
         if let Err(e) = self.remove().await {
             eprintln!("n-vm: cleanup after {signal} failed: {e:?}");
         }
+        drop(report);
         std::process::exit(128 + signal_number(signal));
     }
 }
@@ -1487,16 +1606,20 @@ pub fn run_test_in_vm<F: FnOnce()>(
 
         // Which windows this run opens, and where each is backed.  See
         // `resolve_shares`.
-        let shares = resolve_shares(&vm_config, &params.test_name)?;
+        let report = match std::env::var(n_vm_protocol::ENV_REPORT) {
+            Ok(value) if vm_config.is_fuzz_target() => StagedReport::new(
+                &value,
+                &workspace_root().unwrap_or_default(),
+                params.handover_dir("report"),
+            )?,
+            _ => None,
+        };
+        let shares = resolve_shares(&vm_config, &params.test_name, report.as_ref())?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
         // fuzzing configuration.
-        let coverage = shares
-            .iter()
-            .find(|active| active.share == n_vm_protocol::COVERAGE_SHARE)
-            .map(|active| active.guest_path.as_str());
-        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib(), coverage)?;
+        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib(), &shares)?;
 
         let config = params.build_config(
             backend,
@@ -1515,7 +1638,7 @@ pub fn run_test_in_vm<F: FnOnce()>(
         let log_result = match TerminationSignals::install() {
             Ok(mut signals) => tokio::select! {
                 result = guard.stream_logs() => result,
-                signal = signals.recv() => guard.abort_on_signal(signal).await,
+                signal = signals.recv() => guard.abort_on_signal(signal, report).await,
             },
             // Losing the handlers costs cleanup on a kill, which is worth a
             // warning and not worth failing a run over.
@@ -1680,7 +1803,7 @@ mod tests {
         let plan = plan_fuzz_shares(
             &crate::config::VmConfig::DEFAULT,
             ENGINE,
-            "",
+            &[],
             Path::new("/ws"),
         )
         .expect("an ordinary test cannot fail to plan");
@@ -1693,7 +1816,7 @@ mod tests {
     /// the case that failed: `0 files found`, and nothing saved.
     #[test]
     fn the_engine_names_both_windows() {
-        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, &[], Path::new("/ws"))
             .expect("both directories are named");
         let got: Vec<_> = plan
             .iter()
@@ -1713,7 +1836,7 @@ mod tests {
     /// `__fuzz__` encloses the crashes directory too.
     #[test]
     fn without_an_engine_the_corpus_falls_back_beside_the_test() {
-        let plan = plan_fuzz_shares(&fuzz_config(), "", "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "", &[], Path::new("/ws"))
             .expect("the fallback is derivable from the source file");
         let got: Vec<_> = plan
             .iter()
@@ -1731,69 +1854,101 @@ mod tests {
             source_file: None,
             ..crate::config::VmConfig::DEFAULT
         };
-        let err = plan_fuzz_shares(&config, "", "", Path::new("/ws"))
+        let err = plan_fuzz_shares(&config, "", &[], Path::new("/ws"))
             .expect_err("nothing names a corpus directory");
         assert!(matches!(err, ContainerError::CorpusDirUnresolvable { .. }));
     }
 
     /// `FUZZ_CORPUS_ROOT` may point anywhere, including outside the
-    /// workspace.  The plan takes it as given; `n-it` creates the mount
-    /// point in the guest because there is no read-only counterpart to
-    /// overmount.
+    /// workspace.  The plan takes it as given; [`guest_path`] finds it a mount
+    /// point.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
-        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", &[], Path::new("/ws"))
             .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
     }
 
-    /// A campaign's layout: the report beside the corpus and artifact
-    /// directories, so its window encloses theirs and comes first.
+    /// A replay of a campaign kept outside the workspace reads its corpus
+    /// through the seeds window, in an ordinary VM test too; one in the
+    /// workspace is seen anyway.
     #[test]
-    fn a_campaigns_report_gets_the_propertys_directory() {
-        let engine =
-            "-max_len=64 -max_total_time=20 -artifact_prefix=/c/b/t/artifacts/ /c/b/t/corpus";
-        let plan = plan_fuzz_shares(
-            &fuzz_config(),
-            engine,
-            "/c/b/t/report.json",
-            Path::new("/ws"),
-        )
-        .expect("every directory is named");
-        let got: Vec<_> = plan
-            .iter()
-            .map(|(share, dir)| (share.role, dir.to_str().expect("utf-8")))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("report", "/c/b/t"),
-                ("corpus", "/c/b/t/corpus"),
-                ("crashes", "/c/b/t/artifacts"),
-            ],
-        );
+    fn a_replayed_corpus_outside_the_workspace_gets_the_seeds_window() {
+        let plan = |config: &crate::config::VmConfig, dirs: &[&str]| {
+            let dirs: Vec<_> = dirs.iter().map(PathBuf::from).collect();
+            plan_fuzz_shares(config, "", &dirs, Path::new("/ws"))
+        };
+        let seeds = (n_vm_protocol::SEEDS_SHARE, PathBuf::from("/c/b/t/corpus"));
+        for config in [fuzz_config(), crate::config::VmConfig::DEFAULT] {
+            let got = plan(&config, &["/ws/.fuzz-corpus/b/t/corpus", "/c/b/t/corpus"])
+                .expect("one directory fits");
+            assert_eq!(got.last(), Some(&seeds));
+            let got = plan(&config, &["/ws/.fuzz-corpus/b/t/corpus"]).expect("nothing to open");
+            assert!(!got.iter().any(|(share, _)| *share == seeds.0), "{got:?}");
+            assert!(matches!(
+                plan(&config, &["/c/a", "/c/b"]),
+                Err(ContainerError::SeedsUnreachable { .. })
+            ));
+        }
     }
 
-    /// A report in a directory already open needs no window of its own, and
-    /// an ordinary test gets none even if a report was asked for.
+    /// The guest's root is read-only, so a directory from outside the
+    /// workspace goes where a mount point can be made.
     #[test]
-    fn a_report_window_only_when_it_adds_one() {
-        let plan = plan_fuzz_shares(
-            &fuzz_config(),
-            ENGINE,
-            "/ws/.fuzz-corpus/reconcile_fuzz/report.json",
-            Path::new("/ws"),
-        )
-        .expect("both directories are named");
-        assert!(plan.iter().all(|(share, _)| share.role != "report"));
-        let plan = plan_fuzz_shares(
-            &crate::config::VmConfig::DEFAULT,
-            ENGINE,
-            "/c/report.json",
-            Path::new("/ws"),
-        )
-        .expect("an ordinary test cannot fail to plan");
-        assert!(plan.is_empty());
+    fn a_share_from_outside_the_workspace_is_mounted_under_run() {
+        let at = |dir: &str| guest_path(n_vm_protocol::CORPUS_SHARE, dir.as_ref(), "/ws".as_ref());
+        assert_eq!(at("/ws/.fuzz-corpus/t"), "/workspace/.fuzz-corpus/t");
+        assert_eq!(at("/ws"), "/workspace");
+        assert_eq!(at("/ws2/t"), "/run/n-vm-shares/corpus");
+        let none = guest_path(n_vm_protocol::COVERAGE_SHARE, "/t/vm".as_ref(), "".as_ref());
+        assert_eq!(none, "/run/n-vm-shares/coverage");
+    }
+
+    /// The guest writes its report to a directory of its own, and the end of
+    /// the run puts it where it was wanted.
+    #[test]
+    fn a_report_is_staged_and_delivered() {
+        let root = std::env::temp_dir().join(format!("n-vm-report-test-{}", std::process::id()));
+        let (ws, dir) = (root.join("ws"), root.join("staged"));
+        std::fs::create_dir_all(&ws).expect("a workspace");
+        let new = |value: &str| StagedReport::new(value, &ws, dir.clone()).expect("staged");
+        let write = |staged: &StagedReport, text: &str| {
+            std::fs::write(staged.dir.join(StagedReport::FILE), text).expect("written");
+        };
+        assert!(new("").is_none());
+        assert!(new("/dev/stdout").is_none());
+
+        // Relative, and in a directory that is not there yet.
+        let staged = new("a/report.json").expect("asked for");
+        write(&staged, "one");
+        let wanted = ws.join("a/report.json");
+        assert!(!wanted.exists());
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "one");
+        assert!(!dir.exists() && !ws.join("a/report.json.partial").exists());
+
+        // A guest that wrote none leaves what is there, and what an earlier
+        // run left in the staging directory is not taken for this one's.
+        std::fs::create_dir(&dir).expect("a directory");
+        std::fs::write(dir.join(StagedReport::FILE), "stale").expect("written");
+        drop(new("a/report.json"));
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "one");
+
+        // Through the link it was asked for by, but not one the guest made.
+        let link = ws.join("link.json");
+        std::os::unix::fs::symlink("a/report.json", &link).expect("a link");
+        let staged = new("link.json").expect("asked for");
+        write(&staged, "two");
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "two");
+        assert!(link.is_symlink());
+        let staged = new("a/report.json").expect("asked for");
+        std::fs::write(ws.join("secret"), "secret").expect("written");
+        std::os::unix::fs::symlink(ws.join("secret"), dir.join(StagedReport::FILE))
+            .expect("a link");
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "two");
+        std::fs::remove_dir_all(&root).expect("removed");
     }
 
     /// A campaign's corpus merge, with its root outside the workspace: the
@@ -1802,7 +1957,7 @@ mod tests {
     #[test]
     fn a_merge_outside_the_workspace_reads_its_old_corpus_through_the_seeds_window() {
         let engine = "-merge=1 -artifact_prefix=/tmp/scratch/ /c/b/t/corpus.merged /c/b/t/corpus";
-        let plan = plan_fuzz_shares(&fuzz_config(), engine, "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, &[], Path::new("/ws"))
             .expect("one seed directory fits");
         let got: Vec<_> = plan
             .iter()
@@ -1825,13 +1980,13 @@ mod tests {
     #[test]
     fn a_seed_the_guest_can_already_read_opens_no_window() {
         let engine = "/c/corpus /ws/seeds fuzz/seeds /c/corpus/old -artifact_prefix=/a/";
-        let plan = plan_fuzz_shares(&fuzz_config(), engine, "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, &[], Path::new("/ws"))
             .expect("every seed is reachable");
         assert!(
             plan.iter().all(|(share, _)| share.role != "seeds"),
             "{plan:?}"
         );
-        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, &[], Path::new("/ws"))
             .expect("every seed is reachable");
         assert!(
             plan.iter().all(|(share, _)| share.role != "seeds"),
@@ -1844,10 +1999,10 @@ mod tests {
     /// Named twice is still one.
     #[test]
     fn two_unreachable_seed_directories_are_an_error() {
-        let plan = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/a /s/a", "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/a /s/a", &[], Path::new("/ws"))
             .expect("one directory, named twice");
         assert_eq!(plan.last().map(|(share, _)| share.role), Some("seeds"));
-        let err = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/b /s/a", "", Path::new("/ws"))
+        let err = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/b /s/a", &[], Path::new("/ws"))
             .expect_err("two directories");
         match err {
             ContainerError::SeedsUnreachable { dirs } => {

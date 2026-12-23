@@ -127,25 +127,25 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// The corpus and crashes shares have opposite lifetimes: a corpus is a
 /// cache that a run may deliberately start without, while a crash is a
 /// finding that must not be lost.  The engine puts them in unrelated trees
-/// for that reason, so one share cannot cover both.  A third, for bolero's
-/// report, opens the report's directory, which in a campaign encloses the
-/// other two.  A fourth, for a seed corpus the guest could not otherwise
-/// read, is served by a `--readonly` daemon and mounted read-only as well.
+/// for that reason, so one share cannot cover both.  A third is for bolero's
+/// report, and holds nothing else.  A fourth, for a seed corpus the guest
+/// could not otherwise read, is served by a `--readonly` daemon and mounted
+/// read-only as well.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
 fn mount_shares() {
-    // Parents first: the report share usually encloses the corpus and
-    // crashes directories, and a share mounted over another must come after
-    // it, or the later mount hides the earlier one.  Stable, so shares at the
-    // same depth keep `GUEST_SHARES` order.
+    // Parents first: the corpus share may enclose the crashes directory, and a
+    // share mounted over another must come after it, or the later mount hides
+    // the earlier one.  Stable, so shares at the same depth keep
+    // `GUEST_SHARES` order.
     let mut mounts: Vec<_> = crate::share_mounts().iter().collect();
     mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
     for (share, target) in mounts {
         // Usually the mount point already exists, having come from the
-        // read-only workspace share.  A corpus directed outside the
-        // workspace -- `FUZZ_CORPUS_ROOT=/tmp/...` -- has no such
-        // counterpart, but lands on a writable tmpfs, so try to make one.
+        // read-only workspace share.  A share from outside the workspace has
+        // no such counterpart, so the host tier directs it under `/run`, a
+        // tmpfs, where one can be made.
         if !Path::new(target).is_dir() {
             let _ = std::fs::create_dir_all(target);
         }

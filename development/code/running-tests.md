@@ -183,7 +183,6 @@ Packet-processor coverage checks request fixed sample sizes with `.with_iteratio
 
 `BOLERO_RANDOM_TEST_TIME_MS` overrides the duration but retains iteration limits.
 Sanitized, emulated and feature-gated runs default to a four-second cap.
-CI also sets this cap for deep runs (push, merge queue, manual dispatch, `ci:+merge-ready` or `ci:+fuzz`).
 To set a longer time cap locally:
 
 ```bash
@@ -197,9 +196,9 @@ Full samples always enforce coverage.
 
 ### Replaying fuzz corpora
 
-`just test`, `just test-each` and `just coverage-archive` replay the corpus a fuzz campaign
-kept for each property, from `.fuzz-corpus/tests.all` (set `FUZZ_REPLAY_ROOT` to another
-campaign, or to an empty string to replay none). nextest's wrapper, `bolero-campaign
+`just test`, `just test-each`, `just coverage` and `just coverage-archive` replay the corpus a fuzz campaign
+kept for each property, from `.fuzz-corpus/tests.all` if there is one (set
+`FUZZ_REPLAY_ROOT` to another campaign, which must exist, or to an empty string to replay none). nextest's wrapper, `bolero-campaign
 replay`, points Bolero at the property's `corpus` directory through `BOLERO_CORPUS_DIRS`.
 
 By default replay takes at most half of the property's own budget: a property that asks
@@ -290,12 +289,14 @@ file, all properties get the base budget.
 
 Nextest allows each test ten minutes beyond the longest configured budget for
 seed replay and VM startup and shutdown, plus `FUZZ_MERGE_SECONDS` for the merge below. For VM tests with `CorpusPolicy::Fuzz`,
-n-vm mounts the corpus and artifact directories writable in the guest, and the
-directory of Bolero's report too, and sets the VM deadline from the property's
-budget. The corpus merge runs in the guest as well. It reads the corpus it replaces
+n-vm mounts the corpus and artifact directories writable in the guest, and sets the
+VM deadline from the property's budget. Bolero writes its report to a directory of
+its own, from which n-vm moves it to `BOLERO_REPORT` when the run ends. The corpus
+merge runs in the guest as well. It reads the corpus it replaces
 as a seed directory: the guest sees the workspace read-only, and n-vm mounts one
-seed directory from outside it read-only too, so a `FUZZ_CORPUS_ROOT` outside the
-workspace works. An engine that reads two such directories is an error.
+seed directory from outside it read-only too, so a `FUZZ_CORPUS_ROOT` or
+`FUZZ_REPLAY_ROOT` outside the workspace works. A test that reads two such
+directories is an error.
 
 #### Inputs and reports
 
