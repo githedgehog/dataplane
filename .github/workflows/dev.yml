@@ -676,7 +676,7 @@ jobs:
       - plan
       - lint-rust
     permissions: *test-perms
-    uses: "./.github/workflows/fuzz-campaign.yml"
+    uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
     with:
       time: "20s"
       debug_enabled: "${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}"

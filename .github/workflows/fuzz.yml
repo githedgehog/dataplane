@@ -33,7 +33,7 @@ permissions:
 jobs:
   campaign:
     name: "fuzz"
-    uses: "./.github/workflows/fuzz-campaign.yml"
+    uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
     with:
       # Scheduled runs have no time input.  Keep this cron expression in
       # sync with the Saturday schedule above.
