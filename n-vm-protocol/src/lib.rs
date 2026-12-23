@@ -860,16 +860,16 @@ pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
 /// the crashes share is mounted.
 pub const ENV_CRASHES_MOUNT: &str = "N_VM_CRASHES_MOUNT";
 
-/// One window into the guest for a fuzz target's files, described end to end.
+/// One window into the guest for files the host keeps, described end to end.
 ///
 /// The shares differ only in *which host directory backs them*; every
 /// step between -- bind mount, daemon, tag, kernel command line, guest
 /// mount -- is identical.  Grouping the four constants that spell one share
-/// lets each tier iterate [`FUZZ_SHARES`] instead of carrying a second
+/// lets each tier iterate [`GUEST_SHARES`] instead of carrying a second
 /// copy of the same five-line sequence, which is how the first share's
 /// pieces drifted apart in the first place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FuzzShare {
+pub struct GuestShare {
     /// What this share is for, for logs and error messages.
     pub role: &'static str,
     /// virtiofs tag the guest mounts by.
@@ -896,7 +896,7 @@ pub struct FuzzShare {
 }
 
 /// The share holding bolero's report on the run.
-pub const REPORT_SHARE: FuzzShare = FuzzShare {
+pub const REPORT_SHARE: GuestShare = GuestShare {
     role: "report",
     tag: VIRTIOFS_REPORT_TAG,
     container_path: REPORT_SHARE_PATH,
@@ -907,7 +907,7 @@ pub const REPORT_SHARE: FuzzShare = FuzzShare {
 };
 
 /// The share holding generated inputs.
-pub const CORPUS_SHARE: FuzzShare = FuzzShare {
+pub const CORPUS_SHARE: GuestShare = GuestShare {
     role: "corpus",
     tag: VIRTIOFS_CORPUS_TAG,
     container_path: CORPUS_SHARE_PATH,
@@ -918,7 +918,7 @@ pub const CORPUS_SHARE: FuzzShare = FuzzShare {
 };
 
 /// The share holding crash artifacts.
-pub const CRASHES_SHARE: FuzzShare = FuzzShare {
+pub const CRASHES_SHARE: GuestShare = GuestShare {
     role: "crashes",
     tag: VIRTIOFS_CRASHES_TAG,
     container_path: CRASHES_SHARE_PATH,
@@ -929,7 +929,7 @@ pub const CRASHES_SHARE: FuzzShare = FuzzShare {
 };
 
 /// The share holding a seed corpus the guest cannot otherwise read.
-pub const SEEDS_SHARE: FuzzShare = FuzzShare {
+pub const SEEDS_SHARE: GuestShare = GuestShare {
     role: "seeds",
     tag: VIRTIOFS_SEEDS_TAG,
     container_path: SEEDS_SHARE_PATH,
@@ -939,14 +939,14 @@ pub const SEEDS_SHARE: FuzzShare = FuzzShare {
     writable: false,
 };
 
-/// Every window a fuzz target's guest can be given, in a fixed order.
+/// Every window a guest can be given, in a fixed order.
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.  The report share comes first because its directory
 /// usually encloses the corpus and crashes ones (`n-it` mounts parents
 /// first regardless).
-pub const FUZZ_SHARES: [FuzzShare; 4] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
+pub const GUEST_SHARES: [GuestShare; 4] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1601,8 +1601,8 @@ mod fuzz_dirs_tests {
     /// path, command-line key or environment variable.  Only the seeds
     /// share is read-only.
     #[test]
-    fn fuzz_shares_are_distinct() {
-        let fields: [fn(&FuzzShare) -> &str; 6] = [
+    fn guest_shares_are_distinct() {
+        let fields: [fn(&GuestShare) -> &str; 6] = [
             |s| s.role,
             |s| s.tag,
             |s| s.container_path,
@@ -1611,12 +1611,12 @@ mod fuzz_dirs_tests {
             |s| s.env_key,
         ];
         for field in fields {
-            let mut seen: Vec<&str> = FUZZ_SHARES.iter().map(field).collect();
+            let mut seen: Vec<&str> = GUEST_SHARES.iter().map(field).collect();
             seen.sort_unstable();
             seen.dedup();
-            assert_eq!(seen.len(), FUZZ_SHARES.len());
+            assert_eq!(seen.len(), GUEST_SHARES.len());
         }
-        let read_only: Vec<_> = FUZZ_SHARES.iter().filter(|s| !s.writable).collect();
+        let read_only: Vec<_> = GUEST_SHARES.iter().filter(|s| !s.writable).collect();
         assert_eq!(read_only, [&SEEDS_SHARE]);
     }
 

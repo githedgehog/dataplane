@@ -40,18 +40,18 @@ use tokio_vsock::VMADDR_CID_HOST;
 /// [`vsock_allocation`].
 static VSOCK_ALLOCATION: OnceLock<VsockAllocation> = OnceLock::new();
 
-/// Guest paths at which the fuzz shares should be mounted, paired with
+/// Guest paths at which the shares should be mounted, paired with
 /// the share each belongs to.
 ///
 /// Populated during early init from the kernel command line, and empty
 /// unless the test is a fuzz target -- in which case the guest has no
 /// writable view of the source tree at all.
-static FUZZ_MOUNTS: OnceLock<Vec<(n_vm_protocol::FuzzShare, String)>> = OnceLock::new();
+static SHARE_MOUNTS: OnceLock<Vec<(n_vm_protocol::GuestShare, String)>> = OnceLock::new();
 
-/// Returns the fuzz share mount points parsed from the kernel command
+/// Returns the share mount points parsed from the kernel command
 /// line.
-pub(crate) fn fuzz_mounts() -> &'static [(n_vm_protocol::FuzzShare, String)] {
-    FUZZ_MOUNTS.get().map_or(&[], Vec::as_slice)
+pub(crate) fn share_mounts() -> &'static [(n_vm_protocol::GuestShare, String)] {
+    SHARE_MOUNTS.get().map_or(&[], Vec::as_slice)
 }
 
 /// Returns the vsock allocation parsed from the kernel command line.
@@ -143,7 +143,7 @@ fn main() -> Infallible {
             .set(alloc)
             .expect("VSOCK_ALLOCATION already initialized");
 
-        let mounts: Vec<_> = n_vm_protocol::FUZZ_SHARES
+        let mounts: Vec<_> = n_vm_protocol::GUEST_SHARES
             .iter()
             .filter_map(|share| {
                 let path = cmdline.split_whitespace().find_map(|tok| {
@@ -154,9 +154,9 @@ fn main() -> Infallible {
                 Some((*share, path.to_owned()))
             })
             .collect();
-        FUZZ_MOUNTS
+        SHARE_MOUNTS
             .set(mounts)
-            .expect("FUZZ_MOUNTS already initialized");
+            .expect("SHARE_MOUNTS already initialized");
 
         let alloc = vsock_allocation();
         eprintln!(

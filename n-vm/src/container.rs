@@ -57,7 +57,7 @@ fn engine_time_limit() -> Option<u64> {
 /// The host half of [`crate::config::ActiveShare`]: this side knows the host
 /// directory to bind-mount, the other side knows only what arrived.
 struct ResolvedShare {
-    share: n_vm_protocol::FuzzShare,
+    share: n_vm_protocol::GuestShare,
     host_dir: PathBuf,
     guest_path: String,
 }
@@ -111,7 +111,7 @@ fn plan_fuzz_shares(
     engine: &str,
     report: &str,
     workspace: &Path,
-) -> Result<Vec<(n_vm_protocol::FuzzShare, PathBuf)>, ContainerError> {
+) -> Result<Vec<(n_vm_protocol::GuestShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
         return Ok(Vec::new());
     }
@@ -168,7 +168,7 @@ fn plan_fuzz_shares(
         return Err(ContainerError::SeedsUnreachable { dirs: unreachable });
     }
 
-    // `FUZZ_SHARES` order, which every tier relies on: the container
+    // `GUEST_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
         (n_vm_protocol::REPORT_SHARE, report),
@@ -188,7 +188,7 @@ fn plan_fuzz_shares(
 /// Propagates [`plan_fuzz_shares`], and reports a directory that cannot
 /// be created.  A seed directory that does not exist opens no window: the
 /// engine finds it missing in the guest just as it would outside one.
-fn resolve_fuzz_shares(
+fn resolve_shares(
     vm_config: &crate::config::VmConfig,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
     if !vm_config.is_fuzz_target() {
@@ -1406,8 +1406,8 @@ pub fn run_test_in_vm<F: FnOnce()>(
         );
 
         // Which windows this run opens, and where each is backed.  See
-        // `resolve_fuzz_shares`.
-        let shares = resolve_fuzz_shares(&vm_config)?;
+        // `resolve_shares`.
+        let shares = resolve_shares(&vm_config)?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
@@ -1572,7 +1572,7 @@ mod tests {
         );
     }
 
-    // -- Fuzz shares --------------------------------------------------
+    // -- Guest shares --------------------------------------------------
 
     /// The exact command line observed from `just fuzz reconcile_fuzz`,
     /// with the workspace shortened.

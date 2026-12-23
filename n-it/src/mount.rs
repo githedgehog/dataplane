@@ -109,12 +109,12 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
             Err(e) => return Err(e),
         }
     }
-    mount_fuzz_shares();
+    mount_shares();
     debug!("all essential filesystems mounted successfully");
     Ok(())
 }
 
-/// Mounts each fuzz share the container tier provided, over its read-only
+/// Mounts each share the container tier provided, over its read-only
 /// counterpart when there is one.
 ///
 /// The workspace itself arrives over the read-only virtiofs daemon, so this
@@ -134,12 +134,12 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
-fn mount_fuzz_shares() {
+fn mount_shares() {
     // Parents first: the report share usually encloses the corpus and
     // crashes directories, and a share mounted over another must come after
     // it, or the later mount hides the earlier one.  Stable, so shares at the
-    // same depth keep `FUZZ_SHARES` order.
-    let mut mounts: Vec<_> = crate::fuzz_mounts().iter().collect();
+    // same depth keep `GUEST_SHARES` order.
+    let mut mounts: Vec<_> = crate::share_mounts().iter().collect();
     mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
     for (share, target) in mounts {
         // Usually the mount point already exists, having come from the

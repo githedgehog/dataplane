@@ -1743,9 +1743,9 @@ pub(crate) const VSOCK_READER_CAPACITY: usize = 32_768;
 /// is detected.
 pub(crate) const POST_PANIC_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// A fuzz share that this run actually has, and where it lands.
+/// A share that this run actually has, and where it lands.
 ///
-/// Separate from [`n_vm_protocol::FuzzShare`], which is the static
+/// Separate from [`n_vm_protocol::GuestShare`], which is the static
 /// description of a window that *could* exist.  Which windows are open, and
 /// what guest path each covers, is decided per run: the engine names its own
 /// directories, and their guest paths are host paths put through the
@@ -1755,13 +1755,13 @@ pub(crate) const POST_PANIC_DRAIN_TIMEOUT: Duration = Duration::from_millis(500)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveShare {
     /// Which window this is.
-    pub share: n_vm_protocol::FuzzShare,
+    pub share: n_vm_protocol::GuestShare,
     /// Absolute path the guest mounts it at.
     pub guest_path: String,
 }
 
 impl ActiveShare {
-    /// The shares this container has, in [`n_vm_protocol::FUZZ_SHARES`]
+    /// The shares this container has, in [`n_vm_protocol::GUEST_SHARES`]
     /// order.
     ///
     /// A share is present when *both* halves are: the host tier bind-mounted
@@ -1771,7 +1771,7 @@ impl ActiveShare {
     /// hypervisor waiting on a vhost-user socket that will never be served.
     #[must_use]
     pub fn resolve() -> Vec<Self> {
-        n_vm_protocol::FUZZ_SHARES
+        n_vm_protocol::GUEST_SHARES
             .iter()
             .filter(|share| std::path::Path::new(share.container_path).is_dir())
             .filter_map(|share| {
@@ -1961,7 +1961,7 @@ mod tests {
 
     // -- Writable shares ----------------------------------------------
 
-    fn active(share: n_vm_protocol::FuzzShare, guest_path: &str) -> ActiveShare {
+    fn active(share: n_vm_protocol::GuestShare, guest_path: &str) -> ActiveShare {
         ActiveShare {
             share,
             guest_path: guest_path.to_owned(),
