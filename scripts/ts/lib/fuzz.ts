@@ -17,7 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import * as z from "zod";
@@ -89,7 +89,15 @@ export const parseArchiveArgs = (
       "archive takes <package> <time> [nextest arguments]",
     );
   }
-  return { options: parsed.data, pkg, time, nextestArgs };
+  // nextest runs each test, and so the campaign wrapper that reads these,
+  // from its crate's directory: a relative path would name nothing there.
+  const options = {
+    ...parsed.data,
+    "corpus-root": resolve(parsed.data["corpus-root"]),
+    calibration:
+      parsed.data.calibration === "" ? "" : resolve(parsed.data.calibration),
+  };
+  return { options, pkg, time, nextestArgs };
 };
 
 /** `time` in whole seconds, from `<n>` with an optional s, m or h unit. */

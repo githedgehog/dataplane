@@ -90,6 +90,25 @@ test("archive takes the fuzz options, then the package, time and nextest argumen
   );
 });
 
+// CI passes the calibration relative to the checkout, and nextest runs each
+// test, and the campaign wrapper with it, from its crate's directory: every
+// test failed to read it there.
+test("archive makes the corpus root and the calibration absolute", () => {
+  const relative = OPTIONS.map((o) =>
+    o === "--corpus-root=/c"
+      ? "--corpus-root=.fuzz-corpus"
+      : o === "--calibration="
+        ? "--calibration=.fuzz-corpus/calibration/tests.all.jsonl"
+        : o,
+  );
+  const { options } = parseArchiveArgs([...relative, "--", "lpm", "5s"]);
+  assert.equal(options["corpus-root"], join(process.cwd(), ".fuzz-corpus"));
+  assert.equal(
+    options.calibration,
+    join(process.cwd(), ".fuzz-corpus/calibration/tests.all.jsonl"),
+  );
+});
+
 /** A campaign root under a fresh directory, its `.started` an hour old. */
 const campaign = async (): Promise<string> => {
   const root = await mkdtemp(join(tmpdir(), "fuzz-test-"));
