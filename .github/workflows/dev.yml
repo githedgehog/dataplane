@@ -736,11 +736,16 @@ jobs:
         env:
           # Headroom on the VM kill deadline for an instrumented guest, which
           # is slower than a plain one and writes its coverage profile on the
-          # way out. Cheap insurance rather than a measured requirement: this
-          # is when a hung guest is shot, not a delay anything waits out, and
-          # overrunning it surfaces as "no parseable test verdict from guest"
-          # -- a passing test reported as a broken harness.
-          N_VM_OVERHEAD_SCALE: "3"
+          # way out. This is when a hung guest is shot, not a delay anything
+          # waits out, and overrunning it surfaces as "no parseable test
+          # verdict from guest" -- a passing test reported as a broken harness.
+          #
+          # Sized for the corpus replay rather than the guest: a fuzz test
+          # replays every kept input here and declares none of that work.
+          # With 520 kept inputs, mgmt's reconcile_fuzz spent 68s loading them
+          # in the fuzz job and was shot at 180s (3 x the 60s KVM allowance)
+          # here, instrumented and unoptimised.
+          N_VM_OVERHEAD_SCALE: "8"
         with:
           recipe: "ci::coverage"
           recipe_args: "${{ matrix.profile }}"
