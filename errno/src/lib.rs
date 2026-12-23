@@ -539,6 +539,7 @@ pub const NEG_EOVERFLOW: i32 = -139;
 
 /// Standard errno values
 #[derive(Debug, Copy, Clone, Eq, PartialEq, thiserror::Error)]
+#[cfg_attr(test, derive(strum_macros::EnumIter))]
 #[repr(i32)]
 pub enum StandardErrno {
     /// No error.  Successful operation.
@@ -1633,5 +1634,53 @@ impl ErrorCode {
         T: Into<i32>,
     {
         Self::parse_i32(val.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Errno, ErrorCode, StandardErrno};
+    use strum::IntoEnumIterator;
+
+    /// Every variant converts to its value and back, by every route.
+    #[test]
+    fn every_variant_round_trips() {
+        for errno in StandardErrno::iter() {
+            let value = errno.as_i32();
+            assert_eq!(StandardErrno::parse_i32(value), Ok(errno));
+            assert_eq!(StandardErrno::try_from(Errno(value)), Ok(errno));
+            assert_eq!(Errno::from(errno), Errno(value));
+            assert_eq!(i32::from(Errno::from(errno)), value);
+            let code = ErrorCode::parse(value);
+            assert_eq!(code, ErrorCode::Standard(errno));
+            assert_eq!(ErrorCode::parse_errno(Errno(value)), code);
+            assert!(!errno.to_string().is_empty(), "{errno:?}");
+            assert_eq!(code.to_string(), errno.to_string());
+        }
+    }
+
+    /// Every other value comes back as itself: the gaps between the
+    /// variants' values, one past each end of them, a few further out, and
+    /// the ends of `i32`.
+    #[test]
+    fn every_other_value_comes_back_as_itself() {
+        let values: Vec<i32> = StandardErrno::iter().map(StandardErrno::as_i32).collect();
+        let (Some(&low), Some(&high)) = (values.iter().min(), values.iter().max()) else {
+            unreachable!("StandardErrno has variants");
+        };
+        let others: Vec<i32> = (low - 1..=high + 1)
+            .filter(|value| !values.contains(value))
+            .chain([256, 4096, 1 << 16, 1 << 24, i32::MAX])
+            .chain([-256, -4096, -(1 << 16), -(1 << 24), i32::MIN])
+            .collect();
+        assert!(others.contains(&(low - 1)) && others.contains(&(high + 1)));
+        for value in others {
+            assert_eq!(StandardErrno::parse_i32(value), Err(value));
+            assert_eq!(StandardErrno::try_from(Errno(value)), Err(value));
+            let code = ErrorCode::parse(value);
+            assert_eq!(code, ErrorCode::Other(Errno(value)));
+            assert_eq!(ErrorCode::parse_errno(Errno(value)), code);
+            assert!(code.to_string().contains(&value.to_string()), "{code}");
+        }
     }
 }
