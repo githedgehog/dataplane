@@ -20,6 +20,10 @@ on:
         description: "libFuzzer budget for each property (<n>[s|m|h])"
         required: false
         default: "120s"
+  # TEMPORARY, drop before merge: run this workflow's campaign, merge, prune
+  # and save on PR #2145, whose branch it is gated to below, to try them
+  # before main.  Its caches are scoped to the PR, so main never sees them.
+  pull_request:
 
 # Serialize campaigns so concurrent saves cannot lose one run's inputs.
 concurrency:
@@ -33,6 +37,8 @@ jobs:
   campaign:
     name: "fuzz/campaign"
     runs-on: "lab"
+    # TEMPORARY, drop before merge (see the pull_request trigger).
+    if: "${{ github.event_name != 'pull_request' || github.head_ref == 'pr/daniel-noland/fuzz-campaign' }}"
     # Allow time for the longer Saturday run, including builds and seed replay.
     timeout-minutes: 300
     env:
@@ -66,12 +72,13 @@ jobs:
         with:
           recipe: "ci::fuzz"
           # Scheduled runs have no time input.
-          recipe_args: "${{ inputs.time || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
+          # TEMPORARY: the pull_request trigger's 20s matches dev.yml's PR campaign.
+          recipe_args: "${{ inputs.time || (github.event_name == 'pull_request' && '20s') || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
       # A failed run can still produce useful inputs and statistics.
       # Pruning and calibration each check for fresh data before saving.
       - name: "prune fuzz corpus"
         id: "prune"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' && github.ref == 'refs/heads/main' }}"
+        if: "${{ always() && steps.campaign.outcome != 'skipped' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}"
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::fuzz-prune"
@@ -83,7 +90,7 @@ jobs:
           key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: "keep fuzz calibration"
         id: "calibrate"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' && github.ref == 'refs/heads/main' }}"
+        if: "${{ always() && steps.campaign.outcome != 'skipped' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}"
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::fuzz-calibrate"
