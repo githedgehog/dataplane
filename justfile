@@ -791,8 +791,8 @@ fuzz-prune campaign:
     @bolero-campaign prune {{ quote(campaign) }}
 
 [private]
-fuzz-calibrate campaign calibration: _ts
-    @{{ _node }} scripts/ts/bin/fuzz.ts {{ _ts_settings }} -- calibrate {{ quote(campaign) }} {{ quote(calibration) }}
+fuzz-calibrate campaign calibration:
+    @bolero-campaign calibrate {{ quote(campaign) }} {{ quote(calibration) }}
 
 # Regenerate the summary from the saved reports (bolero-campaign, from the
 # bolero fork, is on the dev shell's PATH).

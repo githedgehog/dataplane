@@ -283,7 +283,8 @@ thresholds with `fuzz_plateau_min_runs` and `fuzz_plateau_doublings`. Set
 `fuzz_plateau_doublings=0` to disable early stopping.
 
 To give new properties and those with previous findings more time, set
-`FUZZ_CALIBRATION` to an earlier run's `stats.jsonl`. These properties get
+`FUZZ_CALIBRATION` to an earlier run's `stats.jsonl`, or to a file that
+`bolero-campaign calibrate` keeps up to date over several runs. These properties get
 `fuzz_new_factor` times the base budget (4 by default). Without a calibration
 file, all properties get the base budget.
 

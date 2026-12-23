@@ -2,15 +2,12 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { parse as parseToml } from "smol-toml";
 
 import {
-  calibrateFrom,
   calibrationRows,
   fuzzSeconds,
   parseArchiveArgs,
@@ -107,32 +104,4 @@ test("archive makes the corpus root and the calibration absolute", () => {
     options.calibration,
     join(process.cwd(), ".fuzz-corpus/calibration/tests.all.jsonl"),
   );
-});
-
-/** A campaign root under a fresh directory, its `.started` an hour old. */
-const campaign = async (): Promise<string> => {
-  const root = await mkdtemp(join(tmpdir(), "fuzz-test-"));
-  const hourAgo = new Date(Date.now() - 3600_000);
-  await writeFile(`${root}/.started`, "");
-  await utimes(`${root}/.started`, hourAgo, hourAgo);
-  return root;
-};
-
-test("calibration keeps only statistics written since the campaign started", async () => {
-  const root = await campaign();
-  const file = `${root}/calibration/tests.all.jsonl`;
-  try {
-    await assert.rejects(calibrateFrom(root, file), Fatal, "no statistics");
-    await writeFile(`${root}/stats.jsonl`, '{"a":1}\n{"a":2}\n');
-    await calibrateFrom(root, file);
-    assert.equal(await readFile(file, "utf8"), '{"a":1}\n{"a":2}\n');
-    await writeFile(`${root}/stats.jsonl`, '{"a":1,"earlier":true}\n');
-    await assert.rejects(calibrateFrom(root, file), Fatal, "nothing ran");
-    await writeFile(`${root}/stats.jsonl`, '{"a":1}\n');
-    const old = new Date(Date.now() - 7200_000);
-    await utimes(`${root}/stats.jsonl`, old, old);
-    await assert.rejects(calibrateFrom(root, file), Fatal, "stale statistics");
-  } finally {
-    await rm(root, { recursive: true });
-  }
 });

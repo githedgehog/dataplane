@@ -2,22 +2,14 @@
 // Copyright Open Network Fabric Authors
 
 // Coverage-guided fuzz campaigns over a Nix-built test archive: running one
-// (`just fuzz-archive`), and keeping its statistics as the next campaign's
-// calibration. The rest is bolero-campaign's, from the bolero fork: the
-// engine side, one property at a time, as nextest's wrapper (`wrap`), the
-// test list (`list`), the summary (`stats`) and the cache upkeep (`prune`).
+// (`just fuzz-archive`). The rest is bolero-campaign's, from the bolero fork:
+// the engine side, one property at a time, as nextest's wrapper (`wrap`), the
+// test list (`list`), the summary (`stats`) and the cache upkeep (`prune`,
+// `calibrate`).
 
-import {
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import * as z from "zod";
@@ -270,37 +262,4 @@ export const fuzzArchive = async (
   if (stats.code !== 0)
     ci.warning(`bolero-campaign stats could not summarise ${root}`);
   return status;
-};
-
-/** `path`'s modification time in ms, or undefined if it does not exist. */
-const mtime = async (path: string): Promise<number | undefined> =>
-  (await stat(path).catch(() => undefined))?.mtimeMs;
-
-/**
- * Keeps this campaign's statistics as the calibration the next campaigns
- * budget by. The statistics must have been written since it started, and hold
- * a property that it ran; `stats` keeps the rest, marked `earlier`.
- */
-export const calibrateFrom = async (
-  root: string,
-  calibration: string,
-): Promise<void> => {
-  const stats = `${root}/stats.jsonl`;
-  const written = await mtime(stats);
-  const started = await mtime(`${root}/.started`);
-  const text = await readFile(stats, "utf8").catch(() => "");
-  if (
-    text === "" ||
-    written === undefined ||
-    started === undefined ||
-    written <= started ||
-    !text.split("\n").some((row) => row !== "" && !JSON.parse(row).earlier)
-  ) {
-    fatal(`no statistics from this campaign (${stats}); not calibrating`);
-  }
-  await mkdir(dirname(calibration), { recursive: true });
-  await copyFile(stats, calibration);
-  console.log(
-    `calibration: ${text.split("\n").length - 1} properties -> ${calibration}`,
-  );
 };

@@ -83,11 +83,8 @@ coverage profile="debug":
 
 # Use a per-property budget. Labeled PRs can extend it using cached
 # statistics. Scheduled runs give each property the same budget.
-# The .started marker lets pruning and calibration reject stale output.
 [doc("Run a libFuzzer campaign over every bolero property")]
 fuzz time="20s" profile="checked":
-    mkdir -p "{{ fuzz_campaign }}"
-    touch "{{ fuzz_campaign }}/.started"
     just {{ _lab }} profile={{ profile }} fuzz-archive tests.all {{ time }}
 
 # Cache only */*/corpus. Upload crash inputs from artifacts/ separately.
@@ -96,14 +93,15 @@ fuzz_campaign := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") 
 # Cache calibration separately so corpus pruning cannot remove it.
 fuzz_calibration_file := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") / "calibration" / "tests.all.jsonl"
 
-# Use only statistics written during this campaign.
+# Update the calibration with what this campaign learned; a property that it
+# did not reach keeps the row it has.
 [doc("Keep this campaign's statistics as the next campaigns' calibration")]
 fuzz-calibrate:
     just fuzz-calibrate "{{ fuzz_campaign }}" "{{ fuzz_calibration_file }}"
 
 # Prune against the archive's test list so interrupted campaigns keep
-# inputs for tests they never reached. Require a fresh list and at least
-# one new stderr.log before deleting anything.
+# inputs for tests they never reached. It deletes nothing unless the list is
+# this campaign's and some test ran.
 [doc("Drop corpora of tests the archive no longer holds, before caching the rest")]
 fuzz-prune:
     just fuzz-prune "{{ fuzz_campaign }}"
