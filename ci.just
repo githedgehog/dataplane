@@ -81,8 +81,8 @@ check-each profile="debug":
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
-# Use a per-property budget. Labeled PRs can extend it using cached
-# statistics. Scheduled runs give each property the same budget.
+# The time is each property's budget. With a cached calibration, new properties
+# and those with earlier findings get FUZZ_NEW_FACTOR times as much.
 [doc("Run a libFuzzer campaign over every bolero property")]
 fuzz time="20s" profile="checked":
     just {{ _lab }} profile={{ profile }} fuzz-archive tests.all {{ time }}

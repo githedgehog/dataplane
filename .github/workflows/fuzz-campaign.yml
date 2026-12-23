@@ -80,12 +80,13 @@ jobs:
         with:
           recipe: "ci::fuzz"
           recipe_args: "${{ inputs.time }}"
-      # A failed run can still produce useful inputs and statistics.
+      # A failed run can still produce useful inputs and statistics, unless it
+      # failed before the campaign listed its tests, as a broken build does.
       # Pruning and calibration each check for fresh data, and run whether or
       # not the results are saved, so that every campaign exercises them.
       - name: "prune fuzz corpus"
         id: "prune"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' }}"
+        if: "${{ always() && hashFiles('.fuzz-corpus/tests.all/.tests') != '' }}"
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::fuzz-prune"
@@ -97,7 +98,7 @@ jobs:
           key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
       - name: "keep fuzz calibration"
         id: "calibrate"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' }}"
+        if: "${{ always() && hashFiles('.fuzz-corpus/tests.all/.tests') != '' }}"
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         with:
           recipe: "ci::fuzz-calibrate"

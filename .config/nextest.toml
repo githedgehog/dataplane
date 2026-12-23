@@ -159,8 +159,6 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 [test-groups]
 vm = { max-threads = 1 }
 
-# Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
-# limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
 # The end-to-end tests: the few broad tests that drive as much of the system
 # as they can, typically by applying generated configurations under traffic.
 # Coverage reports what they reach apart from the focused tests, so that
@@ -188,6 +186,8 @@ run-wrapper = "corpus-replay-e2e"
 filter = "all()"
 run-wrapper = "corpus-replay"
 
+# Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
+# limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
 [profile.scratch]
 slow-timeout = { period = "10s", terminate-after = 1 }
 global-timeout = "300s"
