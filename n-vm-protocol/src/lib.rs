@@ -852,6 +852,63 @@ pub const CMDLINE_SEEDS_MOUNT: &str = "n_it.seeds_mount";
 /// the seeds share is mounted.
 pub const ENV_SEEDS_MOUNT: &str = "N_VM_SEEDS_MOUNT";
 
+// == The coverage share ==
+//
+// A coverage build's test binary writes its profile when it exits, to the
+// file `LLVM_PROFILE_FILE` names.  A VM test's binary runs three times: in
+// the host tier, which writes where it was told, and in the container tier
+// and the guest, which see none of the host's directories.  The coverage
+// share opens one for both, so what a VM test runs counts towards coverage.
+
+/// The variable naming the file a coverage build writes its profile to.
+pub const ENV_LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
+
+/// Path to the Unix socket of the virtiofs daemon serving the coverage
+/// share.
+pub const VIRTIOFSD_COVERAGE_SOCKET_PATH: &str = "/vm/virtiofsd-coverage.sock";
+
+/// The virtiofs tag identifying the writable coverage share in the guest.
+pub const VIRTIOFS_COVERAGE_TAG: &str = "coverage";
+
+/// Container path at which the host directory for a test's coverage
+/// profiles is bind-mounted.
+pub const COVERAGE_SHARE_PATH: &str = "/vm.coverage";
+
+/// Kernel command-line key carrying the guest path at which the writable
+/// coverage share should be mounted.
+///
+/// Absent unless [`ENV_LLVM_PROFILE_FILE`] is set.
+pub const CMDLINE_COVERAGE_MOUNT: &str = "n_it.coverage_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the coverage share is mounted.
+pub const ENV_COVERAGE_MOUNT: &str = "N_VM_COVERAGE_MOUNT";
+
+/// The file the container tier writes its profile to, in the coverage
+/// share.
+///
+/// Without `%m`: the container tier is one process, and the host tier
+/// creates this file before the container starts, so that the profile the
+/// container tier writes into it as root keeps the host user as its owner.
+pub const COVERAGE_CONTAINER_FILE: &str = "container.profraw";
+
+/// The file pattern the guest writes its profiles to, in the coverage share.
+///
+/// `%m` pools the profiles of every process the guest runs from the same
+/// binary -- a corpus merge relaunches the test binary -- into one file.
+pub const COVERAGE_GUEST_PATTERN: &str = "guest-%m.profraw";
+
+/// The directory a host's profiles go in, from the value of
+/// [`ENV_LLVM_PROFILE_FILE`]: the file pattern's parent.  [`None`] for an
+/// empty value, a bare file name, or a directory that is itself a pattern
+/// (`%p/default.profraw`), which names no one directory to open.
+#[must_use]
+pub fn coverage_dir(value: &str) -> Option<&str> {
+    let (dir, file) = value.rsplit_once('/')?;
+    let dir = if dir.is_empty() { "/" } else { dir };
+    (!file.is_empty() && !dir.contains('%')).then_some(dir)
+}
+
 /// Container-tier environment variable carrying the guest path at which
 /// the corpus share is mounted.
 pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
@@ -928,6 +985,18 @@ pub const CRASHES_SHARE: GuestShare = GuestShare {
     writable: true,
 };
 
+/// The share a coverage build's container tier and guest write their
+/// profiles to.
+pub const COVERAGE_SHARE: GuestShare = GuestShare {
+    role: "coverage",
+    tag: VIRTIOFS_COVERAGE_TAG,
+    container_path: COVERAGE_SHARE_PATH,
+    socket_path: VIRTIOFSD_COVERAGE_SOCKET_PATH,
+    cmdline_key: CMDLINE_COVERAGE_MOUNT,
+    env_key: ENV_COVERAGE_MOUNT,
+    writable: true,
+};
+
 /// The share holding a seed corpus the guest cannot otherwise read.
 pub const SEEDS_SHARE: GuestShare = GuestShare {
     role: "seeds",
@@ -946,7 +1015,13 @@ pub const SEEDS_SHARE: GuestShare = GuestShare {
 /// a test can extend.  The report share comes first because its directory
 /// usually encloses the corpus and crashes ones (`n-it` mounts parents
 /// first regardless).
-pub const GUEST_SHARES: [GuestShare; 4] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
+pub const GUEST_SHARES: [GuestShare; 5] = [
+    REPORT_SHARE,
+    CORPUS_SHARE,
+    CRASHES_SHARE,
+    SEEDS_SHARE,
+    COVERAGE_SHARE,
+];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1618,6 +1693,22 @@ mod fuzz_dirs_tests {
         }
         let read_only: Vec<_> = GUEST_SHARES.iter().filter(|s| !s.writable).collect();
         assert_eq!(read_only, [&SEEDS_SHARE]);
+    }
+
+    /// The host's profiles go in the directory of the file pattern, which
+    /// must name one directory.
+    #[test]
+    fn the_coverage_directory_is_the_profile_patterns_parent() {
+        assert_eq!(
+            coverage_dir("/w/target/coverage/profraw/cov-%m.profraw"),
+            Some("/w/target/coverage/profraw")
+        );
+        assert_eq!(coverage_dir("profraw/cov-%m.profraw"), Some("profraw"));
+        assert_eq!(coverage_dir("/cov.profraw"), Some("/"));
+        assert_eq!(coverage_dir("default.profraw"), None);
+        assert_eq!(coverage_dir(""), None);
+        assert_eq!(coverage_dir("/w/%p/cov.profraw"), None);
+        assert_eq!(coverage_dir("/w/profraw/"), None);
     }
 
     /// One directory, not two shares over it.

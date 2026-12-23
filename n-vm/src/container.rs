@@ -190,19 +190,28 @@ fn plan_fuzz_shares(
 /// engine finds it missing in the guest just as it would outside one.
 fn resolve_shares(
     vm_config: &crate::config::VmConfig,
+    test_name: &str,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
-    if !vm_config.is_fuzz_target() {
-        return Ok(Vec::new());
+    let mut planned = Vec::new();
+    let mut host_root = String::new();
+    if vm_config.is_fuzz_target() {
+        let workspace = workspace_root().ok_or(ContainerError::CorpusWithoutWorkspace)?;
+        host_root = workspace.to_str().unwrap_or_default().to_owned();
+
+        // The raw value, before `write_forwarded_env` rewrites it: these are
+        // host paths, and this tier is the only one that can act on them.
+        let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
+        let report = std::env::var(n_vm_protocol::ENV_REPORT).unwrap_or_default();
+        planned = plan_fuzz_shares(vm_config, &engine, &report, &workspace)?;
+    } else if let Some(root) = workspace_root().as_deref().and_then(Path::to_str) {
+        host_root = root.to_owned();
     }
-    let workspace = workspace_root().ok_or(ContainerError::CorpusWithoutWorkspace)?;
-    let host_root = workspace.to_str().unwrap_or_default();
+    let coverage = std::env::var(n_vm_protocol::ENV_LLVM_PROFILE_FILE).unwrap_or_default();
+    if let Some(dir) = coverage_dir(&coverage, test_name) {
+        planned.push((n_vm_protocol::COVERAGE_SHARE, dir));
+    }
 
-    // The raw value, before `write_forwarded_env` rewrites it: these are
-    // host paths, and this tier is the only one that can act on them.
-    let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
-    let report = std::env::var(n_vm_protocol::ENV_REPORT).unwrap_or_default();
-
-    plan_fuzz_shares(vm_config, &engine, &report, &workspace)?
+    planned
         .into_iter()
         .filter(|(share, host_dir)| share.writable || host_dir.is_dir())
         .map(|(share, host_dir)| {
@@ -212,15 +221,19 @@ fn resolve_shares(
             // squashing for the directory itself.
             if share.writable {
                 std::fs::create_dir_all(&host_dir).map_err(|source| {
-                    ContainerError::CorpusDirCreate {
+                    ContainerError::ShareDirCreate {
+                        role: share.role,
                         path: host_dir.clone(),
                         source,
                     }
                 })?;
             }
+            if share == n_vm_protocol::COVERAGE_SHARE {
+                create_container_profile(&host_dir)?;
+            }
             let guest_path = n_vm_protocol::remap_workspace_paths(
                 host_dir.to_str().unwrap_or_default(),
-                host_root,
+                &host_root,
             );
             Ok(ResolvedShare {
                 share,
@@ -229,6 +242,47 @@ fn resolve_shares(
             })
         })
         .collect()
+}
+
+/// The directory a VM test's container tier and guest write their coverage
+/// profiles to, if this is a coverage run: one of its own, under the
+/// directory of `profile_file` (the value of `LLVM_PROFILE_FILE`), so that
+/// tests running at once never share a file.  `llvm-profdata` merges what
+/// it finds there with the host's profiles.
+///
+/// A relative `profile_file` is the profile runtime's, resolved against this
+/// process's working directory, as the host tier's own profile is.
+fn coverage_dir(profile_file: &str, test_name: &str) -> Option<PathBuf> {
+    let dir = Path::new(n_vm_protocol::coverage_dir(profile_file)?);
+    let dir = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(dir)
+    };
+    let test: String = test_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    Some(
+        dir.join("vm")
+            .join(format!("{test}-{}", std::process::id())),
+    )
+}
+
+/// Creates the file the container tier writes its profile to, so that the
+/// host user owns it.  The container tier runs as root and writes through
+/// the bind mount, with no virtiofsd to give the file the host user; the
+/// profile runtime rewrites a file that exists in place, owner and all.
+fn create_container_profile(dir: &Path) -> Result<(), ContainerError> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(n_vm_protocol::COVERAGE_CONTAINER_FILE);
+    std::fs::write(&path, b"")
+        .and_then(|()| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)))
+        .map_err(|source| ContainerError::ShareDirCreate {
+            role: n_vm_protocol::COVERAGE_SHARE.role,
+            path,
+            source,
+        })
 }
 
 fn workspace_root() -> Option<PathBuf> {
@@ -497,6 +551,22 @@ impl ContainerParams {
                         .iter()
                         .map(|active| format!("{}={}", active.share.env_key, active.guest_path)),
                 )
+                // A coverage build's container tier writes its profile through
+                // the coverage share's bind mount, to the file the host tier
+                // made for it.
+                .chain(
+                    shares
+                        .iter()
+                        .any(|active| active.share == n_vm_protocol::COVERAGE_SHARE)
+                        .then(|| {
+                            format!(
+                                "{}={}/{}",
+                                n_vm_protocol::ENV_LLVM_PROFILE_FILE,
+                                n_vm_protocol::COVERAGE_SHARE_PATH,
+                                n_vm_protocol::COVERAGE_CONTAINER_FILE,
+                            )
+                        }),
+                )
                 // Same "only when set" discipline: virtiofsd runs in this
                 // tier, so the override has to reach it here.
                 .chain(
@@ -668,6 +738,7 @@ impl ContainerParams {
     fn write_forwarded_env(
         &self,
         rss_limit_mib: Option<u32>,
+        coverage_guest_path: Option<&str>,
     ) -> Result<Option<PathBuf>, ContainerError> {
         let extra = std::env::var(n_vm_protocol::ENV_FORWARD).ok();
         // Values are rewritten, not just carried. A forwarded variable that names a host path
@@ -702,6 +773,15 @@ impl ContainerParams {
                 (name, value)
             })
             .collect();
+        // Not carried but chosen: the host's profile path names nothing in
+        // the guest, which writes to its mount of the coverage share.
+        if let Some(dir) = coverage_guest_path {
+            vars.retain(|(name, _)| name != n_vm_protocol::ENV_LLVM_PROFILE_FILE);
+            vars.push((
+                n_vm_protocol::ENV_LLVM_PROFILE_FILE.to_owned(),
+                format!("{dir}/{}", n_vm_protocol::COVERAGE_GUEST_PATTERN),
+            ));
+        }
         if vars.is_empty() {
             return Ok(None);
         }
@@ -1407,12 +1487,16 @@ pub fn run_test_in_vm<F: FnOnce()>(
 
         // Which windows this run opens, and where each is backed.  See
         // `resolve_shares`.
-        let shares = resolve_shares(&vm_config)?;
+        let shares = resolve_shares(&vm_config, &params.test_name)?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
         // fuzzing configuration.
-        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib())?;
+        let coverage = shares
+            .iter()
+            .find(|active| active.share == n_vm_protocol::COVERAGE_SHARE)
+            .map(|active| active.guest_path.as_str());
+        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib(), coverage)?;
 
         let config = params.build_config(
             backend,
@@ -1802,6 +1886,56 @@ mod tests {
         };
         assert_eq!(read_only(n_vm_protocol::CORPUS_SHARE_PATH), Some(false));
         assert_eq!(read_only(n_vm_protocol::SEEDS_SHARE_PATH), Some(true));
+    }
+
+    /// Each VM test's profiles get a directory of their own under the
+    /// host's, so that tests running at once never write the same file.
+    #[test]
+    fn a_vm_test_writes_its_coverage_beside_the_hosts() {
+        let dir =
+            coverage_dir("/w/target/profraw/cov-%m.profraw", "tests::a::b").expect("a directory");
+        assert_eq!(
+            dir,
+            PathBuf::from(format!(
+                "/w/target/profraw/vm/tests__a__b-{}",
+                std::process::id()
+            ))
+        );
+        assert!(coverage_dir("", "t").is_none());
+        assert!(coverage_dir("default.profraw", "t").is_none());
+        let relative = coverage_dir("profraw/cov-%m.profraw", "t").expect("a directory");
+        assert!(relative.is_absolute(), "{}", relative.display());
+    }
+
+    /// The container tier writes its profile through the coverage share's
+    /// bind mount, and only when there is one.
+    #[test]
+    fn the_container_tier_writes_its_profile_to_the_coverage_share() {
+        let profile = |shares: &[ResolvedShare]| {
+            sample_params()
+                .build_config(
+                    EffectiveBackend::CloudHypervisor,
+                    Accel::Kvm,
+                    None,
+                    shares,
+                    None,
+                )
+                .env
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.starts_with("LLVM_PROFILE_FILE="))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(profile(&[]), Vec::<String>::new());
+        let shares = [ResolvedShare {
+            share: n_vm_protocol::COVERAGE_SHARE,
+            host_dir: PathBuf::from("/w/profraw/vm/t-1"),
+            guest_path: "/workspace/profraw/vm/t-1".into(),
+        }];
+        assert_eq!(
+            profile(&shares),
+            ["LLVM_PROFILE_FILE=/vm.coverage/container.profraw"]
+        );
     }
 
     /// Builds a representative [`ContainerParams`] for use in config
