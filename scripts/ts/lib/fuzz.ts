@@ -248,7 +248,7 @@ export const fuzzArchive = async (
     const config = `${configDir}/nextest.toml`;
     await writeFile(config, toolConfig(deadline));
     status = (
-      await $`cargo nextest run --profile fuzz ${`--tool-config-file=fuzz-archive:${config}`} --archive-file ${archive} --workspace-remap ${REPO} --no-tests pass ${shellWords(settings.filter)} ${nextestArgs}`
+      await $`cargo nextest run --profile fuzz ${`--tool-config-file=fuzz-archive:${config}`} --archive-file ${archive} --workspace-remap ${REPO} ${shellWords(settings.filter)} ${nextestArgs}`
         .env(env)
         .noThrow()
     ).code;
