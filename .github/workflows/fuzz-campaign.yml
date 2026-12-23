@@ -109,6 +109,9 @@ jobs:
           key: "fuzz-calibration-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
       # Upload reproducers even when the campaign fails. These artifacts
       # are public, including the inputs that triggered each failure.
+      # With them, each property's merge log and the campaign's statistics,
+      # whose `merge-kept` class names the merges that failed: nextest keeps
+      # no output of a passing test, so the log is the only account of why.
       - name: "upload fuzz findings"
         if: "${{ always() }}"
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
@@ -116,6 +119,8 @@ jobs:
           name: "fuzz-findings"
           path: |
             .fuzz-corpus/**/artifacts/**
+            .fuzz-corpus/tests.all/*/*/merge.log
+            .fuzz-corpus/tests.all/stats.*
             target/nextest/fuzz/junit.xml
           if-no-files-found: "ignore"
           # The upload skips .fuzz-corpus by default.
