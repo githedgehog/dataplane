@@ -28,9 +28,10 @@ await runMain("coverage", async () => {
   await fetchCrates();
 
   const targetDir = await llvmCovTargetDir(env);
-  await $`cargo llvm-cov clean --workspace`.env(env);
-  // The clean leaves VM and end-to-end tests' profiles, a level down.
+  // Whatever VM and end-to-end tests an interrupted run left a level down,
+  // the clean would leave too, and the report would count.
   await flattenProfiles(targetDir);
+  await $`cargo llvm-cov clean --workspace`.env(env);
   // Report partial coverage before passing on a test failure.
   const tested =
     await $`cargo llvm-cov --no-report --branch nextest ${nextestArgs}`

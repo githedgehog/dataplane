@@ -118,7 +118,7 @@ const PROFILE_SUBDIRS = [E2E_PROFILES, "vm"] as const;
  * Moves the profiles from under `dir/e2e` and `dir/vm` into `dir` itself,
  * where cargo llvm-cov looks for them (and only there, as it does when it
  * cleans), named for where they came from; and drops what is left. Run before
- * a report, and before a run so that it starts with none.
+ * a report, and before a clean so that it takes these too.
  *
  * Only the two directories this workspace writes, not the whole of `dir`:
  * cargo llvm-cov's is also its target directory.
