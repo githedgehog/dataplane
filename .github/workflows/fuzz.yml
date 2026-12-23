@@ -1,5 +1,6 @@
-# Only this workflow on main updates the shared corpus and statistics.
-# Labeled PRs restore both in dev.yml to seed tests and set their budgets.
+# The scheduled fuzz campaign: the only one that saves the shared corpus and
+# statistics, and only on main.  Its steps are fuzz-campaign.yml's, which
+# dev.yml's labeled PR campaigns run too, without saving.
 #
 # Keep the schedule separate from dev.yml, where non-PR events enable
 # all jobs that use ci-gate.
@@ -11,7 +12,7 @@ on:
     # Sunday through Friday, 120 seconds per property.
     - cron: "0 5 * * 0-5"
     # Saturday, 240 seconds per property. Keep this cron expression
-    # in sync with the recipe_args condition below.
+    # in sync with the time condition below.
     - cron: "0 9 * * 6"
   workflow_dispatch:
     inputs:
@@ -20,10 +21,6 @@ on:
         description: "libFuzzer budget for each property (<n>[s|m|h])"
         required: false
         default: "120s"
-  # TEMPORARY, drop before merge: run this workflow's campaign, merge, prune
-  # and save on PR #2145, whose branch it is gated to below, to try them
-  # before main.  Its caches are scoped to the PR, so main never sees them.
-  pull_request:
 
 # Serialize campaigns so concurrent saves cannot lose one run's inputs.
 concurrency:
@@ -35,81 +32,13 @@ permissions:
 
 jobs:
   campaign:
-    name: "fuzz/campaign"
-    runs-on: "lab"
-    # TEMPORARY, drop before merge (see the pull_request trigger).
-    if: "${{ github.event_name != 'pull_request' || github.head_ref == 'pr/daniel-noland/fuzz-campaign' }}"
-    # Allow time for the longer Saturday run, including builds and seed replay.
-    timeout-minutes: 300
-    env:
-      # Keep these settings in sync with ci-env in dev.yml.
-      USER: "runner"
-      JUST_VARS: ""
-      N_VM_HOST_SHARE_DIR: "${{ github.workspace }}/../n-vm-share"
-    steps:
-      - name: "Checkout repository"
-        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: "./.github/actions/nix-setup" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        with:
-          cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
-          cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      # Keep cache paths and key prefixes in sync with dev.yml.
-      - name: "restore fuzz corpus"
-        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
-        with:
-          path: ".fuzz-corpus/tests.all/*/*/corpus"
-          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
-          restore-keys: "fuzz-corpus-v1-tests.all-"
-      - name: "fuzz-archive"
-        id: "campaign"
-        uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        env:
-          # Match the VM timeout allowance in dev.yml.
-          N_VM_OVERHEAD_SCALE: "3"
-        with:
-          recipe: "ci::fuzz"
-          # Scheduled runs have no time input.
-          # TEMPORARY: the pull_request trigger's budget, for trials of the nightly's.
-          recipe_args: "${{ inputs.time || (github.event_name == 'pull_request' && '240s') || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
-      # A failed run can still produce useful inputs and statistics.
-      # Pruning and calibration each check for fresh data before saving.
-      - name: "prune fuzz corpus"
-        id: "prune"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}"
-        uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        with:
-          recipe: "ci::fuzz-prune"
-      - name: "save fuzz corpus"
-        if: "${{ always() && steps.prune.outcome == 'success' }}"
-        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
-        with:
-          path: ".fuzz-corpus/tests.all/*/*/corpus"
-          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
-      - name: "keep fuzz calibration"
-        id: "calibrate"
-        if: "${{ always() && steps.campaign.outcome != 'skipped' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}"
-        uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        with:
-          recipe: "ci::fuzz-calibrate"
-      - name: "save fuzz calibration"
-        if: "${{ always() && steps.calibrate.outcome == 'success' }}"
-        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
-        with:
-          path: ".fuzz-corpus/calibration/tests.all.jsonl"
-          key: "fuzz-calibration-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
-      # Crash inputs are public artifacts, as in dev.yml.
-      - name: "upload fuzz findings"
-        if: "${{ always() }}"
-        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: "fuzz-findings"
-          path: |
-            .fuzz-corpus/**/artifacts/**
-            target/nextest/fuzz/junit.xml
-          if-no-files-found: "ignore"
-          # The upload skips .fuzz-corpus by default.
-          include-hidden-files: true
-          retention-days: 30
+    name: "fuzz"
+    uses: "./.github/workflows/fuzz-campaign.yml"
+    with:
+      # Scheduled runs have no time input.  Keep this cron expression in
+      # sync with the Saturday schedule above.
+      time: "${{ inputs.time || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
+      save: true
+    secrets:
+      CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
+      CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"

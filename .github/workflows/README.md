@@ -222,17 +222,20 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 #### Purpose
 
 Run `just ci::fuzz` to grow the shared corpus and collect per-property
-statistics. Each property's corpus is merged down to the inputs that cover
-its features after it runs. The workflow saves both caches only on `main`. Before saving,
-`just ci::fuzz-prune` drops inputs for tests missing from the archive and
-`just ci::fuzz-calibrate` copies the latest statistics.
+statistics. The campaign's steps live in `fuzz-campaign.yml`, a reusable
+workflow that `fuzz.yml` and `dev.yml` both call, so a PR runs the same steps
+as the nightly campaign. Each property's corpus is merged down to the inputs
+that cover its features after it runs. Then `just ci::fuzz-prune` drops
+inputs for tests missing from the archive and `just ci::fuzz-calibrate`
+copies the latest statistics. Only `fuzz.yml` asks to save the corpus and
+the statistics, and `fuzz-campaign.yml` saves them only on `main`.
 
-On PRs labeled `ci:+fuzz/campaign`, `dev.yml` reads both caches. The default
-budget is 20 seconds per property. With cached statistics, new properties
-and those with previous findings get 80 seconds each. It skips the merge,
-since it does not save the corpus. Both workflows can
-stop a property early when edge coverage plateaus. They upload crash
-inputs and the JUnit report as the `fuzz-findings` artifact.
+Every campaign restores both caches. With cached statistics, new properties
+and those with previous findings get four times the base budget. On PRs
+labeled `ci:+fuzz/campaign`, `dev.yml` runs a campaign at 20 seconds per
+property, merging but not saving. Campaigns can stop a property early when
+edge coverage plateaus. They upload crash inputs and the JUnit report as the
+`fuzz-findings` artifact.
 
 The `test`, `sanitize` and `coverage` jobs in `dev.yml` also restore the
 corpus and replay it. The `test` and `sanitize` jobs spend at most half of
