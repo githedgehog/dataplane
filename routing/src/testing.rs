@@ -17,7 +17,7 @@ use crate::evpn::Vtep;
 
 use crate::fib::fibtable::{FibTableReader, FibTableReaderFactory, FibTableWriter};
 use crate::interfaces::iftablerw::{IfTableReader, IfTableReaderFactory, IfTableWriter};
-use crate::interfaces::interface::{IfDataEthernet, IfState, IfType, RouterInterfaceConfig};
+use crate::interfaces::interface::{IfState, IfType, RouterInterfaceSpec};
 use crate::rib::vrf::VrfId;
 
 pub struct RouterTables {
@@ -97,13 +97,17 @@ impl RouterTables {
         name: InterfaceName,
         mac: SourceMac,
     ) -> &mut Self {
-        let mut config = RouterInterfaceConfig::new(name, ifindex);
-        config.set_iftype(IfType::Ethernet(IfDataEthernet::new(mac)));
-        config.set_admin_state(IfState::Up);
-        self.interfaces
-            .add_interface(config)
-            .expect("interface index is already in use");
-        let _ = self.interfaces.set_iface_oper_state(ifindex, IfState::Up);
+        let spec = RouterInterfaceSpec {
+            ifindex,
+            name,
+            iftype: IfType::Ethernet,
+            mac: Some(mac),
+            admin_state: IfState::Up,
+            oper_state: IfState::Up,
+            mtu: None,
+        };
+        let update = self.interfaces.add_interface(spec);
+        assert!(update.created, "interface index is already in use");
         self
     }
 
@@ -113,8 +117,11 @@ impl RouterTables {
         admin: IfState,
         oper: IfState,
     ) -> &mut Self {
-        let _ = self.interfaces.set_iface_admin_state(ifindex, admin);
-        let _ = self.interfaces.set_iface_oper_state(ifindex, oper);
+        if let Ok(mut spec) = self.interfaces.get_interface_spec(ifindex) {
+            spec.admin_state = admin;
+            spec.oper_state = oper;
+            self.interfaces.add_interface(spec);
+        }
         self
     }
 

@@ -5,8 +5,12 @@
 
 use crate::VrfId;
 use crate::errors::RouterError;
-use crate::interfaces::interface::{IfState, Interface, RouterInterfaceConfig};
+#[cfg(test)]
+use crate::interfaces::interface::IfState;
+use crate::interfaces::interface::{Interface, RouterInterfaceSpec};
 use ahash::RandomState;
+#[cfg(test)]
+use net::interface::Mtu;
 use net::interface::address::IfAddr;
 use net::interface::{InterfaceIndex, InterfaceName};
 use std::collections::HashMap;
@@ -48,47 +52,19 @@ impl IfTable {
         self.by_index.values_mut()
     }
 
-    /// Add an [`Interface`] to the table
-    pub(crate) fn add_interface(
-        &mut self,
-        config: &RouterInterfaceConfig,
-    ) -> Result<(), RouterError> {
-        let ifindex = config.ifindex;
-        if self.contains(ifindex) {
-            error!("Failed to add interface with ifindex {ifindex}: already exists");
-            return Err(RouterError::InterfaceExists(ifindex));
-        }
-        self.by_index.insert(ifindex, Interface::new(config));
-        Ok(())
-    }
-
-    /// Modify an [`Interface`] with the provided config
-    pub(crate) fn mod_interface(
-        &mut self,
-        config: &RouterInterfaceConfig,
-    ) -> Result<(), RouterError> {
-        let ifindex = config.ifindex;
-        let Some(iface) = self.by_index.get_mut(&ifindex) else {
-            error!("Failed to modify interface with ifindex {ifindex}: not found");
-            return Err(RouterError::NoSuchInterface(ifindex));
+    /// Add an [`Interface`] from the given `spec` or update it if it already exists
+    pub(super) fn add_interface(&mut self, spec: &RouterInterfaceSpec) {
+        let Some(iface) = self.get_interface_mut(spec.ifindex) else {
+            self.by_index
+                .insert(spec.ifindex, Interface::from_spec(spec));
+            return;
         };
-        if iface.name != config.name {
-            iface.name.clone_from(&config.name);
-        }
-        if iface.description != config.description {
-            iface.description.clone_from(&config.description);
-        }
-        if iface.iftype != config.iftype {
-            iface.iftype = config.iftype.clone();
-        }
-        if iface.admin_state != config.admin_state {
-            iface.admin_state = config.admin_state;
-        }
-        if iface.mtu != config.mtu {
-            iface.mtu = config.mtu;
-        }
-
-        Ok(())
+        iface.name.clone_from(&spec.name);
+        iface.iftype.clone_from(&spec.iftype);
+        iface.mac = spec.mac;
+        iface.set_mtu(spec.mtu);
+        iface.set_admin_state(spec.admin_state);
+        iface.set_oper_state(spec.oper_state);
     }
 
     /// Remove an [`Interface`] from the table
@@ -105,10 +81,29 @@ impl IfTable {
         self.by_index.get(&ifindex)
     }
 
+    /// Get an interface by its name (slow, used only for config check)
+    #[must_use]
+    pub fn get_interface_by_name(&self, ifname: &InterfaceName) -> Option<&Interface> {
+        self.by_index.values().find(|iface| iface.name == *ifname)
+    }
+
     /// Get a mutable reference to an [`Interface`]
     #[must_use]
     pub(crate) fn get_interface_mut(&mut self, ifindex: InterfaceIndex) -> Option<&mut Interface> {
         self.by_index.get_mut(&ifindex)
+    }
+
+    /// Get a mutable reference to an [`Interface`] and return an error if not found
+    /// # Errors
+    ///
+    /// Fails if the interface is not found
+    pub(crate) fn get_interface_mut_err(
+        &mut self,
+        ifindex: InterfaceIndex,
+    ) -> Result<&mut Interface, RouterError> {
+        self.by_index
+            .get_mut(&ifindex)
+            .ok_or(RouterError::NoSuchInterface(ifindex))
     }
 
     /// Assign an [`IfAddress`] to an [`Interface`]
@@ -121,11 +116,7 @@ impl IfTable {
         ifindex: InterfaceIndex,
         ifaddr: IfAddr,
     ) -> Result<(), RouterError> {
-        let iface = self
-            .by_index
-            .get_mut(&ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
+        let iface = self.get_interface_mut_err(ifindex)?;
         let _ = iface.add_ifaddr(ifaddr);
         Ok(())
     }
@@ -140,11 +131,7 @@ impl IfTable {
         ifindex: InterfaceIndex,
         ifaddr: IfAddr,
     ) -> Result<(), RouterError> {
-        let iface = self
-            .by_index
-            .get_mut(&ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
+        let iface = self.get_interface_mut_err(ifindex)?;
         iface
             .del_ifaddr(ifaddr)
             .then_some(())
@@ -170,48 +157,58 @@ impl IfTable {
         ifindex: InterfaceIndex,
         vrfid: VrfId,
     ) -> Result<(), RouterError> {
-        let iface = self
-            .get_interface_mut(ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
+        let iface = self.get_interface_mut_err(ifindex)?;
         iface.attach_vrf(vrfid);
         Ok(())
     }
 
     /// Detach [`Interface`] from wherever it is attached
     pub(crate) fn detach_from_vrf(&mut self, ifindex: InterfaceIndex) -> Result<(), RouterError> {
-        let iface = self
-            .get_interface_mut(ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
+        let iface = self.get_interface_mut_err(ifindex)?;
         iface.detach();
         Ok(())
     }
 
     /// Set the operational state of an [`Interface`], if found
+    #[cfg(test)]
     pub(super) fn set_oper_state(
         &mut self,
         ifindex: InterfaceIndex,
         state: IfState,
     ) -> Result<(), RouterError> {
-        let iface = self
-            .get_interface_mut(ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
+        let iface = self.get_interface_mut_err(ifindex)?;
         iface.set_oper_state(state);
         Ok(())
     }
 
     /// Set the admin state of an [`Interface`], if found
+    #[cfg(test)]
     pub(super) fn set_admin_state(
         &mut self,
         ifindex: InterfaceIndex,
         state: IfState,
     ) -> Result<(), RouterError> {
-        let iface = self
-            .get_interface_mut(ifindex)
-            .ok_or(RouterError::NoSuchInterface(ifindex))?;
-
+        let iface = self.get_interface_mut_err(ifindex)?;
         iface.set_admin_state(state);
+        Ok(())
+    }
+
+    /// Set the mtu of an [`Interface`], if found
+    #[cfg(test)]
+    pub(super) fn set_mtu(&mut self, ifindex: InterfaceIndex, mtu: Mtu) -> Result<(), RouterError> {
+        let iface = self.get_interface_mut_err(ifindex)?;
+        iface.set_mtu(Some(mtu));
+        Ok(())
+    }
+
+    /// Set the description of an [`Interface`]
+    pub(crate) fn set_description(
+        &mut self,
+        ifindex: InterfaceIndex,
+        description: Option<String>,
+    ) -> Result<(), RouterError> {
+        let iface = self.get_interface_mut_err(ifindex)?;
+        iface.description = description;
         Ok(())
     }
 

@@ -662,7 +662,7 @@ pub(crate) fn handle_cli_request(
 mod tests_cli_handling {
     use crate::AttachConfig;
     use crate::bmp::bmp_render::BgpNeighEvent;
-    use crate::interfaces::interface::{IfDataEthernet, IfType, RouterInterfaceConfig};
+    use crate::interfaces::interface::RouterInterfaceConfig;
     use crate::rib::vrf::RouterVrfConfig;
     use crate::{
         CliSources, Router, RouterConfig, RouterCtlSender, RouterParams, RouterParamsBuilder,
@@ -749,12 +749,7 @@ mod tests_cli_handling {
     }
     fn build_router_interface_config() -> RouterInterfaceConfig {
         let name = InterfaceName::try_from(IFNAME).expect("Bad ifname");
-        let ifindex = InterfaceIndex::try_from(IFINDEX).expect("Bad ifindex");
-        let eth = IfDataEthernet::new(SourceMac::try_from(IF_MAC).expect("Bad mac"));
-        let iftype = IfType::Ethernet(eth);
-        let mut ifconfig = RouterInterfaceConfig::new(name, ifindex);
-        ifconfig.set_iftype(iftype);
-        ifconfig.set_admin_state(IfState::Up);
+        let mut ifconfig = RouterInterfaceConfig::new(name);
         ifconfig.set_attach_cfg(Some(AttachConfig::Vrf(VRFID)));
         ifconfig
     }
@@ -807,14 +802,17 @@ mod tests_cli_handling {
     }
 
     // ctl: send events to router
-    async fn send_if_event_ifup(ctl: &RouterCtlSender) {
+    async fn send_if_event(ctl: &RouterCtlSender, up: bool) {
         let ifindex = InterfaceIndex::try_from(IFINDEX).expect("Bad ifindex");
-        let ev = EthEvent::new(ifindex, true, true, true);
+        let name = InterfaceName::try_from(IFNAME).expect("Bad ifname");
+        let ev = EthEvent::new(ifindex, name, up, up, up)
+            .set_mac(Some(SourceMac::try_from(IF_MAC).expect("Bad mac")));
         ctl.send_ifevent(ev).await.unwrap();
     }
     async fn send_if_event_mac_change(ctl: &RouterCtlSender) {
         let ifindex = InterfaceIndex::try_from(IFINDEX).expect("Bad ifindex");
-        let ev = EthEvent::new(ifindex, true, true, true)
+        let name = InterfaceName::try_from(IFNAME).expect("Bad ifname");
+        let ev = EthEvent::new(ifindex, name, true, true, true)
             .set_mac(Some(SourceMac::try_from(IF_NEW_MAC).expect("Bad mac")));
         ctl.send_ifevent(ev).await.unwrap();
     }
@@ -1069,6 +1067,9 @@ mod tests_cli_handling {
         // mgmt: send (empty) config and update history
         send_gw_config(&ctl).await;
 
+        // ctl: the interface is learnt from its event
+        send_if_event(&ctl, false).await;
+
         // mgmt: send a router config with one VRF and interface
         send_router_config(&ctl, build_router_config()).await;
 
@@ -1080,7 +1081,7 @@ mod tests_cli_handling {
         cpi_send_add_ipv6_route(&cpi);
 
         // ctl: update state of interface, mac and report bgp event
-        send_if_event_ifup(&ctl).await;
+        send_if_event(&ctl, true).await;
         send_bgp_neigh_change(&ctl).await;
         send_if_event_mac_change(&ctl).await;
 
@@ -1138,6 +1139,7 @@ mod tests_cli_handling {
         let _guard = RouterGuard { router, frr_agent };
         let (_cpi, cli) = open_socks(&dir, &cpi_path, &cli_path);
         send_gw_config(&ctl).await;
+        send_if_event(&ctl, true).await;
         send_router_config(&ctl, build_router_config()).await;
         ctl_sync(&ctl).await;
 

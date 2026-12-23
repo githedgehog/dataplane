@@ -18,27 +18,14 @@ use net::ip::UnicastIpAddr;
 use tracing::{debug, error, info, warn};
 
 #[derive(Clone, Debug, PartialEq)]
-/// Specific data for ethernet interfaces
-pub struct IfDataEthernet {
-    pub(crate) mac: SourceMac,
-}
-impl IfDataEthernet {
-    #[must_use]
-    pub fn new(mac: SourceMac) -> Self {
-        Self { mac }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 /// Specific data for vlan (sub)interfaces
 pub struct IfDataDot1q {
-    pub(crate) mac: SourceMac,
     pub(crate) vlanid: Vid,
 }
 impl IfDataDot1q {
     #[must_use]
-    pub fn new(mac: SourceMac, vlanid: Vid) -> Self {
-        Self { mac, vlanid }
+    pub fn new(vlanid: Vid) -> Self {
+        Self { vlanid }
     }
     #[allow(dead_code)]
     pub fn vid(&self) -> Vid {
@@ -46,66 +33,13 @@ impl IfDataDot1q {
     }
 }
 
-/// Trait that interfaces having a mac address should implement.
-/// FIXME(fredi): consider removing this trait and letting interface
-/// have Option<SourceMac>
-trait HasMac {
-    fn get_mac(&self) -> &SourceMac;
-    fn set_mac(&mut self, mac: SourceMac);
-    #[allow(clippy::unused_self)]
-    fn has_mac(&self) -> bool {
-        true
-    }
-}
-
-impl HasMac for IfDataEthernet {
-    fn get_mac(&self) -> &SourceMac {
-        &self.mac
-    }
-    fn set_mac(&mut self, mac: SourceMac) {
-        self.mac = mac;
-    }
-}
-impl HasMac for IfDataDot1q {
-    fn get_mac(&self) -> &SourceMac {
-        &self.mac
-    }
-    fn set_mac(&mut self, mac: SourceMac) {
-        self.mac = mac;
-    }
-}
-
 /// Type that contains data specific to the type of interface
 #[derive(Clone, Debug, PartialEq)]
 pub enum IfType {
     Unknown,
-    Ethernet(IfDataEthernet),
+    Ethernet,
     Dot1q(IfDataDot1q),
     Loopback,
-}
-impl IfType {
-    #[must_use]
-    pub fn get_mac(&self) -> Option<SourceMac> {
-        match self {
-            IfType::Ethernet(inner) => Some(*inner.get_mac()),
-            IfType::Dot1q(inner) => Some(*inner.get_mac()),
-            _ => None,
-        }
-    }
-    pub fn set_mac(&mut self, mac: SourceMac) {
-        match self {
-            IfType::Ethernet(inner) => inner.set_mac(mac),
-            IfType::Dot1q(inner) => inner.set_mac(mac),
-            _ => {}
-        }
-    }
-    pub fn has_mac(&mut self) -> bool {
-        match self {
-            IfType::Ethernet(inner) => inner.has_mac(),
-            IfType::Dot1q(inner) => inner.has_mac(),
-            _ => false,
-        }
-    }
 }
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -133,47 +67,41 @@ pub enum AttachConfig {
     BridgeDomain,
 }
 
-/// An object representing the configuration for an interface
+/// A type representing the configuration for an interface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RouterInterfaceConfig {
-    pub ifindex: InterfaceIndex,     /* ifindex of kernel interface (key) */
-    pub name: InterfaceName,         /* name of interface */
-    pub description: Option<String>, /* description - informational */
-    pub iftype: IfType,              /* type of interface */
-    pub admin_state: IfState,        /* admin state */
+    pub name: InterfaceName,              /* name of interface (key) */
+    pub description: Option<String>,      /* description - informational */
     pub attach_cfg: Option<AttachConfig>, /* attach config */
-    pub mtu: Option<Mtu>,
 }
+
+/// A type representing a present interface. All of its properties
+/// and status are learnt from the kernel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouterInterfaceSpec {
+    pub ifindex: InterfaceIndex, /* ifindex of kernel interface (key) */
+    pub name: InterfaceName,     /* name of interface */
+    pub iftype: IfType,          /* type of interface */
+    pub mac: Option<SourceMac>,  /* mac address, if any */
+    pub admin_state: IfState,    /* admin state */
+    pub oper_state: IfState,     /* oper state */
+    pub mtu: Option<Mtu>,        /* mtu: None in loopback */
+}
+
 impl RouterInterfaceConfig {
     #[must_use]
-    pub fn new(name: InterfaceName, ifindex: InterfaceIndex) -> Self {
+    pub fn new(name: InterfaceName) -> Self {
         Self {
-            ifindex,
             name,
             description: None,
-            iftype: IfType::Unknown,
-            admin_state: IfState::Up,
             attach_cfg: None,
-            mtu: None,
         }
-    }
-    pub fn set_name(&mut self, name: &InterfaceName) {
-        self.name = name.clone();
     }
     pub fn set_description(&mut self, description: &str) {
         self.description = Some(description.to_string());
     }
-    pub fn set_iftype(&mut self, iftype: IfType) {
-        self.iftype = iftype;
-    }
-    pub fn set_admin_state(&mut self, state: IfState) {
-        self.admin_state = state;
-    }
     pub fn set_attach_cfg(&mut self, attach_cfg: Option<AttachConfig>) {
         self.attach_cfg = attach_cfg;
-    }
-    pub fn set_mtu(&mut self, mtu: Option<Mtu>) {
-        self.mtu = mtu;
     }
 }
 
@@ -184,28 +112,48 @@ pub struct Interface {
     pub description: Option<String>,
     pub ifindex: InterfaceIndex,
     pub iftype: IfType,
+    pub mac: Option<SourceMac>,
     pub admin_state: IfState,
     pub mtu: Option<Mtu>,
-    /* -- state -- */
     pub oper_state: IfState,
     pub addresses: HashSet<IfAddr>,
     pub attachment: Option<Attachment>,
 }
 
 impl Interface {
-    /// Create an [`Interface`] object from [`RouterInterfaceConfig`]
+    /// Set the mtu of an [`Interface`]
+    pub fn set_mtu(&mut self, mtu: Option<Mtu>) {
+        self.mtu = mtu;
+    }
+
+    /// Create an [`Interface`] object from a [`RouterInterfaceSpec`]
     #[must_use]
-    pub(crate) fn new(config: &RouterInterfaceConfig) -> Self {
+    pub(crate) fn from_spec(spec: &RouterInterfaceSpec) -> Self {
         Interface {
-            name: config.name.clone(),
-            ifindex: config.ifindex,
-            description: config.description.clone(),
-            iftype: config.iftype.clone(),
-            admin_state: config.admin_state,
-            mtu: config.mtu,
-            oper_state: IfState::Unknown,
+            name: spec.name.clone(),
+            ifindex: spec.ifindex,
+            description: None,
+            iftype: spec.iftype.clone(),
+            mac: spec.mac,
+            admin_state: spec.admin_state,
+            mtu: spec.mtu,
+            oper_state: spec.oper_state,
             addresses: HashSet::new(),
             attachment: None,
+        }
+    }
+
+    /// Build the [`RouterInterfaceSpec`] of an [`Interface`] in its current state
+    #[must_use]
+    pub fn as_spec(&self) -> RouterInterfaceSpec {
+        RouterInterfaceSpec {
+            ifindex: self.ifindex,
+            name: self.name.clone(),
+            iftype: self.iftype.clone(),
+            mac: self.mac,
+            admin_state: self.admin_state,
+            oper_state: self.oper_state,
+            mtu: self.mtu,
         }
     }
 
@@ -284,14 +232,11 @@ impl Interface {
     /// Get the MAC address of an [`Interface`], if it has one
     #[must_use]
     pub fn get_mac(&self) -> Option<SourceMac> {
-        self.iftype.get_mac()
+        self.mac
     }
 
-    /// Set the MAC address of an [`Interface`], if it has one
+    /// Set the MAC address of an [`Interface`]
     pub fn set_mac(&mut self, mac: SourceMac) {
-        if !self.iftype.has_mac() {
-            warn!("Attempted to set mac on interface without mac");
-        }
-        self.iftype.set_mac(mac);
+        self.mac = Some(mac);
     }
 }
