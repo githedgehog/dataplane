@@ -73,7 +73,7 @@ jobs:
           recipe: "ci::fuzz"
           # Scheduled runs have no time input.
           # TEMPORARY: the pull_request trigger's budget, for trials of the nightly's.
-          recipe_args: "${{ inputs.time || (github.event_name == 'pull_request' && '120s') || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
+          recipe_args: "${{ inputs.time || (github.event_name == 'pull_request' && '240s') || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
       # A failed run can still produce useful inputs and statistics.
       # Pruning and calibration each check for fresh data before saving.
       - name: "prune fuzz corpus"
