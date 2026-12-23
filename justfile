@@ -65,8 +65,9 @@ fuzz_max_input_length := env("FUZZ_MAX_INPUT_LENGTH", "65536")
 fuzz_corpus_root := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus")
 # The campaign whose corpora `test` and `coverage-archive` replay, through
 # nextest's corpus-replay wrapper (`bolero-campaign replay`). Set it empty to
-# replay none.
-fuzz_replay_root := env("FUZZ_REPLAY_ROOT", fuzz_corpus_root / "tests.all")
+# replay none. Absolute, since nextest runs each test in its package's directory.
+_fuzz_replay_root := env("FUZZ_REPLAY_ROOT", fuzz_corpus_root / "tests.all")
+fuzz_replay_root := if _fuzz_replay_root == "" { "" } else { absolute_path(_fuzz_replay_root) }
 
 fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
