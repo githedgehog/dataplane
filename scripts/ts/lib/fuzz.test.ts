@@ -126,6 +126,9 @@ test("calibration keeps only statistics written since the campaign started", asy
     await writeFile(`${root}/stats.jsonl`, '{"a":1}\n{"a":2}\n');
     await calibrateFrom(root, file);
     assert.equal(await readFile(file, "utf8"), '{"a":1}\n{"a":2}\n');
+    await writeFile(`${root}/stats.jsonl`, '{"a":1,"earlier":true}\n');
+    await assert.rejects(calibrateFrom(root, file), Fatal, "nothing ran");
+    await writeFile(`${root}/stats.jsonl`, '{"a":1}\n');
     const old = new Date(Date.now() - 7200_000);
     await utimes(`${root}/stats.jsonl`, old, old);
     await assert.rejects(calibrateFrom(root, file), Fatal, "stale statistics");

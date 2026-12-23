@@ -321,8 +321,9 @@ Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`). It rewrit
 the report about once a second while the run goes on, and a last time, marked final,
 when libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
 saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`. The recipe
-summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`,
-after dropping the logs of tests that never fuzzed.
+summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
+Rows marked `earlier` are left from a previous campaign, for properties that this one
+did not reach.
 Run `just fuzz-stats [package]` (`bolero-campaign stats`) to regenerate them. Nextest writes its JUnit report
 to `target/nextest/fuzz/junit.xml`.
 

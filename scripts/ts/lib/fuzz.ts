@@ -239,8 +239,10 @@ export const fuzzArchive = async (
       .join(","),
   };
 
-  // List the tests first, so that `prune` keeps the corpora of tests an
-  // interrupted campaign never reached.
+  // The ID tells this campaign's records from those that came with a restored
+  // corpus. List the tests before the run, so that `prune` keeps the corpora
+  // of tests an interrupted campaign never reached.
+  await $`bolero-campaign start ${root}`;
   await $`bolero-campaign list ${root} --runner nextest -- cargo nextest list --profile fuzz --archive-file ${archive} --workspace-remap ${REPO} --message-format oneline`.env(
     env,
   );
@@ -262,8 +264,8 @@ export const fuzzArchive = async (
     await rm(configDir, { recursive: true, force: true });
   }
 
-  // A report that fails must not hide nextest's status. It also drops the
-  // records of tests that never fuzzed and lists the inputs that failed.
+  // A report that fails must not hide nextest's status. It also lists the
+  // inputs that failed.
   const stats = await $`bolero-campaign stats ${root}`.noThrow();
   if (stats.code !== 0)
     ci.warning(`bolero-campaign stats could not summarise ${root}`);
@@ -276,7 +278,8 @@ const mtime = async (path: string): Promise<number | undefined> =>
 
 /**
  * Keeps this campaign's statistics as the calibration the next campaigns
- * budget by. Only statistics written since the campaign started count.
+ * budget by. The statistics must have been written since it started, and hold
+ * a property that it ran; `stats` keeps the rest, marked `earlier`.
  */
 export const calibrateFrom = async (
   root: string,
@@ -290,7 +293,8 @@ export const calibrateFrom = async (
     text === "" ||
     written === undefined ||
     started === undefined ||
-    written <= started
+    written <= started ||
+    !text.split("\n").some((row) => row !== "" && !JSON.parse(row).earlier)
   ) {
     fatal(`no statistics from this campaign (${stats}); not calibrating`);
   }
