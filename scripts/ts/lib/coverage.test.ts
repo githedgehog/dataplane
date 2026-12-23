@@ -10,11 +10,12 @@ import { join } from "node:path";
 
 import {
   checkSourcePrefix,
-  flattenVmProfiles,
+  flattenProfiles,
   llvmCovTargetDir,
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
+  splitProfiles,
 } from "./coverage.ts";
 import { Fatal } from "./main.ts";
 
@@ -99,12 +100,18 @@ const profileDir = async (): Promise<string> => {
   // A container tier that died before it exited.
   await writeFile(`${dir}/vm/b-2/container.profraw`, "");
   await writeFile(`${dir}/vm/b-2/notes.txt`, "x");
+  // An end-to-end test that ran in a VM, and one that did not.
+  await mkdir(`${dir}/e2e/vm/c-3`, { recursive: true });
+  await writeFile(`${dir}/e2e/cov-7.profraw`, "x");
+  await writeFile(`${dir}/e2e/vm/c-3/guest-9.profraw`, "x");
   return dir;
 };
 
 test("raw profiles include VM tests' and leave out empty ones", async () => {
   const dir = await profileDir();
   assert.deepEqual(await rawProfiles(dir), [
+    `${dir}/e2e/cov-7.profraw`,
+    `${dir}/e2e/vm/c-3/guest-9.profraw`,
     `${dir}/host-1.profraw`,
     `${dir}/vm/a-1/container.profraw`,
     `${dir}/vm/a-1/guest-9.profraw`,
@@ -112,15 +119,34 @@ test("raw profiles include VM tests' and leave out empty ones", async () => {
   assert.deepEqual(await rawProfiles(`${dir}/missing`), []);
 });
 
-test("VM tests' profiles move up to where cargo llvm-cov reads them", async () => {
+test("VM and end-to-end tests' profiles move up to where cargo llvm-cov reads them", async () => {
   const dir = await profileDir();
-  await flattenVmProfiles(dir);
+  await flattenProfiles(dir);
   assert.deepEqual((await readdir(dir)).sort(), [
+    "e2e-cov-7.profraw",
+    "e2e-vm-c-3-guest-9.profraw",
     "host-1.profraw",
     "vm-a-1-container.profraw",
     "vm-a-1-guest-9.profraw",
   ]);
   // And again, with nothing left to move.
-  await flattenVmProfiles(dir);
-  assert.equal((await readdir(dir)).length, 3);
+  await flattenProfiles(dir);
+  assert.equal((await readdir(dir)).length, 5);
+});
+
+test("end-to-end tests' profiles, VM tiers included, are told apart from the rest", async () => {
+  const dir = await profileDir();
+  assert.deepEqual(splitProfiles(dir, await rawProfiles(dir)), {
+    focused: [
+      `${dir}/host-1.profraw`,
+      `${dir}/vm/a-1/container.profraw`,
+      `${dir}/vm/a-1/guest-9.profraw`,
+    ],
+    e2e: [`${dir}/e2e/cov-7.profraw`, `${dir}/e2e/vm/c-3/guest-9.profraw`],
+  });
+  // A sibling whose name merely starts the same is not end-to-end.
+  assert.deepEqual(splitProfiles(dir, [`${dir}/e2e-x.profraw`]), {
+    focused: [`${dir}/e2e-x.profraw`],
+    e2e: [],
+  });
 });

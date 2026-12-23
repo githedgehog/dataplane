@@ -19,6 +19,7 @@ import {
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
+  splitProfiles,
 } from "../lib/coverage.ts";
 import { readJson } from "../lib/json.ts";
 import { fatal, runMain } from "../lib/main.ts";
@@ -82,10 +83,22 @@ await runMain("coverage-archive", async () => {
       `no raw profiles were written; was ${archive} built with instrument=coverage?`,
     );
   }
-  const profileList = `${out}/profraw.list`;
-  await writeFile(profileList, `${profiles.join("\n")}\n`);
+  // The focused tests' and the end-to-end tests' apart, then together: what
+  // the broad tests reach is a different question from what the focused
+  // ones do, and neither should hide the other's gaps.
+  const sets = Object.entries(splitProfiles(profraw, profiles)).filter(
+    ([, set]) => set.length > 0,
+  );
+  const setData: string[] = [];
+  for (const [name, set] of sets) {
+    const list = `${out}/profraw.${name}.list`;
+    await writeFile(list, `${set.join("\n")}\n`);
+    const data = `${out}/coverage.${name}.profdata`;
+    await $`llvm-profdata merge -sparse ${`--input-files=${list}`} -o ${data}`;
+    setData.push(data);
+  }
   const profdata = `${out}/coverage.profdata`;
-  await $`llvm-profdata merge -sparse ${`--input-files=${profileList}`} -o ${profdata}`;
+  await $`llvm-profdata merge -sparse ${setData} -o ${profdata}`;
 
   const binaries = extractedBinaries(
     await readJson(
@@ -105,10 +118,25 @@ await runMain("coverage-archive", async () => {
   const scope = [`--compilation-dir=${REPO}`, ...objectArgs(binaries), REPO];
   const profile = `--instr-profile=${profdata}`;
 
+  const exportLcov = async (data: string, lcov: string) => {
+    const { stdout: raw } =
+      await $`llvm-cov export --format=lcov ${`--instr-profile=${data}`} ${scope}`.stdout(
+        "piped",
+      );
+    await writeFile(lcov, repoRelativeLcov(raw, REPO));
+  };
   const lcov = `${out}/lcov.info`;
-  const { stdout: raw } =
-    await $`llvm-cov export --format=lcov ${profile} ${scope}`.stdout("piped");
-  await writeFile(lcov, repoRelativeLcov(raw, REPO));
+  await exportLcov(profdata, lcov);
+  // Together, since each takes about as long as the combined one (some 45s
+  // for the workspace) and peaks at under 3 GiB.
+  await Promise.all(
+    sets.map(([name]) =>
+      exportLcov(
+        `${out}/coverage.${name}.profdata`,
+        `${out}/lcov.${name}.info`,
+      ),
+    ),
+  );
 
   await $`llvm-cov show --format=html ${`--output-dir=${out}/html`} --show-branches=count ${profile} ${scope}`;
   await $`llvm-cov report ${profile} ${scope}`;

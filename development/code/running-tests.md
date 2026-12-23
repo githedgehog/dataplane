@@ -131,12 +131,35 @@ and `checked` gives the same optimization while keeping them.
 Reports are written to `./target/coverage`:
 
 - `lcov.info` — repository-relative LCOV report
+- `lcov.focused.info`, `lcov.e2e.info` — the same, for the focused and the
+  [end-to-end tests](#end-to-end-tests) alone
 - `html/index.html` — browsable report with branch counts
-- `coverage.profdata` — merged LLVM profile
+- `coverage.profdata` — merged LLVM profile, and `coverage.<set>.profdata` for
+  each set
 
 Both count what VM tests run in their container and guest, not only on the
 host: n-vm gives each VM test a writable share for its coverage profiles,
 beside the host's, whenever `LLVM_PROFILE_FILE` is set.
+
+### End-to-end tests
+
+A few tests drive as much of the system as they can, typically by applying
+generated configurations to a whole pipeline under traffic: the packet
+processor's fuzz harness, mgmt's sample-configuration tests, and acl-filter's
+`end_to_end` module. `.config/nextest.toml` lists them, as the filter of the
+`corpus-replay-e2e` wrapper.
+
+They are valuable, but they cannot be deep: they spread a budget across the
+whole system. So what they reach is not a reason to skip a focused test.
+Coverage keeps the two apart. CI uploads each set to Codecov under its own
+flag, `focused` and `e2e`, beside the profile's flag, which shows the two
+together. A gap in `focused` wants a focused test; a gap in `e2e` says
+something about the end-to-end harness and its generators.
+
+The list is by intent, not by mechanism. A test is not end-to-end because it
+runs in a VM, which is a harness detail, or because it builds a pipeline, which
+many focused tests do. To add one, extend the filter and say why in the PR.
+`just coverage` reports the two together.
 
 The first run requires a full instrumented build. Reports include workspace
 sources only; host proc-macro crates and crates that produce no standalone code

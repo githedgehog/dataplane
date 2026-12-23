@@ -10,7 +10,7 @@
 
 import { mkdir, readdir } from "node:fs/promises";
 
-import { flattenVmProfiles, llvmCovTargetDir } from "../lib/coverage.ts";
+import { flattenProfiles, llvmCovTargetDir } from "../lib/coverage.ts";
 import { runMain } from "../lib/main.ts";
 import { fetchCrates, prepareGateway, testRootsEnv } from "../lib/nextest.ts";
 import { $, REPO } from "../lib/run.ts";
@@ -29,14 +29,14 @@ await runMain("coverage", async () => {
 
   const targetDir = await llvmCovTargetDir(env);
   await $`cargo llvm-cov clean --workspace`.env(env);
-  // The clean leaves VM tests' profiles, which are a level down.
-  await flattenVmProfiles(targetDir);
+  // The clean leaves VM and end-to-end tests' profiles, a level down.
+  await flattenProfiles(targetDir);
   // Report partial coverage before passing on a test failure.
   const tested =
     await $`cargo llvm-cov --no-report --branch nextest ${nextestArgs}`
       .env(env)
       .noThrow();
-  await flattenVmProfiles(targetDir);
+  await flattenProfiles(targetDir);
 
   // A failure that ran no test, such as a compile error or a bad flag, left
   // nothing to report; the reports would only bury its exit status.

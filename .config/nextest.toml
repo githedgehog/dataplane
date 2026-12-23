@@ -161,6 +161,26 @@ vm = { max-threads = 1 }
 
 # Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
 # limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
+# The end-to-end tests: the few broad tests that drive as much of the system
+# as they can, typically by applying generated configurations under traffic.
+# Coverage reports what they reach apart from the focused tests, so that
+# "the end-to-end fuzzer covers it" cannot stand in for a focused test. The
+# list is by intent, not by harness: running in a VM does not make a test
+# end-to-end. See "End-to-end tests" in development/code/running-tests.md.
+#
+# Matched first, so these tests get `corpus-replay-e2e`, which differs from
+# `corpus-replay` only in where an instrumented run writes its profile.
+[[profile.default.scripts]]
+filter = '''
+    (binary_id(dataplane::bin/dataplane) & test(/^packet_processor::fuzz::/))
+  | (package(dataplane-mgmt) & (
+        test(=tests::mgmt::test::test_sample_config)
+      | test(=tests::mgmt::test::a_config_is_refused_when_the_taps_will_not_be_dressed)
+    ))
+  | (package(dataplane-acl-filter) & test(/^tests::unit_tests::end_to_end::/))
+'''
+run-wrapper = "corpus-replay-e2e"
+
 # Replay each property's fuzz corpus, if `BOLERO_CAMPAIGN_REPLAY_ROOT` names
 # a campaign (the justfile sets it from `FUZZ_REPLAY_ROOT`). Other
 # profiles inherit this; `fuzz` replaces it with its own wrapper.
@@ -202,6 +222,26 @@ failure-output = "immediate-final"
 
 [scripts.wrapper.corpus-replay]
 command = "bolero-campaign replay --"
+target-runner = "within-wrapper"
+
+# `corpus-replay`, with a coverage run's profile moved into an `e2e`
+# directory beside the others: `<dir>/cov-%m.profraw` becomes
+# `<dir>/e2e/cov-%m.profraw`. The profiling runtime creates the directory, and
+# n-vm puts a VM test's guest profiles beside whatever this names. A run
+# without a `LLVM_PROFILE_FILE` path is left alone.
+[scripts.wrapper.corpus-replay-e2e]
+command = { command-line = [
+  "/bin/sh",
+  "-c",
+  '''
+  p="${LLVM_PROFILE_FILE:-}"
+  if [ "${p#*/}" != "$p" ]; then
+    export LLVM_PROFILE_FILE="${p%/*}/e2e/${p##*/}"
+  fi
+  exec bolero-campaign replay -- "$@"
+  ''',
+  "corpus-replay-e2e",
+] }
 target-runner = "within-wrapper"
 
 # bolero-campaign, from the bolero fork the workspace pins, is on the dev

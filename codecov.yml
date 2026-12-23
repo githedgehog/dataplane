@@ -10,11 +10,22 @@ flags:
     carryforward: false
   fuzz:
     carryforward: true
+  # The focused tests and the end-to-end tests, uploaded apart; see "End-to-end
+  # tests" in development/code/running-tests.md.
+  focused:
+    carryforward: false
+  e2e:
+    carryforward: false
 coverage:
   status:
     project:
       default:
         # Coverage is informational until the project defines a target.
+        informational: true
+      # What the focused tests reach, without the end-to-end tests' help.
+      focused:
+        flags:
+          - focused
         informational: true
     patch:
       default:

@@ -105,16 +105,46 @@ export const rawProfiles = async (dir: string): Promise<string[]> => {
 };
 
 /**
- * Moves the VM tests' profiles from under `dir/vm` into `dir` itself, where
- * cargo llvm-cov looks for them (and only there, as it does when it cleans),
- * named for the test they came from; and drops what is left. Run before a
- * report, and before a run so that it starts with none.
+ * The directory, beside the other raw profiles, that the end-to-end tests
+ * write theirs to: nextest's `corpus-replay-e2e` wrapper moves them there.
+ * Which tests those are is `.config/nextest.toml`'s to say.
  */
-export const flattenVmProfiles = async (dir: string): Promise<void> => {
-  const vm = join(dir, "vm");
-  for (const path of await rawProfiles(vm)) {
-    const name = path.slice(vm.length + 1).replaceAll("/", "-");
-    await rename(path, join(dir, `vm-${name}`));
+export const E2E_PROFILES = "e2e";
+
+/** The directories under a profile directory that hold raw profiles. */
+const PROFILE_SUBDIRS = [E2E_PROFILES, "vm"] as const;
+
+/**
+ * Moves the profiles from under `dir/e2e` and `dir/vm` into `dir` itself,
+ * where cargo llvm-cov looks for them (and only there, as it does when it
+ * cleans), named for where they came from; and drops what is left. Run before
+ * a report, and before a run so that it starts with none.
+ *
+ * Only the two directories this workspace writes, not the whole of `dir`:
+ * cargo llvm-cov's is also its target directory.
+ */
+export const flattenProfiles = async (dir: string): Promise<void> => {
+  for (const sub of PROFILE_SUBDIRS) {
+    const from = join(dir, sub);
+    for (const path of await rawProfiles(from)) {
+      const name = path.slice(from.length + 1).replaceAll("/", "-");
+      await rename(path, join(dir, `${sub}-${name}`));
+    }
+    await rm(from, { recursive: true, force: true });
   }
-  await rm(vm, { recursive: true, force: true });
+};
+
+/**
+ * `profiles`, found under `dir`, split into the end-to-end tests' and the
+ * rest's, which are the focused tests'.
+ */
+export const splitProfiles = (
+  dir: string,
+  profiles: readonly string[],
+): { focused: string[]; e2e: string[] } => {
+  const e2e = `${join(dir, E2E_PROFILES)}/`;
+  return {
+    focused: profiles.filter((p) => !p.startsWith(e2e)),
+    e2e: profiles.filter((p) => p.startsWith(e2e)),
+  };
 };
