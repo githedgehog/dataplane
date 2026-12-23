@@ -37,6 +37,7 @@ impl RoutingDb {
     }
     #[must_use]
     pub fn have_config(&self) -> bool {
+        // a config with genid = 0 does not count as a proper config
         match &self.config {
             Some(config) => config.genid() != 0,
             None => false,

@@ -212,7 +212,7 @@ fn handle_lock(rio: &mut Rio, lock: bool, reply_to: Option<RouterCtlReplyTx>) {
 /// Handle the release of a [`LockGuard`]. The CPI remains locked until a config has been
 /// successfully applied: FRR could otherwise refer to interfaces the router does not know yet.
 fn handle_guarded_unlock(rio: &mut Rio, db: &RoutingDb) {
-    if db.config.is_none() {
+    if !db.have_config() {
         debug!("The CPI remains locked until a config is applied");
         return;
     }

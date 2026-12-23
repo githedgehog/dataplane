@@ -719,13 +719,6 @@ impl ConfigProcessor {
                 .map_or(FlowTable::DEFAULT_CAPACITY, |gwc| gwc.get()),
         );
 
-        if genid == ExternalConfig::BLANK_GENID {
-            /* apply config with VPC manager */
-            vpc_mgr.apply_config(internal, genid).await?;
-            info!("Successfully applied config for genid {genid}");
-            return Ok(());
-        }
-
         /* lock the CPI to prevent updates on the routing db */
         let _guard = router_ctl
             .lock()
