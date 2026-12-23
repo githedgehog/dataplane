@@ -840,11 +840,19 @@ let
     && !(lib.hasPrefix ".github/" rel);
   # `.cargo/config.toml` names this script, so include it deliberately.
   shellFilter = p: _type: lib.hasSuffix ".sh" p;
-  # `cleanSource` does not read gitignore, so `results` needs excluding by hand
-  # or every developer who has built carries a private `src` hash.
+  # `cleanSource` does not read gitignore, so `results` and `.fuzz-corpus` need
+  # excluding by hand or every developer who has built or fuzzed carries a
+  # private `src` hash: the filter keeps directories, even with no file in them.
   outputsFilter =
     p: _type:
-    (p != "target") && (p != "sysroot") && (p != "devroot") && (p != "results") && (p != ".git");
+    !(builtins.elem p [
+      "target"
+      "sysroot"
+      "devroot"
+      "results"
+      ".fuzz-corpus"
+      ".git"
+    ]);
   # `builtins.path` and friends hand the filter an absolute path; the markdown
   # allowlist is written relative to the repository, so strip the root off.
   src-root = toString ./.;
@@ -1086,7 +1094,7 @@ let
           {
             # The Nix compiler wrapper overwrites CXX. The `cc` crate checks the
             # target-specific setting first. Clear CXXSTDLIB to suppress -lstdc++.
-            "CXX_${rustc-target}" = "${pkgs.pkgsBuildHost.llvmPackages'.libcxxClang}/bin/${cxx}";
+            "CXX_${target-env}" = "${pkgs.pkgsBuildHost.llvmPackages'.libcxxClang}/bin/${cxx}";
             CXXSTDLIB = "";
           }
         else
