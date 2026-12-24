@@ -1238,50 +1238,43 @@ mod tests {
         assert_eq!(args[i + 1], "/share", "{args:?}");
     }
 
-    /// A socket path private to one test.
-    fn socket_path(name: &str) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("n-vm-{name}-{pid}.sock", pid = std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        path
-    }
-
-    /// A socket file nobody listens on, as left by a dropped listener.
+    /// An abstract socket address private to one test of one process.
     ///
-    /// A connect to it is refused, which is what a connect sees in the window
-    /// between a server's `bind(2)` and its `listen(2)`.
-    fn refusing_socket(path: &Path) {
-        drop(std::os::unix::net::UnixListener::bind(path).expect("bind"));
+    /// Abstract names leave no file behind, and nothing bound to one means
+    /// every connect to it is refused.  The name is shared by every process
+    /// in the network namespace, so the process id keeps two concurrent runs
+    /// of this test binary apart.
+    fn abstract_socket(test: &str) -> std::path::PathBuf {
+        format!("\0dataplane-n-vm/{test}/{pid}", pid = std::process::id()).into()
     }
 
-    /// A refused connection is retried, not reported: the socket file exists
-    /// before the server listens on it.
+    /// A refused connection is retried, not reported.
+    ///
+    /// The server binds only after its sleep, and this runtime runs on one
+    /// thread, so the first connects are refused however loaded the machine
+    /// is, and the server has bound long before the attempts run out.
     #[tokio::test]
     async fn connect_to_socket_retries_until_the_server_listens() {
-        let path = socket_path("listens-late");
-        refusing_socket(&path);
+        let address = abstract_socket("listens-late");
         let server = {
-            let path = path.clone();
+            let address = address.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(SOCKET_POLL_INTERVAL * 4).await;
-                std::fs::remove_file(&path).expect("unlink");
-                let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+                let listener = tokio::net::UnixListener::bind(&address).expect("bind");
                 listener.accept().await.expect("accept");
             })
         };
-        connect_to_socket(&path).await.expect("connect");
+        connect_to_socket(&address).await.expect("connect");
         server.await.expect("server");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A server that never listens is a timeout, not a hang.
     #[tokio::test]
     async fn connect_to_socket_times_out_on_a_server_that_never_listens() {
-        let path = socket_path("never-listens");
-        refusing_socket(&path);
-        let err = connect_to_socket(&path).await.expect_err("refused");
+        let err = connect_to_socket(abstract_socket("never-listens"))
+            .await
+            .expect_err("refused");
         assert!(matches!(err, VmError::SocketTimeout { .. }), "{err:?}");
-        let _ = std::fs::remove_file(&path);
     }
 }
 
