@@ -132,11 +132,17 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
 fn mount_shares() {
-    for (share, target) in crate::share_mounts() {
+    // Parents first: the corpus share may enclose the crashes directory, and a
+    // share mounted over another must come after it, or the later mount hides
+    // the earlier one.  Stable, so shares at the same depth keep
+    // `GUEST_SHARES` order.
+    let mut mounts: Vec<_> = crate::share_mounts().iter().collect();
+    mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
+    for (share, target) in mounts {
         // Usually the mount point already exists, having come from the
-        // read-only workspace share.  A corpus directed outside the
-        // workspace -- `FUZZ_CORPUS_ROOT=/tmp/...` -- has no such
-        // counterpart, but lands on a writable tmpfs, so try to make one.
+        // read-only workspace share.  A share from outside the workspace has
+        // no such counterpart, so the host tier directs it under `/run`, a
+        // tmpfs, where one can be made.
         if !Path::new(target).is_dir() {
             let _ = std::fs::create_dir_all(target);
         }

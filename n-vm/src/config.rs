@@ -1834,8 +1834,8 @@ pub(crate) fn build_kernel_cmdline(
     let iommu_params = arch.virtual_iommu().map_or("", |l| l.kernel_params);
     let console_params = arch.console_kernel_params();
 
-    // Where `n-it` should mount each writable share.  Empty for an ordinary
-    // test, which never sees a writable filesystem at all.
+    // Where `n-it` should mount each share.  Separated by whitespace, so
+    // `guest_path` gives none of them any.
     let corpus_fragment = shares.iter().fold(String::new(), |mut acc, active| {
         use std::fmt::Write as _;
         let _ = write!(
