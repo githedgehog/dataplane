@@ -85,7 +85,9 @@ await runMain("coverage-archive", async () => {
   const profileList = `${out}/profraw.list`;
   await writeFile(profileList, `${profiles.join("\n")}\n`);
   const profdata = `${out}/coverage.profdata`;
-  await $`llvm-profdata merge -sparse ${`--input-files=${profileList}`} -o ${profdata}`;
+  // A test killed as it wrote its profile leaves a damaged one: skip it, with
+  // a warning, rather than lose the report of all the others.
+  await $`llvm-profdata merge -sparse --failure-mode=all ${`--input-files=${profileList}`} -o ${profdata}`;
 
   const binaries = extractedBinaries(
     await readJson(
