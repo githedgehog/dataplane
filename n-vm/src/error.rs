@@ -345,13 +345,13 @@ pub enum ContainerError {
         source: std::io::Error,
     },
 
-    /// A writable share's directory could not be created on the host.
+    /// What a writable share needs on the host could not be created.
     #[error("failed to create {path} for the {role} share")]
     #[diagnostic(code(n_vm::container::share_dir_create))]
     ShareDirCreate {
         /// Which share it was for.
         role: &'static str,
-        /// The directory that could not be created.
+        /// The directory, or the file in it, that could not be created.
         path: PathBuf,
         /// The underlying filesystem error.
         #[source]

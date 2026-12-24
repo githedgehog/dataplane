@@ -43,9 +43,9 @@ static VSOCK_ALLOCATION: OnceLock<VsockAllocation> = OnceLock::new();
 /// Guest paths at which the shares should be mounted, paired with
 /// the share each belongs to.
 ///
-/// Populated during early init from the kernel command line, and empty
-/// unless the test is a fuzz target -- in which case the guest has no
-/// writable view of the source tree at all.
+/// Populated during early init from the kernel command line.  Empty unless the
+/// test is a fuzz target, reads a corpus from outside the workspace, or is run
+/// for its coverage.
 static SHARE_MOUNTS: OnceLock<Vec<(n_vm_protocol::GuestShare, String)>> = OnceLock::new();
 
 /// Returns the share mount points parsed from the kernel command
