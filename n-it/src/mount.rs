@@ -127,7 +127,9 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// The corpus and crashes shares have opposite lifetimes: a corpus is a
 /// cache that a run may deliberately start without, while a crash is a
 /// finding that must not be lost.  The engine puts them in unrelated trees
-/// for that reason, so one share cannot cover both.
+/// for that reason, so one share cannot cover both.  A third, for a seed corpus
+/// the guest could not otherwise read, is served by a `--readonly` daemon and
+/// mounted read-only as well.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
@@ -155,16 +157,24 @@ fn mount_shares() {
             continue;
         }
 
-        debug!("mounting {role} share at {target}", role = share.role);
+        let (flags, access) = if share.writable {
+            (MsFlags::empty(), "read-write")
+        } else {
+            (MsFlags::MS_RDONLY, "read-only")
+        };
+        debug!(
+            "mounting {role} share {access} at {target}",
+            role = share.role
+        );
         match nix::mount::mount(
             Some(share.tag),
             target.as_str(),
             Some("virtiofs"),
-            MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+            flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
             None::<&str>,
         ) {
             Ok(()) => debug!(
-                "{role} share mounted read-write at {target}",
+                "{role} share mounted {access} at {target}",
                 role = share.role
             ),
             Err(e) => warn!(

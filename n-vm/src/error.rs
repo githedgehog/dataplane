@@ -369,6 +369,22 @@ pub enum ContainerError {
     )]
     CorpusWithoutWorkspace,
 
+    /// The engine reads more than one seed directory the guest cannot see.
+    ///
+    /// A guest sees the workspace and the directories its shares open, and
+    /// one more for seeds; each further one would cost another daemon.
+    #[error("the engine reads {} seed directories outside the workspace and its shares: {}", dirs.len(), dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "))]
+    #[diagnostic(
+        code(n_vm::container::seeds_unreachable),
+        help(
+            "a guest can be given one seed directory outside the workspace; move the others inside it"
+        )
+    )]
+    SeedsUnreachable {
+        /// The seed directories no share would open.
+        dirs: Vec<PathBuf>,
+    },
+
     /// The test named a kernel profile and a backend that disagree.
     ///
     /// A failure rather than a skip.  A profile the *environment* chose can

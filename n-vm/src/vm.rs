@@ -688,7 +688,8 @@ impl<B: HypervisorBackend> TestVm<B> {
             return Err(err);
         }
 
-        // One writable daemon per share the host tier opened.  Driven by
+        // One daemon per share the host tier opened, writable or not as the
+        // share is: the seeds share is `--readonly` like the root.  Driven by
         // `params.shares` rather than by probing the filesystem again: the
         // hypervisor is about to be given exactly one device per entry, and
         // a device whose daemon is missing hangs the boot on a vhost-user
@@ -699,7 +700,7 @@ impl<B: HypervisorBackend> TestVm<B> {
                 active.share.container_path,
                 active.share.tag,
                 active.share.socket_path,
-                true,
+                active.share.writable,
             )
             .await?;
             if let Err(err) = wait_for_socket(active.share.socket_path).await {
