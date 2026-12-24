@@ -1644,6 +1644,8 @@ dependencies = [
 name = "dataplane-errno"
 version = "0.42.0"
 dependencies = [
+ "strum",
+ "strum_macros",
  "thiserror 2.0.21",
 ]
 
