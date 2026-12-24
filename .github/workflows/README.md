@@ -57,7 +57,7 @@ Production artifacts are produced via nix builds in a separate CI workflow.
   not run it either.  It tests this branch's head while the queue tests the
   result of merging it, so a green run here can still fail in the queue if
   `main` moved underneath it
-- `ci:+test/all-profiles` - Add `test/debug`, `test/release` and `coverage/checked`
+- `ci:+test/all-profiles` - Add `test/debug` and `test/release`
 - `ci:+sanitize` - Run address and thread sanitizer tests
 - `ci:+check-each` - Check each workspace package independently (all targets)
 - `ci:+miri` - Run Miri checks
@@ -106,7 +106,7 @@ If those queue failures stop being rare, the phasing is worth revisiting.
   Sanitizers, Miri, cross builds, concurrency tests, check-each and WASM wait for it.
 - `coverage/debug` runs on every PR and skips the gateway VM tests.
 - Pushes, the merge queue, manual runs and PRs labeled `ci:+merge-ready` or
-  `ci:+test/all-profiles` also run `coverage/checked`, `test/debug` and `test/release`.
+  `ci:+test/all-profiles` also run `test/debug` and `test/release`.
 - Miri: required on deep runs; opt-in on pull requests with `ci:+miri`
 - Containers: debug/release for dataplane (FRR included); release for validator
 - VLAB configurations: spine-leaf fabric mode, L2VNI/L3VNI VPC modes,
