@@ -85,7 +85,11 @@ let
   # Only these flags, not the whole profile's: optimization and LTO for that C
   # stay the crate's own choice.  Hand-written assembly, aws-lc's included,
   # stays uninstrumented whatever the flags.
-  instrumentation-cflags = lib.subtractLists profile-plain'.NIX_CFLAGS_COMPILE profile'.NIX_CFLAGS_COMPILE;
+  # Except that clang refuses CFI without LTO, which the subtraction drops as
+  # the profile's own.
+  instrumentation-cflags =
+    lib.subtractLists profile-plain'.NIX_CFLAGS_COMPILE profile'.NIX_CFLAGS_COMPILE
+    ++ lib.optional (builtins.elem "cfi" sanitizers) "-flto=thin";
   # Test archives run on the host (e.g. `cargo nextest run --archive-file`)
   # rather than in the nix build sandbox, so panics in fixtures must
   # unwind for cleanup (netns / caps) to run.  See `test-utils/src/lib.rs`.
