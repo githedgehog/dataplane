@@ -2,12 +2,17 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
 
 import {
   checkSourcePrefix,
+  flattenProfiles,
   llvmCovTargetDir,
   objectArgs,
+  rawProfiles,
   repoRelativeLcov,
 } from "./coverage.ts";
 import { Fatal } from "./main.ts";
@@ -80,4 +85,42 @@ test("cargo llvm-cov's raw profiles follow the target directory", async () => {
     await llvmCovTargetDir({ CARGO_LLVM_COV_TARGET_DIR: "/cov" }),
     "/cov",
   );
+});
+
+/** A profile directory as a coverage run with two VM tests leaves it. */
+const profileDir = async (t: TestContext): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), "coverage-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(`${dir}/vm/a-1`, { recursive: true });
+  await mkdir(`${dir}/vm/b-2`, { recursive: true });
+  await writeFile(`${dir}/host-1.profraw`, "x");
+  await writeFile(`${dir}/vm/a-1/guest-9.profraw`, "x");
+  await writeFile(`${dir}/vm/a-1/container.profraw`, "x");
+  // A container tier that died before it exited.
+  await writeFile(`${dir}/vm/b-2/container.profraw`, "");
+  await writeFile(`${dir}/vm/b-2/notes.txt`, "x");
+  return dir;
+};
+
+test("raw profiles include VM tests' and leave out empty ones", async (t) => {
+  const dir = await profileDir(t);
+  assert.deepEqual(await rawProfiles(dir), [
+    `${dir}/host-1.profraw`,
+    `${dir}/vm/a-1/container.profraw`,
+    `${dir}/vm/a-1/guest-9.profraw`,
+  ]);
+  assert.deepEqual(await rawProfiles(`${dir}/missing`), []);
+});
+
+test("VM tests' profiles move up to where cargo llvm-cov reads them", async (t) => {
+  const dir = await profileDir(t);
+  await flattenProfiles(dir);
+  assert.deepEqual((await readdir(dir)).sort(), [
+    "host-1.profraw",
+    "vm-a-1-container.profraw",
+    "vm-a-1-guest-9.profraw",
+  ]);
+  // And again, with nothing left to move.
+  await flattenProfiles(dir);
+  assert.equal((await readdir(dir)).length, 3);
 });
