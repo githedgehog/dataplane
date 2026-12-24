@@ -98,7 +98,7 @@ const UMOUNT_MAX_EBUSY_RETRIES: u32 = 1_000;
 /// # Errors
 ///
 /// Returns a [`MountError`] if any **non-optional** mount syscall (or
-/// preparatory `mkdir`) fails.
+/// preparatory `mkdir`) fails, that of a share included.
 pub fn mount_essential_filesystems() -> Result<(), MountError> {
     for entry in ESSENTIAL_MOUNTS {
         match secure_mount(entry) {
@@ -109,7 +109,7 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
             Err(e) => return Err(e),
         }
     }
-    mount_shares();
+    mount_shares()?;
     debug!("all essential filesystems mounted successfully");
     Ok(())
 }
@@ -118,7 +118,7 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// counterpart when there is one.
 ///
 /// The workspace itself arrives over the read-only virtiofs daemon, so this
-/// overmounts individual directories with shares from *writable* daemons.
+/// overmounts individual directories with shares from daemons of their own.
 /// The read/write split is therefore enforced by which daemon serves which
 /// path -- nothing the guest does to its own mount flags can widen it,
 /// which is the point: a fuzz target is deliberately provoking misbehaviour
@@ -129,43 +129,62 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// finding that must not be lost.  The engine puts them in unrelated trees
 /// for that reason, so one share cannot cover both.
 ///
-/// Best-effort.  A test whose shares cannot be mounted still runs; it just
-/// cannot persist anything, which is far better than failing the run.
-fn mount_shares() {
-    for (share, target) in crate::share_mounts() {
+/// # Errors
+///
+/// A share that cannot be mounted ends the run.  Under `/run`, a tmpfs would
+/// take what the test writes and lose it with the guest, a crash included, and
+/// the test would pass.
+fn mount_shares() -> Result<(), MountError> {
+    // Parents first: the corpus share may enclose the crashes directory, and a
+    // share mounted over another must come after it, or the later mount hides
+    // the earlier one.  Stable, so shares at the same depth keep
+    // `GUEST_SHARES` order.
+    let mut mounts: Vec<_> = crate::share_mounts().iter().collect();
+    mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
+    for (share, target) in mounts {
         // Usually the mount point already exists, having come from the
-        // read-only workspace share.  A corpus directed outside the
-        // workspace -- `FUZZ_CORPUS_ROOT=/tmp/...` -- has no such
-        // counterpart, but lands on a writable tmpfs, so try to make one.
-        if !Path::new(target).is_dir() {
-            let _ = std::fs::create_dir_all(target);
-        }
-        if !Path::new(target).is_dir() {
-            warn!(
-                "{role} mount point {target} does not exist in the guest and \
-                 could not be created; skipping",
-                role = share.role,
-            );
-            continue;
+        // read-only workspace share.  A share from outside the workspace has
+        // no such counterpart, so the host tier directs it under `/run`, a
+        // tmpfs, where one can be made.
+        let target = Path::new(target);
+        if !target.is_dir() {
+            create_mount_point(target)?;
         }
 
-        debug!("mounting {role} share at {target}", role = share.role);
-        match nix::mount::mount(
+        debug!(
+            "mounting {role} share at {}",
+            target.display(),
+            role = share.role
+        );
+        mount(
             Some(share.tag),
-            target.as_str(),
+            target,
             Some("virtiofs"),
             MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
             None::<&str>,
-        ) {
-            Ok(()) => debug!(
-                "{role} share mounted read-write at {target}",
-                role = share.role
-            ),
-            Err(e) => warn!(
-                "failed to mount {role} share at {target}: {e}",
-                role = share.role,
-            ),
-        }
+        )
+        .map_err(|e| mount_error(target, e))?;
+    }
+    Ok(())
+}
+
+/// Creates `target`, and its parents, to mount something on.
+fn create_mount_point(target: &'static Path) -> Result<(), MountError> {
+    debug!("creating mount point {}", target.display());
+    std::fs::create_dir_all(target).map_err(|e| MountError::Failed {
+        target,
+        source: e
+            .raw_os_error()
+            .map_or(Errno::UnknownErrno, Errno::from_raw),
+    })
+}
+
+/// What a failed mount on `target` means.
+fn mount_error(target: &'static Path, errno: Errno) -> MountError {
+    match errno {
+        Errno::UnknownErrno => MountError::Unknown { target },
+        Errno::EPERM => MountError::PermissionDenied { target },
+        source => MountError::Failed { target, source },
     }
 }
 
@@ -183,16 +202,7 @@ fn secure_mount(entry: &MountEntry) -> Result<(), MountError> {
     let target_path: &'static Path = Path::new(*target);
 
     if *create_target {
-        debug!("creating mount point {}", target_path.display());
-        std::fs::create_dir_all(*target).map_err(|e| {
-            let errno = e
-                .raw_os_error()
-                .map_or(Errno::UnknownErrno, Errno::from_raw);
-            MountError::Failed {
-                target: target_path,
-                source: errno,
-            }
-        })?;
+        create_mount_point(target_path)?;
     }
 
     debug!("mounting {}", target_path.display());
@@ -203,18 +213,7 @@ fn secure_mount(entry: &MountEntry) -> Result<(), MountError> {
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC | MsFlags::MS_NODEV,
         *data,
     )
-    .map_err(|e| match e {
-        Errno::UnknownErrno => MountError::Unknown {
-            target: target_path,
-        },
-        Errno::EPERM => MountError::PermissionDenied {
-            target: target_path,
-        },
-        other => MountError::Failed {
-            target: target_path,
-            source: other,
-        },
-    })
+    .map_err(|e| mount_error(target_path, e))
 }
 
 /// Unmounts all [`ESSENTIAL_MOUNTS`] in reverse order.

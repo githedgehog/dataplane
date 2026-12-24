@@ -414,7 +414,17 @@ fn corpus_is_writable_and_rest_of_workspace_is_not() {
 
     let cwd = std::env::current_dir().expect("workspace should be the working directory");
 
-    let corpus = cwd.join("n-vm/tests/__fuzz__");
+    // The fuzzer can override the default `__fuzz__` directory.
+    // Read the same mount path as n-it.
+    let cmdline =
+        std::fs::read_to_string("/proc/cmdline").expect("the guest should expose /proc/cmdline");
+    let key = format!("{}=", n_vm_protocol::CMDLINE_CORPUS_MOUNT);
+    let corpus = std::path::PathBuf::from(
+        cmdline
+            .split_whitespace()
+            .find_map(|arg| arg.strip_prefix(key.as_str()))
+            .expect("a fuzz target's command line should name its corpus mount"),
+    );
     let probe = corpus.join(".write_probe");
     std::fs::write(&probe, b"probe").expect("the corpus directory must be writable");
     std::fs::remove_file(&probe).expect("the corpus probe must be removable");
