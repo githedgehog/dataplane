@@ -126,6 +126,26 @@ fn guest_budget(vm_config: &config::VmConfig, engine_limit: Option<&str>) -> Dur
     declared.max(from_engine)
 }
 
+/// The host user who owns what a guest writes through a share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostOwner {
+    uid: u32,
+    gid: u32,
+}
+
+impl HostOwner {
+    /// The user who ran the test, as the host tier names them in
+    /// [`n_vm_protocol::ENV_HOST_UID`] and [`n_vm_protocol::ENV_HOST_GID`];
+    /// this process's own user if it does not.
+    fn from_env() -> Self {
+        let id = |name| std::env::var(name).ok().and_then(|v| v.parse().ok());
+        Self {
+            uid: id(n_vm_protocol::ENV_HOST_UID).unwrap_or_else(|| nix::unistd::getuid().as_raw()),
+            gid: id(n_vm_protocol::ENV_HOST_GID).unwrap_or_else(|| nix::unistd::getgid().as_raw()),
+        }
+    }
+}
+
 /// The complete argument list for a virtiofsd serving one share.
 ///
 /// A pure function of its inputs, matching the QEMU argument builders, so the
@@ -189,10 +209,8 @@ fn virtiofsd_args(
     socket: &str,
     writable: bool,
     cache_override: Option<&str>,
+    owner: HostOwner,
 ) -> Vec<String> {
-    let uid = nix::unistd::getuid().as_raw();
-    let gid = nix::unistd::getgid().as_raw();
-
     let mut args = vec!["--shared-dir".to_owned(), path.display().to_string()];
 
     if !writable {
@@ -218,8 +236,21 @@ fn virtiofsd_args(
         "--announce-submounts".to_owned(),
         "--sandbox=none".to_owned(),
         "--rlimit-nofile=0".to_owned(),
-        format!("--translate-uid=squash-host:0:{uid}:{MAX}", MAX = u32::MAX),
-        format!("--translate-gid=squash-host:0:{gid}:{MAX}", MAX = u32::MAX),
+        // The guest runs as root, and sees every host file as its own.
+        format!("--translate-uid=squash-host:0:0:{MAX}", MAX = u32::MAX),
+        format!("--translate-gid=squash-host:0:0:{MAX}", MAX = u32::MAX),
+        // Whatever the guest creates belongs on the host to the user who ran
+        // the test, not to this tier's root, so that they can delete it.
+        format!(
+            "--translate-uid=squash-guest:0:{uid}:{MAX}",
+            uid = owner.uid,
+            MAX = u32::MAX
+        ),
+        format!(
+            "--translate-gid=squash-guest:0:{gid}:{MAX}",
+            gid = owner.gid,
+            MAX = u32::MAX
+        ),
     ]);
 
     args
@@ -600,6 +631,7 @@ impl<B: HypervisorBackend> TestVm<B> {
                 socket,
                 writable,
                 cache_override.as_deref(),
+                HostOwner::from_env(),
             ))
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
@@ -1156,6 +1188,10 @@ mod tests {
             "/run/virtiofsd.sock",
             writable,
             cache,
+            HostOwner {
+                uid: 1000,
+                gid: 100,
+            },
         )
     }
 
@@ -1175,6 +1211,26 @@ mod tests {
              `virtiofsd_args`: {args:?}",
         );
         assert!(args.contains(&"--readonly".to_owned()), "{args:?}");
+    }
+
+    /// What the guest creates belongs to the host user who ran the test,
+    /// whatever uid the guest wrote it as, and not to the container tier's
+    /// root: a guest's report and corpus were left root-owned on the host,
+    /// where the user could not delete them.
+    #[test]
+    fn guest_files_belong_to_the_host_user() {
+        for writable in [true, false] {
+            let args = args(writable, None);
+            let max = u32::MAX;
+            for flag in [
+                format!("--translate-uid=squash-guest:0:1000:{max}"),
+                format!("--translate-gid=squash-guest:0:100:{max}"),
+                format!("--translate-uid=squash-host:0:0:{max}"),
+                format!("--translate-gid=squash-host:0:0:{max}"),
+            ] {
+                assert!(args.contains(&flag), "{flag} missing: {args:?}");
+            }
+        }
     }
 
     /// The writable corpus share keeps virtiofsd's default.
