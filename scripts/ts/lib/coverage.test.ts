@@ -19,12 +19,13 @@ import {
   checkSourcePrefix,
   flattenProfiles,
   llvmCovTargetDir,
+  mergeProfiles,
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
 } from "./coverage.ts";
 import { Fatal } from "./main.ts";
-import { REPO } from "./run.ts";
+import { $, REPO } from "./run.ts";
 
 const ROOT = "/work/tree.with[odd]chars";
 
@@ -182,4 +183,50 @@ test("VM tests' profiles move up to where cargo llvm-cov reads them", async (t) 
   // And again, with nothing left to move.
   await flattenProfiles(dir);
   assert.deepEqual((await readdir(dir)).sort(), moved);
+});
+
+test("a damaged profile is skipped if it is a VM test's, and otherwise an error", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "coverage-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(`${dir}/e2e/vm/a-1`, { recursive: true });
+  await mkdir(`${dir}/vm/b-2`, { recursive: true });
+  // In llvm-profdata's text format: a name, a hash, a count of counters, and
+  // the counters.
+  const profile = async (path: string, name: string) => {
+    await writeFile(path, `${name}\n1\n1\n7\n`);
+    return path;
+  };
+  const damaged = async (path: string) => {
+    await writeFile(path, "\xff");
+    return path;
+  };
+  const functions = async (path: string) =>
+    (await $`llvm-profdata show --all-functions ${path}`.text())
+      .split("\n")
+      .flatMap((line) => /^ {2}(\w+):$/.exec(line)?.[1] ?? [])
+      .sort();
+  const host = await profile(`${dir}/host.profraw`, "host");
+  const guest = await profile(`${dir}/vm/b-2/guest.profraw`, "guest");
+  const killed = await damaged(`${dir}/e2e/vm/a-1/guest.profraw`);
+  const out = `${dir}/out.profdata`;
+
+  await mergeProfiles([host, killed, guest], out);
+  assert.deepEqual(await functions(out), ["guest", "host"]);
+  await mergeProfiles([killed, guest], out);
+  assert.deepEqual(await functions(out), ["guest"]);
+  await mergeProfiles([host], out);
+  assert.deepEqual(await functions(out), ["host"]);
+
+  // Nothing beside the result, whichever way it was merged.
+  assert.deepEqual(
+    (await readdir(dir)).filter((name) => name.startsWith("out.")),
+    ["out.profdata"],
+  );
+
+  const pooled = await damaged(`${dir}/other.profraw`);
+  await assert.rejects(mergeProfiles([host, pooled, guest], out));
+  await assert.rejects(mergeProfiles([host, pooled], out));
+  await writeFile(pooled, "");
+  await assert.rejects(mergeProfiles([host, pooled, guest], out), Fatal);
+  await assert.rejects(mergeProfiles([host, pooled], out), Fatal);
 });

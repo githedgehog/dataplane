@@ -179,6 +179,8 @@ export const lineCounts = async (
       testFilterset(tests),
     ])) &&
     (await flatten()) &&
+    // No `--failure-mode=all`, as `just coverage` has: without a damaged
+    // profile, code only its test runs would look like code no test reaches.
     (await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]));
   if (!ok) return null;
 

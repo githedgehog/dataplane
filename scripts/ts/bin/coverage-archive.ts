@@ -16,6 +16,7 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import {
   checkSourcePrefix,
+  mergeProfiles,
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
@@ -82,10 +83,8 @@ await runMain("coverage-archive", async () => {
       `no raw profiles were written; was ${archive} built with instrument=coverage?`,
     );
   }
-  const profileList = `${out}/profraw.list`;
-  await writeFile(profileList, `${profiles.join("\n")}\n`);
   const profdata = `${out}/coverage.profdata`;
-  await $`llvm-profdata merge -sparse ${`--input-files=${profileList}`} -o ${profdata}`;
+  await mergeProfiles(profiles, profdata);
 
   const binaries = extractedBinaries(
     await readJson(

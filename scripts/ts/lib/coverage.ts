@@ -5,7 +5,7 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
-import { readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 import * as z from "zod";
@@ -124,6 +124,45 @@ const profileFiles = async (dir: string): Promise<string[]> =>
   (await entriesUnder(dir))
     .filter((e) => e.isFile() && e.name.endsWith(".profraw"))
     .map((e) => join(e.parentPath, e.name));
+
+/**
+ * Merges the raw `profiles` into `to`.
+ *
+ * Every process of a test binary shares the host's profile (`%m`), so a damaged
+ * one would leave out all of that binary's tests: fail. A VM test has its own,
+ * damaged if it was killed as it wrote it: skip that, with a warning, rather
+ * than lose the report of all the others.
+ */
+export const mergeProfiles = async (
+  profiles: readonly string[],
+  to: string,
+): Promise<void> => {
+  const merge = async (
+    from: readonly string[],
+    into: string,
+    flags: readonly string[],
+  ) => {
+    const list = `${into}.list`;
+    await writeFile(list, `${from.join("\n")}\n`);
+    await $`llvm-profdata merge -sparse ${flags} ${`--input-files=${list}`} -o ${into}`;
+    await rm(list);
+  };
+  const host = profiles.filter((p) => !isVmTests(p));
+  for (const path of host) {
+    // Which llvm-profdata would take for one of no code, and say nothing.
+    if ((await stat(path)).size === 0) {
+      fatal(`${path} is empty; the report would leave out its tests`);
+    }
+  }
+  const vm = profiles.filter(isVmTests);
+  if (vm.length === 0) return merge(host, to, []);
+  if (host.length === 0) return merge(vm, to, ["--failure-mode=all"]);
+  // Apart, as the failure mode is for all of a merge's profiles.
+  const hostOnly = `${to}.host`;
+  await merge(host, hostOnly, []);
+  await merge([hostOnly, ...vm], to, ["--failure-mode=all"]);
+  await rm(hostOnly);
+};
 
 /**
  * Moves VM tests' profiles from under `dir/vm` into `dir` itself, where cargo
