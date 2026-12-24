@@ -89,6 +89,9 @@ struct ResolvedShare {
 /// An ordinary VM test opens no window but that one: it may hold a property
 /// too, with inputs to replay, but nothing in it asks to write.
 ///
+/// The report has a window too, but no say in this plan; see
+/// [`StagedReport`].
+///
 /// `engine` is passed in rather than read here so this stays a pure
 /// function of its inputs, matching [`Accel::from_env`]'s convention -- a
 /// test of it should not have to mutate the process environment.
@@ -220,6 +223,114 @@ fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Pat
     }
 }
 
+/// The directory a guest writes bolero's report to, on its way to where
+/// `BOLERO_REPORT` wants it.
+///
+/// Writing a report takes a writable directory, and the one it is wanted in
+/// may hold anything: for `BOLERO_REPORT=$PWD/report.json`, the checkout the
+/// guest must not write to.  So the guest gets this one, with nothing else in
+/// it, and dropping this moves the report on.  That is the end of the run,
+/// however it ends but by `SIGKILL`; `std::process::exit` runs no destructors
+/// and needs this dropped first.
+struct StagedReport {
+    dir: PathBuf,
+    destination: PathBuf,
+}
+
+impl StagedReport {
+    /// The report's name in the staging directory.
+    const FILE: &str = "report.json";
+
+    /// Stages the report that `value`, that of `BOLERO_REPORT`, asks for, if
+    /// it does, in a new directory `dir`.
+    ///
+    /// An open stream, such as `/dev/stdout`, is the guest's own, which
+    /// reaches the host as the rest of its output does.
+    fn new(value: &str, workspace: &Path, dir: PathBuf) -> Result<Option<Self>, ContainerError> {
+        // Relative to the workspace, the guest's working directory.
+        let destination = Self::follow(workspace.join(value));
+        if value.is_empty() || Self::is_stream(&destination) {
+            return Ok(None);
+        }
+        // What an earlier process with this ID left is not this run's.
+        let _ = std::fs::remove_dir_all(&dir);
+        for path in [destination.parent(), dir.parent()].into_iter().flatten() {
+            std::fs::create_dir_all(path).map_err(|e| Self::error(path, e))?;
+        }
+        std::fs::create_dir(&dir).map_err(|e| Self::error(&dir, e))?;
+        Ok(Some(Self { dir, destination }))
+    }
+
+    fn error(path: &Path, source: std::io::Error) -> ContainerError {
+        ContainerError::ShareDirCreate {
+            role: n_vm_protocol::REPORT_SHARE.role,
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    /// Whether `path` names a file by a descriptor open in this process.
+    fn is_stream(path: &Path) -> bool {
+        ["/dev/stdout", "/dev/stderr", "/dev/fd", "/proc"]
+            .iter()
+            .any(|stream| path.starts_with(stream))
+    }
+
+    /// What `path` names once its symlinks are followed, whether or not that
+    /// exists yet, or the stream they lead to.
+    fn follow(mut path: PathBuf) -> PathBuf {
+        // As many links as Linux follows.
+        for _ in 0..40 {
+            if Self::is_stream(&path) {
+                break;
+            }
+            let Ok(target) = std::fs::read_link(&path) else {
+                break;
+            };
+            path = path.parent().map_or(target.clone(), |dir| dir.join(target));
+        }
+        path
+    }
+
+    /// Moves the report, if the guest wrote one, to its destination, as bolero
+    /// would have written it there: whole if that is a file, and otherwise,
+    /// for a pipe or a device, by writing to it.
+    fn deliver(&self) -> std::io::Result<()> {
+        let staged = self.dir.join(Self::FILE);
+        // Not through a link: the guest made this file, and could have it name
+        // one of the host's.
+        match std::fs::symlink_metadata(&staged) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(std::io::Error::other("the guest's report is not a file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let destination = &self.destination;
+        if std::fs::metadata(destination).is_ok_and(|there| !there.is_file()) {
+            let report = std::fs::read(&staged)?;
+            let mut out = std::fs::File::options().write(true).open(destination)?;
+            return std::io::Write::write_all(&mut out, &report);
+        }
+        let mut partial = destination.clone().into_os_string();
+        partial.push(".partial");
+        // A copy, since the two may be on different filesystems.
+        std::fs::copy(&staged, &partial)?;
+        std::fs::rename(&partial, destination)
+    }
+}
+
+impl Drop for StagedReport {
+    fn drop(&mut self) {
+        if let Err(e) = self.deliver() {
+            eprintln!(
+                "n-vm: could not write the report to {}: {e}",
+                self.destination.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Creates the planned directories and works out where the guest sees them.
 ///
 /// # Errors
@@ -229,6 +340,7 @@ fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Pat
 /// engine finds it missing in the guest just as it would outside one.
 fn resolve_shares(
     vm_config: &crate::config::VmConfig,
+    report: Option<&StagedReport>,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
     let workspace = workspace_root();
     if vm_config.is_fuzz_target() && workspace.is_none() {
@@ -244,7 +356,14 @@ fn resolve_shares(
         .filter(|dir| dir.is_absolute() && dir.is_dir())
         .collect();
 
-    plan_fuzz_shares(vm_config, &engine, &replayed, &workspace)?
+    // `GUEST_SHARES` order again.
+    let mut planned: Vec<_> = report
+        .map(|report| (n_vm_protocol::REPORT_SHARE, report.dir.clone()))
+        .into_iter()
+        .collect();
+    planned.extend(plan_fuzz_shares(vm_config, &engine, &replayed, &workspace)?);
+
+    planned
         .into_iter()
         .filter(|(share, host_dir)| share.writable || host_dir.is_dir())
         .map(|(share, host_dir)| {
@@ -679,6 +798,28 @@ impl ContainerParams {
         mounts
     }
 
+    /// A directory for what this run hands its container, `kind` of it, and
+    /// under a name of its own: nextest runs each test in its own process and
+    /// several containers are created in parallel, so a shared one would race.
+    ///
+    /// Under `<share>/tmp` when a host share is configured, else the ordinary
+    /// temporary directory: this path is a bind mount source, so the daemon
+    /// has to be able to resolve it, and a container-local /tmp is exactly
+    /// what it cannot.  Getting this wrong is silent in the worst way -- the
+    /// daemon would create an empty directory and the guest would come up with
+    /// no environment at all, which nothing else can report.
+    fn handover_dir(&self, kind: &str) -> PathBuf {
+        let parent = match n_vm_protocol::host_share_dir() {
+            Some(share) => PathBuf::from(share).join(n_vm_protocol::HOST_SHARE_TMP_SUBDIR),
+            None => std::env::temp_dir(),
+        };
+        parent.join(format!(
+            "n-vm-{kind}-{}-{}",
+            std::process::id(),
+            self.test_name.replace("::", "_"),
+        ))
+    }
+
     /// Writes the variables this tier should carry into the guest, returning
     /// the host directory to bind-mount at [`VM_ENV_DIR`].
     ///
@@ -693,17 +834,6 @@ impl ContainerParams {
     /// "I was given no environment", and a bolero test that loses
     /// `BOLERO_LIBFUZZER_ARGS` does not fail -- it quietly stops fuzzing and
     /// still passes.  This is the only place the loss is visible.
-    /// The directory to write a forwarded-environment directory into.
-    ///
-    /// `<share>/tmp` when a host share is configured, else the ordinary
-    /// temporary directory.
-    fn env_parent_dir() -> PathBuf {
-        match n_vm_protocol::host_share_dir() {
-            Some(share) => PathBuf::from(share).join(n_vm_protocol::HOST_SHARE_TMP_SUBDIR),
-            None => std::env::temp_dir(),
-        }
-    }
-
     fn write_forwarded_env(
         &self,
         rss_limit_mib: Option<u32>,
@@ -750,6 +880,18 @@ impl ContainerParams {
                 (name, value)
             })
             .collect();
+        // Not carried but chosen: the guest writes its report to its mount of
+        // the report share, not where the host would.
+        if let Some(active) = shares
+            .iter()
+            .find(|active| active.share == n_vm_protocol::REPORT_SHARE)
+        {
+            vars.retain(|(var, _)| var != n_vm_protocol::ENV_REPORT);
+            vars.push((
+                n_vm_protocol::ENV_REPORT.to_owned(),
+                format!("{}/{}", active.guest_path, StagedReport::FILE),
+            ));
+        }
         if vars.is_empty() {
             return Ok(None);
         }
@@ -758,21 +900,7 @@ impl ContainerParams {
         // passing one.
         vars.sort();
 
-        // Keyed by pid and test name: nextest runs each test in its own
-        // process and several containers are created in parallel, so a
-        // shared path would race.
-        // Under the share directory when there is one: this path is a bind
-        // mount source, so the daemon has to be able to resolve it, and a
-        // container-local /tmp is exactly what it cannot. Getting this wrong
-        // is silent in the worst way -- the daemon would create an empty
-        // directory and the guest would come up with no environment at all,
-        // which is the loss the doc comment above says nothing else can
-        // report.
-        let dir = Self::env_parent_dir().join(format!(
-            "n-vm-env-{}-{}",
-            std::process::id(),
-            self.test_name.replace("::", "_"),
-        ));
+        let dir = self.handover_dir("env");
         let path = dir.join(n_vm_protocol::ENV_FILE_NAME);
 
         let encoded =
@@ -1199,8 +1327,9 @@ impl<'a> ContainerGuard<'a> {
         Ok(())
     }
 
-    /// Cleans up before terminating; process exit does not run destructors.
-    async fn abort_on_signal(&mut self, signal: &str) -> ! {
+    /// Cleans up before terminating; process exit does not run destructors,
+    /// so the `report` is delivered here.
+    async fn abort_on_signal(&mut self, signal: &str, report: Option<StagedReport>) -> ! {
         eprintln!(
             "n-vm: {signal} received; removing container {} and its image",
             self.container_id()
@@ -1208,6 +1337,7 @@ impl<'a> ContainerGuard<'a> {
         if let Err(e) = self.remove().await {
             eprintln!("n-vm: cleanup after {signal} failed: {e:?}");
         }
+        drop(report);
         std::process::exit(128 + signal_number(signal));
     }
 }
@@ -1455,7 +1585,15 @@ pub fn run_test_in_vm<F: FnOnce()>(
 
         // Which windows this run opens, and where each is backed.  See
         // `resolve_shares`.
-        let shares = resolve_shares(&vm_config)?;
+        let report = match std::env::var(n_vm_protocol::ENV_REPORT) {
+            Ok(value) if vm_config.is_fuzz_target() => StagedReport::new(
+                &value,
+                &workspace_root().unwrap_or_default(),
+                params.handover_dir("report"),
+            )?,
+            _ => None,
+        };
+        let shares = resolve_shares(&vm_config, report.as_ref())?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
@@ -1479,7 +1617,7 @@ pub fn run_test_in_vm<F: FnOnce()>(
         let log_result = match TerminationSignals::install() {
             Ok(mut signals) => tokio::select! {
                 result = guard.stream_logs() => result,
-                signal = signals.recv() => guard.abort_on_signal(signal).await,
+                signal = signals.recv() => guard.abort_on_signal(signal, report).await,
             },
             // Losing the handlers costs cleanup on a kill, which is worth a
             // warning and not worth failing a run over.
@@ -1764,6 +1902,79 @@ mod tests {
         let at = |dir: &Path| guest_path(n_vm_protocol::SEEDS_SHARE, dir, &ws);
         assert_eq!(at(&ws.join("plain/t/corpus")), "/workspace/plain/t/corpus");
         assert_eq!(at(&linked), "/run/n-vm-shares/seeds");
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
+
+    /// The guest writes its report to a directory of its own, and the end of
+    /// the run puts it where it was wanted.
+    #[test]
+    fn a_report_is_staged_and_delivered() {
+        let root = std::env::temp_dir().join(format!("n-vm-report-test-{}", std::process::id()));
+        let (ws, dir) = (root.join("ws"), root.join("staged"));
+        std::fs::create_dir_all(&ws).expect("a workspace");
+        let new = |value: &str| StagedReport::new(value, &ws, dir.clone()).expect("staged");
+        let write = |staged: &StagedReport, text: &str| {
+            std::fs::write(staged.dir.join(StagedReport::FILE), text).expect("written");
+        };
+        assert!(new("").is_none());
+        assert!(new("/dev/stdout").is_none());
+        std::os::unix::fs::symlink("/dev/stdout", ws.join("stdout")).expect("a link");
+        assert!(new("stdout").is_none());
+
+        // Relative, and in a directory that is not there yet.
+        let staged = new("a/report.json").expect("asked for");
+        write(&staged, "one");
+        let wanted = ws.join("a/report.json");
+        assert!(!wanted.exists());
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "one");
+        assert!(!dir.exists() && !ws.join("a/report.json.partial").exists());
+
+        // A guest that wrote none leaves what is there, and what an earlier
+        // run left in the staging directory is not taken for this one's.
+        std::fs::create_dir(&dir).expect("a directory");
+        std::fs::write(dir.join(StagedReport::FILE), "stale").expect("written");
+        drop(new("a/report.json"));
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "one");
+
+        // Through the link it was asked for by, but not one the guest made.
+        let link = ws.join("link.json");
+        std::os::unix::fs::symlink("a/report.json", &link).expect("a link");
+        let staged = new("link.json").expect("asked for");
+        write(&staged, "two");
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "two");
+        assert!(link.is_symlink());
+        // Also when what the link names is not there yet.
+        let first = ws.join("first.json");
+        std::os::unix::fs::symlink("b/new.json", &first).expect("a link");
+        let staged = new("first.json").expect("asked for");
+        write(&staged, "three");
+        drop(staged);
+        assert!(first.is_symlink());
+        let made = std::fs::read_to_string(ws.join("b/new.json"));
+        assert_eq!(made.expect("there"), "three");
+
+        // A pipe is written to, not replaced.
+        let pipe = ws.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo runs").success());
+        let staged = new("pipe").expect("asked for");
+        write(&staged, "four");
+        let reader = {
+            let pipe = pipe.clone();
+            std::thread::spawn(move || std::fs::read_to_string(pipe))
+        };
+        drop(staged);
+        assert_eq!(reader.join().expect("joined").expect("read"), "four");
+        assert!(!pipe.is_file() && !ws.join("pipe.partial").exists());
+
+        let staged = new("a/report.json").expect("asked for");
+        std::fs::write(ws.join("secret"), "secret").expect("written");
+        std::os::unix::fs::symlink(ws.join("secret"), dir.join(StagedReport::FILE))
+            .expect("a link");
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "two");
         std::fs::remove_dir_all(&root).expect("removed");
     }
 

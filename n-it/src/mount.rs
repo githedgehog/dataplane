@@ -127,9 +127,10 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// The corpus and crashes shares have opposite lifetimes: a corpus is a
 /// cache that a run may deliberately start without, while a crash is a
 /// finding that must not be lost.  The engine puts them in unrelated trees
-/// for that reason, so one share cannot cover both.  A third, for a seed corpus
-/// the guest could not otherwise read, is served by a `--readonly` daemon and
-/// mounted read-only as well.
+/// for that reason, so one share cannot cover both.  A third is for bolero's
+/// report, and holds nothing else.  A fourth, for a seed corpus the guest
+/// could not otherwise read, is served by a `--readonly` daemon and mounted
+/// read-only as well.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
