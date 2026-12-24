@@ -106,7 +106,8 @@ export const rawProfiles = async (dir: string): Promise<string[]> => {
 
 /**
  * The directory, beside the other raw profiles, that the end-to-end tests
- * write theirs to: nextest's `corpus-replay-e2e` wrapper moves them there.
+ * write theirs to if `COVERAGE_SPLIT_E2E` is set: nextest's
+ * `corpus-replay-e2e` wrapper sends them there.
  * Which tests those are is `.config/nextest.toml`'s to say.
  */
 export const E2E_PROFILES = "e2e";

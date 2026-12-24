@@ -1,7 +1,7 @@
 # This is the default config used by nextest. It is embedded in the binary at
 # build time. It may be used as a template for .config/nextest.toml.
 
-# Only the fuzz profile uses a wrapper.
+# Wrappers replay fuzz corpora in ordinary runs and run fuzz campaigns.
 experimental = ["wrapper-scripts"]
 
 [store]
@@ -227,15 +227,16 @@ target-runner = "within-wrapper"
 # `corpus-replay`, with a coverage run's profile moved into an `e2e`
 # directory beside the others: `<dir>/cov-%m.profraw` becomes
 # `<dir>/e2e/cov-%m.profraw`. The profiling runtime creates the directory, and
-# n-vm puts a VM test's guest profiles beside whatever this names. A run
-# without a `LLVM_PROFILE_FILE` path is left alone.
+# n-vm puts a VM test's guest profiles beside whatever this names. Only if
+# `COVERAGE_SPLIT_E2E` is set, as `just coverage-archive` does: `cargo
+# llvm-cov` reads no subdirectory, so would silently leave these tests out.
 [scripts.wrapper.corpus-replay-e2e]
 command = { command-line = [
   "/bin/sh",
   "-c",
   '''
   p="${LLVM_PROFILE_FILE:-}"
-  if [ "${p#*/}" != "$p" ]; then
+  if [ -n "${COVERAGE_SPLIT_E2E:-}" ] && [ "${p#*/}" != "$p" ]; then
     export LLVM_PROFILE_FILE="${p%/*}/e2e/${p##*/}"
   fi
   exec bolero-campaign replay -- "$@"

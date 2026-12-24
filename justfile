@@ -782,10 +782,14 @@ duvet-summary *args: _ts
 
 # Run a test archive with coverage and write reports to target/coverage.
 # Coverage replays every input of each property's fuzz corpus, not only the
-# ones that fit its iteration budget.
+# ones that fit its iteration budget. A VM test declares none of that work, so
+# its guest gets a longer kill deadline: replaying 520 inputs instrumented and
+# unoptimised, mgmt's reconcile_fuzz took over four minutes, where the default
+# allows one. Overrunning it reports a passing test as a broken harness.
 [positional-arguments]
 coverage-archive package="tests.all" *args: _ts _check-replay-root (setup-roots)
-    @{{ _replay_env }} BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}" {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
+    @{{ _replay_env }} BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}" N_VM_OVERHEAD_SCALE="${N_VM_OVERHEAD_SCALE:-8}" \
+        {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
 
 # Nix instruments Rust and native dependencies such as DPDK. Nextest runs
 # each property in its own process because Bolero exits after fuzzing.

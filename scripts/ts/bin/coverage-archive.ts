@@ -73,6 +73,8 @@ await runMain("coverage-archive", async () => {
         ...testRootsEnv(settings),
         // Nextest changes cwd; `%m` also pools compatible profiles across tests.
         LLVM_PROFILE_FILE: `${profraw}/cov-%m.profraw`,
+        // Has the `corpus-replay-e2e` wrapper keep the end-to-end tests' apart.
+        COVERAGE_SPLIT_E2E: "1",
       })
       .noThrow();
 
@@ -94,7 +96,9 @@ await runMain("coverage-archive", async () => {
     const list = `${out}/profraw.${name}.list`;
     await writeFile(list, `${set.join("\n")}\n`);
     const data = `${out}/coverage.${name}.profdata`;
-    await $`llvm-profdata merge -sparse ${`--input-files=${list}`} -o ${data}`;
+    // A test killed as it wrote its profile leaves a damaged one: skip it,
+    // with a warning, rather than lose the report of all the others.
+    await $`llvm-profdata merge -sparse --failure-mode=all ${`--input-files=${list}`} -o ${data}`;
     setData.push(data);
   }
   const profdata = `${out}/coverage.profdata`;
