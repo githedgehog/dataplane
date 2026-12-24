@@ -12,18 +12,12 @@
 // <package> is a workspace package or `tests.all`.
 
 import { constants } from "node:fs";
-import {
-  access,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import {
   checkSourcePrefix,
   objectArgs,
+  rawProfiles,
   repoRelativeLcov,
 } from "../lib/coverage.ts";
 import { readJson } from "../lib/json.ts";
@@ -81,9 +75,8 @@ await runMain("coverage-archive", async () => {
       })
       .noThrow();
 
-  const profiles = (await readdir(profraw, { recursive: true }))
-    .filter((f) => f.endsWith(".profraw"))
-    .map((f) => `${profraw}/${f}`);
+  // The host's, and VM tests' from their container tier and guest.
+  const profiles = await rawProfiles(profraw);
   if (profiles.length === 0) {
     fatal(
       `no raw profiles were written; was ${archive} built with instrument=coverage?`,

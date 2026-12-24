@@ -10,6 +10,7 @@ import { dirname, join, relative } from "node:path";
 import * as z from "zod";
 
 import { cargoMetadata } from "../lib/cargo.ts";
+import { flattenProfiles, llvmCovTargetDir } from "../lib/coverage.ts";
 import { parseJson, readJson } from "../lib/json.ts";
 import { $, REPO } from "../lib/run.ts";
 import { type Region, regionLines } from "./source.ts";
@@ -152,8 +153,20 @@ export const lineCounts = async (
     return code === 0;
   };
 
+  const targetDir = await llvmCovTargetDir(env);
+  const flatten = async () => {
+    try {
+      await flattenProfiles(targetDir);
+      return true;
+    } catch (e) {
+      console.log(`    warning: VM tests' profiles unreadable: ${e}`);
+      return false;
+    }
+  };
+
   const jsonPath = join(outDir, "coverage.json");
   const ok =
+    (await flatten()) &&
     (await step(["llvm-cov", "clean", "--workspace", "--profraw-only"])) &&
     (await step([
       "llvm-cov",
@@ -165,6 +178,7 @@ export const lineCounts = async (
       "-E",
       testFilterset(tests),
     ])) &&
+    (await flatten()) &&
     (await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]));
   if (!ok) return null;
 
