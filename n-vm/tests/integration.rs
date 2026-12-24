@@ -414,10 +414,35 @@ fn corpus_is_writable_and_rest_of_workspace_is_not() {
 
     let cwd = std::env::current_dir().expect("workspace should be the working directory");
 
-    let corpus = cwd.join("n-vm/tests/__fuzz__");
+    // The fuzzer can override the default `__fuzz__` directory.
+    // Read the same mount path as n-it.
+    let cmdline =
+        std::fs::read_to_string("/proc/cmdline").expect("the guest should expose /proc/cmdline");
+    let key = format!("{}=", n_vm_protocol::CMDLINE_CORPUS_MOUNT);
+    let corpus = std::path::PathBuf::from(
+        cmdline
+            .split_whitespace()
+            .find_map(|arg| arg.strip_prefix(key.as_str()))
+            .expect("a fuzz target's command line should name its corpus mount"),
+    );
     let probe = corpus.join(".write_probe");
     std::fs::write(&probe, b"probe").expect("the corpus directory must be writable");
     std::fs::remove_file(&probe).expect("the corpus probe must be removable");
+
+    // Whatever the run was asked to replay or report, the guest has been told
+    // of a place where it can: `BOLERO_REPORT=$PWD/report.json`, for one, must
+    // not make the workspace writable below.
+    if let Some(dirs) = std::env::var_os(n_vm_protocol::ENV_CORPUS_DIRS) {
+        for dir in std::env::split_paths(&dirs) {
+            std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {dir:?}: {e}"));
+            assert!(std::fs::write(dir.join(".write_probe"), b"probe").is_err());
+        }
+    }
+    if let Some(report) = std::env::var_os(n_vm_protocol::ENV_REPORT) {
+        std::fs::write(&report, b"probe").expect("the report must be writable");
+        // Left there, it would be delivered as this run's report.
+        std::fs::remove_file(&report).expect("the report probe must be removable");
+    }
 
     // Anything else under the workspace is served by the read-only daemon.
     for path in [cwd.join(".write_probe"), cwd.join("n-vm/.write_probe")] {
