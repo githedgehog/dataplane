@@ -180,7 +180,7 @@ fn unreachable_seeds(
 ) -> Result<Option<PathBuf>, ContainerError> {
     let mut dirs: Vec<PathBuf> = seeds
         .into_iter()
-        .filter(|dir| !dir.starts_with(workspace) && !open.iter().any(|o| dir.starts_with(o)))
+        .filter(|dir| !shows(workspace, dir) && !open.iter().any(|open| shows(open, dir)))
         .collect();
     dirs.sort();
     dirs.dedup();
@@ -190,13 +190,33 @@ fn unreachable_seeds(
     Ok(dirs.pop())
 }
 
-/// Where the guest mounts a share of `host_dir`: over its read-only self if it
-/// is in the workspace, and otherwise where there can be a mount point.
+/// Whether a guest that is shown `base` finds `dir` in it.
+///
+/// Not if a symlink leads there: what the link names is probably not in the
+/// guest, and an engine takes a directory it cannot read for an empty one. A
+/// `dir` that is not there is as absent in the guest, so that is no reason to
+/// say no.
+fn shows(base: &Path, dir: &Path) -> bool {
+    // Every path is under the empty one, which stands for no workspace.
+    if base.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(rel) = dir.strip_prefix(base) else {
+        return false;
+    };
+    match (base.canonicalize(), dir.canonicalize()) {
+        (Ok(base), Ok(dir)) => dir == base.join(rel),
+        _ => true,
+    }
+}
+
+/// Where the guest mounts a share of `host_dir`: over its read-only self if the
+/// workspace shows it, and otherwise where there can be a mount point.
 fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Path) -> String {
     match host_dir.strip_prefix(workspace) {
         // Joining an empty path would add a separator.
         Ok(rel) if rel.as_os_str().is_empty() => format!("/{VM_WORKSPACE_DIR}"),
-        Ok(rel) if !workspace.as_os_str().is_empty() => {
+        Ok(rel) if shows(workspace, host_dir) => {
             format!("/{VM_WORKSPACE_DIR}/{}", rel.display())
         }
         _ => format!("{}/{}", n_vm_protocol::GUEST_SHARES_DIR, share.role),
@@ -224,12 +244,12 @@ impl StagedReport {
     /// Stages the report that `value`, that of `BOLERO_REPORT`, asks for, if
     /// it does, in a new directory `dir`.
     ///
-    /// A device, such as `/dev/stdout`, is the guest's own, which reaches
-    /// the host as the rest of its output does.
+    /// An open stream, such as `/dev/stdout`, is the guest's own, which
+    /// reaches the host as the rest of its output does.
     fn new(value: &str, workspace: &Path, dir: PathBuf) -> Result<Option<Self>, ContainerError> {
         // Relative to the workspace, the guest's working directory.
-        let destination = workspace.join(value);
-        if value.is_empty() || ["/dev", "/proc"].iter().any(|d| destination.starts_with(d)) {
+        let destination = Self::follow(workspace.join(value));
+        if value.is_empty() || Self::is_stream(&destination) {
             return Ok(None);
         }
         // What an earlier process with this ID left is not this run's.
@@ -249,8 +269,32 @@ impl StagedReport {
         }
     }
 
+    /// Whether `path` names a file by a descriptor open in this process.
+    fn is_stream(path: &Path) -> bool {
+        ["/dev/stdout", "/dev/stderr", "/dev/fd", "/proc"]
+            .iter()
+            .any(|stream| path.starts_with(stream))
+    }
+
+    /// What `path` names once its symlinks are followed, whether or not that
+    /// exists yet, or the stream they lead to.
+    fn follow(mut path: PathBuf) -> PathBuf {
+        // As many links as Linux follows.
+        for _ in 0..40 {
+            if Self::is_stream(&path) {
+                break;
+            }
+            let Ok(target) = std::fs::read_link(&path) else {
+                break;
+            };
+            path = path.parent().map_or(target.clone(), |dir| dir.join(target));
+        }
+        path
+    }
+
     /// Moves the report, if the guest wrote one, to its destination, as bolero
-    /// would have written it there: whole, and through a symlink.
+    /// would have written it there: whole if that is a file, and otherwise,
+    /// for a pipe or a device, by writing to it.
     fn deliver(&self) -> std::io::Result<()> {
         let staged = self.dir.join(Self::FILE);
         // Not through a link: the guest made this file, and could have it name
@@ -261,15 +305,17 @@ impl StagedReport {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
         }
-        let destination = self
-            .destination
-            .canonicalize()
-            .unwrap_or_else(|_| self.destination.clone());
+        let destination = &self.destination;
+        if std::fs::metadata(destination).is_ok_and(|there| !there.is_file()) {
+            let report = std::fs::read(&staged)?;
+            let mut out = std::fs::File::options().write(true).open(destination)?;
+            return std::io::Write::write_all(&mut out, &report);
+        }
         let mut partial = destination.clone().into_os_string();
         partial.push(".partial");
         // A copy, since the two may be on different filesystems.
         std::fs::copy(&staged, &partial)?;
-        std::fs::rename(&partial, &destination)
+        std::fs::rename(&partial, destination)
     }
 }
 
@@ -1904,6 +1950,28 @@ mod tests {
         assert_eq!(none, "/run/n-vm-shares/coverage");
     }
 
+    /// The guest does not have what a symlink out of the workspace names, so
+    /// a corpus behind one needs a window, and to be mounted elsewhere.
+    #[test]
+    fn a_symlink_in_the_workspace_does_not_show_what_it_names() {
+        let root = std::env::temp_dir().join(format!("n-vm-link-test-{}", std::process::id()));
+        let (ws, kept) = (root.join("ws"), root.join("kept/t/corpus"));
+        std::fs::create_dir_all(ws.join("plain/t/corpus")).expect("a workspace");
+        std::fs::create_dir_all(&kept).expect("a corpus");
+        std::os::unix::fs::symlink(root.join("kept"), ws.join("linked")).expect("a link");
+
+        let seeds = |dir: &str| unreachable_seeds([ws.join(dir)], &[], &ws).expect("one fits");
+        assert_eq!(seeds("plain/t/corpus"), None);
+        assert_eq!(seeds("missing"), None);
+        let linked = ws.join("linked/t/corpus");
+        assert_eq!(seeds("linked/t/corpus").as_ref(), Some(&linked));
+
+        let at = |dir: &Path| guest_path(n_vm_protocol::SEEDS_SHARE, dir, &ws);
+        assert_eq!(at(&ws.join("plain/t/corpus")), "/workspace/plain/t/corpus");
+        assert_eq!(at(&linked), "/run/n-vm-shares/seeds");
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
+
     /// The guest writes its report to a directory of its own, and the end of
     /// the run puts it where it was wanted.
     #[test]
@@ -1917,6 +1985,8 @@ mod tests {
         };
         assert!(new("").is_none());
         assert!(new("/dev/stdout").is_none());
+        std::os::unix::fs::symlink("/dev/stdout", ws.join("stdout")).expect("a link");
+        assert!(new("stdout").is_none());
 
         // Relative, and in a directory that is not there yet.
         let staged = new("a/report.json").expect("asked for");
@@ -1942,6 +2012,30 @@ mod tests {
         drop(staged);
         assert_eq!(std::fs::read_to_string(&wanted).expect("there"), "two");
         assert!(link.is_symlink());
+        // Also when what the link names is not there yet.
+        let first = ws.join("first.json");
+        std::os::unix::fs::symlink("b/new.json", &first).expect("a link");
+        let staged = new("first.json").expect("asked for");
+        write(&staged, "three");
+        drop(staged);
+        assert!(first.is_symlink());
+        let made = std::fs::read_to_string(ws.join("b/new.json"));
+        assert_eq!(made.expect("there"), "three");
+
+        // A pipe is written to, not replaced.
+        let pipe = ws.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.expect("mkfifo runs").success());
+        let staged = new("pipe").expect("asked for");
+        write(&staged, "four");
+        let reader = {
+            let pipe = pipe.clone();
+            std::thread::spawn(move || std::fs::read_to_string(pipe))
+        };
+        drop(staged);
+        assert_eq!(reader.join().expect("joined").expect("read"), "four");
+        assert!(!pipe.is_file() && !ws.join("pipe.partial").exists());
+
         let staged = new("a/report.json").expect("asked for");
         std::fs::write(ws.join("secret"), "secret").expect("written");
         std::os::unix::fs::symlink(ws.join("secret"), dir.join(StagedReport::FILE))

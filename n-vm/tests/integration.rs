@@ -439,7 +439,9 @@ fn corpus_is_writable_and_rest_of_workspace_is_not() {
         }
     }
     if let Some(report) = std::env::var_os(n_vm_protocol::ENV_REPORT) {
-        std::fs::write(&report, b"probe\n").expect("the report must be writable");
+        std::fs::write(&report, b"probe").expect("the report must be writable");
+        // Left there, it would be delivered as this run's report.
+        std::fs::remove_file(&report).expect("the report probe must be removable");
     }
 
     // Anything else under the workspace is served by the read-only daemon.

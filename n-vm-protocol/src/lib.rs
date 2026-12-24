@@ -1332,7 +1332,15 @@ pub struct FuzzDirs<'a> {
 /// `-E=-artifact_prefix=/tmp/run-` is legal and means `/tmp`.
 #[must_use]
 pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
-    let mut positionals = value.split_whitespace().filter(|arg| !arg.starts_with('-'));
+    let mut positionals = value
+        .split_whitespace()
+        .filter(|arg| !arg.starts_with('-'))
+        // `/c/` is `/c`, which it is compared with below.
+        .map(|dir| {
+            dir.strip_suffix('/')
+                .filter(|d| !d.is_empty())
+                .unwrap_or(dir)
+        });
     let corpus = positionals.next();
     let seeds = positionals.collect();
 
@@ -1774,6 +1782,9 @@ mod fuzz_dirs_tests {
     /// one directory twice gets one share.
     #[test]
     fn a_directory_named_twice_yields_one_share() {
+        let dirs = fuzz_dirs("/shared/ -artifact_prefix=/shared/");
+        assert_eq!(dirs.corpus, Some("/shared"));
+        assert_eq!(dirs.crashes, None);
         let dirs = fuzz_dirs("/shared -artifact_prefix=/shared/");
         assert_eq!(dirs.corpus, Some("/shared"));
         assert_eq!(dirs.crashes, None);
