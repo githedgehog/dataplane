@@ -130,7 +130,7 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// for that reason, so one share cannot cover both.  A third is for bolero's
 /// report, and holds nothing else.  A fourth, for a seed corpus the guest
 /// could not otherwise read, is served by a `--readonly` daemon and mounted
-/// read-only as well.
+/// read-only as well.  A fifth takes the guest's coverage profiles.
 ///
 /// # Errors
 ///
