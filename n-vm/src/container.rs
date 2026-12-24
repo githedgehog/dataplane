@@ -62,7 +62,8 @@ struct ResolvedShare {
     guest_path: String,
 }
 
-/// Chooses which host directories a fuzz target may write to.
+/// Chooses which host directories a fuzz target may write to, and the one
+/// it may only read.
 ///
 /// The engine is asked first, and answers for both windows.  `cargo-bolero`
 /// computes them from `--corpus-dir` and from its own `fuzz_dir()`
@@ -78,6 +79,16 @@ struct ResolvedShare {
 /// back to `bolero`'s own default beside the test.  There is no crashes
 /// window in that case: the fallback directory encloses both.
 ///
+/// Seed directories -- every positional after the first, and `replayed`, those
+/// a test without an engine replays -- are only read.  Most need nothing: the
+/// guest sees the workspace read-only, and a seed inside a directory another
+/// share opens is read through that share.  The one left over gets the
+/// read-only seeds window; a campaign kept outside the workspace has its
+/// corpus read this way, by its merge and by a replay.
+///
+/// An ordinary VM test opens no window but that one: it may hold a property
+/// too, with inputs to replay, but nothing in it asks to write.
+///
 /// `engine` is passed in rather than read here so this stays a pure
 /// function of its inputs, matching [`Accel::from_env`]'s convention -- a
 /// test of it should not have to mutate the process environment.
@@ -88,28 +99,25 @@ struct ResolvedShare {
 /// a warning.  The guest has no way to report "I had no writable corpus" --
 /// the write just lands on the read-only root share and surfaces as a bare
 /// `ReadOnlyFilesystem` several tiers from the cause, which is how the
-/// remapped-`file!()` bug hid.
+/// remapped-`file!()` bug hid.  So is more than one seed directory the
+/// guest cannot see, which would otherwise surface as an engine reading an
+/// empty directory.  And so is a directory to write to that holds the
+/// workspace, all of which the guest could then write to.
 fn plan_fuzz_shares(
     vm_config: &crate::config::VmConfig,
     engine: &str,
+    replayed: &[PathBuf],
     workspace: &Path,
 ) -> Result<Vec<(n_vm_protocol::GuestShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
-        return Ok(Vec::new());
+        let seeds = unreachable_seeds(replayed.to_vec(), &[], workspace)?;
+        return Ok(seeds
+            .map(|dir| (n_vm_protocol::SEEDS_SHARE, dir))
+            .into_iter()
+            .collect());
     }
     let dirs = n_vm_protocol::fuzz_dirs(engine);
-
-    // A relative directory is resolved against the workspace, which is the
-    // guest's working directory too -- so the same string names the same
-    // place on both sides.
-    let absolute = |dir: &str| {
-        let path = Path::new(dir);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            workspace.join(path)
-        }
-    };
+    let absolute = |dir: &str| absolute(Path::new(dir), workspace);
 
     let corpus = match dirs.corpus {
         Some(dir) => absolute(dir),
@@ -125,15 +133,60 @@ fn plan_fuzz_shares(
         }
     };
 
+    let crashes = dirs.crashes.map(absolute).filter(|dir| *dir != corpus);
+    for (share, dir) in [
+        (n_vm_protocol::CORPUS_SHARE, Some(&corpus)),
+        (n_vm_protocol::CRASHES_SHARE, crashes.as_ref()),
+    ] {
+        let Some(dir) = dir else { continue };
+        if resolved(workspace).starts_with(resolved(dir)) {
+            return Err(ContainerError::ShareHoldsWorkspace {
+                role: share.role,
+                dir: dir.clone(),
+            });
+        }
+    }
+    let open: Vec<&Path> = [Some(corpus.as_path()), crashes.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let seeds = dirs.seeds.iter().map(|dir| absolute(dir));
+    let seeds = unreachable_seeds(seeds.chain(replayed.iter().cloned()), &open, workspace)?;
+
     // `GUEST_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
         (n_vm_protocol::CORPUS_SHARE, Some(corpus)),
-        (n_vm_protocol::CRASHES_SHARE, dirs.crashes.map(absolute)),
+        (n_vm_protocol::CRASHES_SHARE, crashes),
+        (n_vm_protocol::SEEDS_SHARE, seeds),
     ]
     .into_iter()
     .filter_map(|(share, dir)| dir.map(|dir| (share, dir)))
     .collect())
+}
+
+/// The one of `seeds` that the guest sees neither in the workspace nor in the
+/// `open` directories, if there is one.
+///
+/// # Errors
+///
+/// [`ContainerError::SeedsUnreachable`] if there are several: there is one
+/// window for them.
+fn unreachable_seeds(
+    seeds: impl IntoIterator<Item = PathBuf>,
+    open: &[&Path],
+    workspace: &Path,
+) -> Result<Option<PathBuf>, ContainerError> {
+    let mut dirs: Vec<PathBuf> = seeds
+        .into_iter()
+        .filter(|dir| !shows(workspace, dir) && !open.iter().any(|open| shows(open, dir)))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    if dirs.len() > 1 {
+        return Err(ContainerError::SeedsUnreachable { dirs });
+    }
+    Ok(dirs.pop())
 }
 
 /// Whether a guest that is shown `base` finds `dir` in it.
@@ -153,6 +206,76 @@ fn shows(base: &Path, dir: &Path) -> bool {
     match (base.canonicalize(), dir.canonicalize()) {
         (Ok(base), Ok(dir)) => dir == base.join(rel),
         _ => true,
+    }
+}
+
+/// `path` from the workspace, the guest's working directory, and without `.` or
+/// `..`.
+///
+/// The guest may see each parent of a path somewhere else, so `..` would lead it
+/// astray. Other symlinks stay, for [`shows`] to find. The result is the same
+/// once the directory exists: it is asked for before that and after.
+fn absolute(path: &Path, workspace: &Path) -> PathBuf {
+    use std::path::Component;
+    let path = workspace.join(path);
+    path.components().fold(PathBuf::new(), |mut out, c| {
+        if c == Component::ParentDir {
+            // The parent of what a symlink names, not of the symlink.
+            out = resolved(&out);
+            out.pop();
+        } else {
+            out.push(c);
+        }
+        out
+    })
+}
+
+/// `path` with the symlinks in as much of it as exists followed.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => path.to_owned(),
+        })
+}
+
+/// What the guest gets for `value`, that of the variable `name`: `dirs` pairs
+/// the directories it sees with where it sees them, for
+/// [`n_vm_protocol::remap_paths`].
+///
+/// Each directory that the shares were planned for is made [`absolute`], as it
+/// was for the plan, and then rewritten by itself: the workspace may have a
+/// space in its path, which would split it in the engine's arguments.
+fn guest_value(name: &str, value: &str, workspace: &Path, dirs: &[(&str, &str)]) -> String {
+    let remap = |value: &str| n_vm_protocol::remap_paths(value, dirs);
+    if workspace.as_os_str().is_empty() {
+        return remap(value);
+    }
+    let dir = |dir: &str| remap(&absolute(Path::new(dir), workspace).to_string_lossy());
+    match name {
+        n_vm_protocol::ENV_CORPUS_DIRS => value
+            .split(':')
+            .filter(|path| !path.is_empty())
+            .map(dir)
+            .collect::<Vec<_>>()
+            .join(":"),
+        n_vm_protocol::ENV_LIBFUZZER_ARGS => value
+            .split_whitespace()
+            .map(
+                |arg| match arg.strip_prefix(n_vm_protocol::ARTIFACT_PREFIX_FLAG) {
+                    Some(prefix) if !prefix.is_empty() => {
+                        let (parent, file) = n_vm_protocol::split_artifact_prefix(prefix);
+                        let parent = dir(parent);
+                        let parent = parent.trim_end_matches('/');
+                        format!("{}{parent}/{file}", n_vm_protocol::ARTIFACT_PREFIX_FLAG)
+                    }
+                    _ if arg.starts_with('-') => remap(arg),
+                    _ => dir(arg),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => remap(value),
     }
 }
 
@@ -181,33 +304,44 @@ fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Pat
 /// # Errors
 ///
 /// Propagates [`plan_fuzz_shares`], and reports a directory that cannot
-/// be created.
+/// be created.  A seed directory that does not exist opens no window: the
+/// engine finds it missing in the guest just as it would outside one.
 fn resolve_shares(
     vm_config: &crate::config::VmConfig,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
-    if !vm_config.is_fuzz_target() {
-        return Ok(Vec::new());
+    let workspace = workspace_root();
+    if vm_config.is_fuzz_target() && workspace.is_none() {
+        return Err(ContainerError::CorpusWithoutWorkspace);
     }
-    let workspace = workspace_root().ok_or(ContainerError::CorpusWithoutWorkspace)?;
+    let workspace = workspace.unwrap_or_default();
 
-    // The raw value, before `write_forwarded_env` rewrites it: these are
+    // The raw values, before `write_forwarded_env` rewrites them: these are
     // host paths, and this tier is the only one that can act on them.
     let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
+    let replayed = std::env::var_os(n_vm_protocol::ENV_CORPUS_DIRS).unwrap_or_default();
+    let replayed: Vec<PathBuf> = std::env::split_paths(&replayed)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| absolute(&dir, &workspace))
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
 
-    plan_fuzz_shares(vm_config, &engine, &workspace)?
+    plan_fuzz_shares(vm_config, &engine, &replayed, &workspace)?
         .into_iter()
+        .filter(|(share, host_dir)| share.writable || host_dir.is_dir())
         .map(|(share, host_dir)| {
             // Created here, as the invoking user: the guest sees the
             // workspace read-only and so cannot create it, and creating it
             // here keeps ownership right without relying on virtiofsd's uid
             // squashing for the directory itself.
-            std::fs::create_dir_all(&host_dir).map_err(|source| {
-                ContainerError::ShareDirCreate {
-                    role: share.role,
-                    path: host_dir.clone(),
-                    source,
-                }
-            })?;
+            if share.writable {
+                std::fs::create_dir_all(&host_dir).map_err(|source| {
+                    ContainerError::ShareDirCreate {
+                        role: share.role,
+                        path: host_dir.clone(),
+                        source,
+                    }
+                })?;
+            }
             Ok(ResolvedShare {
                 share,
                 guest_path: guest_path(share, &host_dir, &workspace),
@@ -675,7 +809,7 @@ impl ContainerParams {
         let mut vars: Vec<(String, String)> = std::env::vars()
             .filter(|(name, _)| n_vm_protocol::is_forwarded(name, extra.as_deref()))
             .map(|(name, value)| {
-                let value = n_vm_protocol::remap_paths(&value, &dirs);
+                let value = guest_value(&name, &value, &workspace, &dirs);
                 // The one forwarded value this tier reads rather than carries. A libfuzzer
                 // command line can ask the fuzzer to supervise copies of itself, which in the
                 // guest means `system(3)` against a root that has no shell -- see
@@ -839,13 +973,20 @@ impl ContainerParams {
         // the root share so that the root's virtiofs daemon never serves
         // them: a separate daemon shares each path and only that path,
         // which keeps the read/write split enforced by the server rather
-        // than by the guest's mount flags.
+        // than by the guest's mount flags.  The seeds window is read-only
+        // here as well as at its daemon.
         for active in shares {
-            if let Some(host) = active.host_dir.to_str() {
-                mounts.push(Self::rw_bind_mount(
-                    host,
-                    active.share.container_path.to_owned(),
-                ));
+            // Resolved, as the entries of the test root are: in the daemon's
+            // namespace, a symlink into the store leads nowhere.
+            let source = active.host_dir.canonicalize();
+            if let Some(host) = source.as_ref().unwrap_or(&active.host_dir).to_str() {
+                let host = &visible(host);
+                let target = active.share.container_path.to_owned();
+                mounts.push(if active.share.writable {
+                    Self::rw_bind_mount(host, target)
+                } else {
+                    Self::read_only_bind_mount(host, target)
+                });
             }
         }
 
@@ -1585,8 +1726,13 @@ mod tests {
     /// whole read-only guest rests on.
     #[test]
     fn a_test_that_is_not_a_fuzz_target_gets_no_share() {
-        let plan = plan_fuzz_shares(&crate::config::VmConfig::DEFAULT, ENGINE, Path::new("/ws"))
-            .expect("an ordinary test cannot fail to plan");
+        let plan = plan_fuzz_shares(
+            &crate::config::VmConfig::DEFAULT,
+            ENGINE,
+            &[],
+            Path::new("/ws"),
+        )
+        .expect("an ordinary test cannot fail to plan");
         assert!(plan.is_empty());
     }
 
@@ -1596,7 +1742,7 @@ mod tests {
     /// the case that failed: `0 files found`, and nothing saved.
     #[test]
     fn the_engine_names_both_windows() {
-        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, &[], Path::new("/ws"))
             .expect("both directories are named");
         let got: Vec<_> = plan
             .iter()
@@ -1616,7 +1762,7 @@ mod tests {
     /// `__fuzz__` encloses the crashes directory too.
     #[test]
     fn without_an_engine_the_corpus_falls_back_beside_the_test() {
-        let plan = plan_fuzz_shares(&fuzz_config(), "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "", &[], Path::new("/ws"))
             .expect("the fallback is derivable from the source file");
         let got: Vec<_> = plan
             .iter()
@@ -1634,7 +1780,7 @@ mod tests {
             source_file: None,
             ..crate::config::VmConfig::DEFAULT
         };
-        let err = plan_fuzz_shares(&config, "", Path::new("/ws"))
+        let err = plan_fuzz_shares(&config, "", &[], Path::new("/ws"))
             .expect_err("nothing names a corpus directory");
         assert!(matches!(err, ContainerError::CorpusDirUnresolvable { .. }));
     }
@@ -1644,9 +1790,32 @@ mod tests {
     /// point.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
-        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", &[], Path::new("/ws"))
             .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
+    }
+
+    /// A replay of a campaign kept outside the workspace reads its corpus
+    /// through the seeds window, in an ordinary VM test too; one in the
+    /// workspace is seen anyway.
+    #[test]
+    fn a_replayed_corpus_outside_the_workspace_gets_the_seeds_window() {
+        let plan = |config: &crate::config::VmConfig, dirs: &[&str]| {
+            let dirs: Vec<_> = dirs.iter().map(PathBuf::from).collect();
+            plan_fuzz_shares(config, "", &dirs, Path::new("/ws"))
+        };
+        let seeds = (n_vm_protocol::SEEDS_SHARE, PathBuf::from("/c/b/t/corpus"));
+        for config in [fuzz_config(), crate::config::VmConfig::DEFAULT] {
+            let got = plan(&config, &["/ws/.fuzz-corpus/b/t/corpus", "/c/b/t/corpus"])
+                .expect("one directory fits");
+            assert_eq!(got.last(), Some(&seeds));
+            let got = plan(&config, &["/ws/.fuzz-corpus/b/t/corpus"]).expect("nothing to open");
+            assert!(!got.iter().any(|(share, _)| *share == seeds.0), "{got:?}");
+            assert!(matches!(
+                plan(&config, &["/c/a", "/c/b"]),
+                Err(ContainerError::SeedsUnreachable { .. })
+            ));
+        }
     }
 
     /// The guest's root is read-only, so a directory from outside the
@@ -1658,12 +1827,147 @@ mod tests {
         assert_eq!(at("/ws"), "/workspace");
         assert_eq!(at("/ws2/t"), "/run/n-vm-shares/corpus");
         assert_eq!(at("/ws/my corpus/t"), "/run/n-vm-shares/corpus");
-        let none = guest_path(n_vm_protocol::CRASHES_SHARE, "/t/vm".as_ref(), "".as_ref());
-        assert_eq!(none, "/run/n-vm-shares/crashes");
+        let none = guest_path(n_vm_protocol::SEEDS_SHARE, "/t/vm".as_ref(), "".as_ref());
+        assert_eq!(none, "/run/n-vm-shares/seeds");
+    }
+
+    /// However a directory is spelled, the guest is told where it is mounted.
+    #[test]
+    fn a_relative_directory_is_planned_and_forwarded_as_the_same_path() {
+        let root = std::env::temp_dir().join(format!("n-vm-rel-test-{}", std::process::id()));
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join("seeds")).expect("a workspace");
+        std::fs::create_dir_all(root.join("kept")).expect("a corpus");
+        std::os::unix::fs::symlink(root.join("kept"), ws.join("linked")).expect("a link");
+        let root = root.canonicalize().expect("there");
+        let ws = root.join("ws");
+
+        let forwarded = |name: &str, value: &str| {
+            let plan = if name == n_vm_protocol::ENV_LIBFUZZER_ARGS {
+                plan_fuzz_shares(&fuzz_config(), value, &[], &ws)
+            } else {
+                let dirs: Vec<_> = std::env::split_paths(value)
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .map(|dir| absolute(&dir, &ws))
+                    .collect();
+                plan_fuzz_shares(&crate::config::VmConfig::DEFAULT, "", &dirs, &ws)
+            };
+            let at: Vec<(String, String)> = plan
+                .expect("planned")
+                .iter()
+                .map(|(share, dir)| (dir.display().to_string(), guest_path(*share, dir, &ws)))
+                .collect();
+            let mut dirs = vec![(ws.to_str().expect("utf-8"), "/workspace")];
+            dirs.extend(
+                at.iter()
+                    .map(|(host, guest)| (host.as_str(), guest.as_str())),
+            );
+            guest_value(name, value, &ws, &dirs)
+        };
+        let replay = |value: &str| forwarded(n_vm_protocol::ENV_CORPUS_DIRS, value);
+        for dir in ["../kept", "linked", "./linked", "seeds/../../kept"] {
+            assert_eq!(replay(dir), "/run/n-vm-shares/seeds", "{dir}");
+        }
+        assert_eq!(replay("seeds"), "/workspace/seeds");
+        assert_eq!(replay("linked/../kept"), "/run/n-vm-shares/seeds");
+        assert_eq!(
+            replay("linked:./linked:seeds/."),
+            "/run/n-vm-shares/seeds:/run/n-vm-shares/seeds:/workspace/seeds"
+        );
+        assert_eq!(replay(""), "");
+
+        let engine = |value: &str| forwarded(n_vm_protocol::ENV_LIBFUZZER_ARGS, value);
+        assert_eq!(engine("-runs=1 ../kept"), "-runs=1 /run/n-vm-shares/corpus");
+        assert_eq!(
+            engine("linked seeds"),
+            "/run/n-vm-shares/corpus /workspace/seeds"
+        );
+        assert_eq!(
+            engine("-artifact_prefix=../crashes/ seeds"),
+            "-artifact_prefix=/run/n-vm-shares/crashes/ /workspace/seeds"
+        );
+        // One directory, spelled two ways, is one share.
+        assert_eq!(
+            engine("-artifact_prefix=seeds/../../kept/ ../kept"),
+            "-artifact_prefix=/run/n-vm-shares/corpus/ /run/n-vm-shares/corpus"
+        );
+        assert_eq!(
+            engine("-dict=seeds/words -artifact_prefix=../crashes/run- seeds"),
+            "-dict=seeds/words -artifact_prefix=/run/n-vm-shares/crashes/run- /workspace/seeds"
+        );
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
+
+    /// A directory is the same one before the run creates it and after, though a
+    /// symlink on the way to it leads elsewhere, and though the workspace's path
+    /// has a space in it.
+    #[test]
+    fn a_directory_that_does_not_exist_yet_is_planned_as_it_will_be() {
+        let root = std::env::temp_dir().join(format!("n-vm-new-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("space here")).expect("a workspace");
+        std::fs::create_dir_all(root.join("store/inner")).expect("a corpus root");
+        let root = root.canonicalize().expect("there");
+        let ws = root.join("space here");
+        std::os::unix::fs::symlink("../store/inner", ws.join("via")).expect("a link");
+        std::os::unix::fs::symlink("store", root.join("alias")).expect("a link");
+
+        for (arg, host, guest) in [
+            ("via/../new", "store/new", "/run/n-vm-shares/corpus"),
+            (
+                "via/new/../next",
+                "store/inner/next",
+                "/run/n-vm-shares/corpus",
+            ),
+            ("../alias/new", "alias/new", "/run/n-vm-shares/corpus"),
+            ("relative", "space here/relative", "/workspace/relative"),
+        ] {
+            let run = || {
+                let plan = plan_fuzz_shares(&fuzz_config(), arg, &[], &ws).expect("planned");
+                let [(share, dir)] = plan.try_into().expect("one share");
+                let at = guest_path(share, &dir, &ws);
+                let dirs = [
+                    (ws.to_str().expect("utf-8"), "/workspace"),
+                    (dir.to_str().expect("utf-8"), at.as_str()),
+                ];
+                let value = guest_value(n_vm_protocol::ENV_LIBFUZZER_ARGS, arg, &ws, &dirs);
+                (dir, value)
+            };
+            let before = run();
+            assert_eq!(before, (root.join(host), guest.to_owned()), "{arg}");
+            std::fs::create_dir_all(&before.0).expect("created");
+            assert_eq!(run(), before, "{arg}");
+        }
+        std::fs::remove_dir_all(&root).expect("removed");
+    }
+
+    /// The guest may write to what the engine names, but not if that is the
+    /// workspace: a prefix without a directory means the working directory.
+    #[test]
+    fn a_share_that_holds_the_workspace_is_refused() {
+        let plan = |engine| plan_fuzz_shares(&fuzz_config(), engine, &[], "/ws/tree".as_ref());
+        for engine in [
+            "/c -artifact_prefix=run-",
+            "/c -artifact_prefix=./",
+            "/c -artifact_prefix=/ws/tree/run-",
+            "/c -artifact_prefix=/run-",
+            "/c -artifact_prefix=../",
+            ".",
+            "/ws",
+        ] {
+            assert!(
+                matches!(
+                    plan(engine),
+                    Err(ContainerError::ShareHoldsWorkspace { .. })
+                ),
+                "{engine}"
+            );
+        }
+        assert!(plan("/c -artifact_prefix=crashes/run-").is_ok());
+        assert!(plan("/c -artifact_prefix=/ws/tree2/").is_ok());
     }
 
     /// The guest does not have what a symlink out of the workspace names, so
-    /// a corpus behind one needs to be mounted elsewhere.
+    /// a corpus behind one needs a window, and to be mounted elsewhere.
     #[test]
     fn a_symlink_in_the_workspace_does_not_show_what_it_names() {
         let root = std::env::temp_dir().join(format!("n-vm-link-test-{}", std::process::id()));
@@ -1672,11 +1976,130 @@ mod tests {
         std::fs::create_dir_all(&kept).expect("a corpus");
         std::os::unix::fs::symlink(root.join("kept"), ws.join("linked")).expect("a link");
 
-        let at = |dir: &Path| guest_path(n_vm_protocol::CORPUS_SHARE, dir, &ws);
-        assert_eq!(at(&ws.join("plain/t/corpus")), "/workspace/plain/t/corpus");
+        let seeds = |dir: &str| unreachable_seeds([ws.join(dir)], &[], &ws).expect("one fits");
+        assert_eq!(seeds("plain/t/corpus"), None);
+        assert_eq!(seeds("missing"), None);
         let linked = ws.join("linked/t/corpus");
-        assert_eq!(at(&linked), "/run/n-vm-shares/corpus");
+        assert_eq!(seeds("linked/t/corpus").as_ref(), Some(&linked));
+
+        let at = |dir: &Path| guest_path(n_vm_protocol::SEEDS_SHARE, dir, &ws);
+        assert_eq!(at(&ws.join("plain/t/corpus")), "/workspace/plain/t/corpus");
+        assert_eq!(at(&linked), "/run/n-vm-shares/seeds");
         std::fs::remove_dir_all(&root).expect("removed");
+    }
+
+    /// A campaign's corpus merge, with its root outside the workspace: the
+    /// corpus it replaces is a seed directory nothing else opens, so it
+    /// gets the read-only window.
+    #[test]
+    fn a_merge_outside_the_workspace_reads_its_old_corpus_through_the_seeds_window() {
+        let engine = "-merge=1 -artifact_prefix=/tmp/scratch/ /c/b/t/corpus.merged /c/b/t/corpus";
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, &[], Path::new("/ws"))
+            .expect("one seed directory fits");
+        let got: Vec<_> = plan
+            .iter()
+            .map(|(share, dir)| (share.role, share.writable, dir.to_str().expect("utf-8")))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("corpus", true, "/c/b/t/corpus.merged"),
+                ("crashes", true, "/tmp/scratch"),
+                ("seeds", false, "/c/b/t/corpus"),
+            ],
+        );
+    }
+
+    /// A seed directory the guest already sees needs no window: one in the
+    /// workspace, relative or not, and one inside a directory another share
+    /// opens -- which is where `cargo-bolero` puts the crashes directory it
+    /// passes as a seed.
+    #[test]
+    fn a_seed_the_guest_can_already_read_opens_no_window() {
+        let engine = "/c/corpus /ws/seeds fuzz/seeds /c/corpus/old -artifact_prefix=/a/";
+        let plan = plan_fuzz_shares(&fuzz_config(), engine, &[], Path::new("/ws"))
+            .expect("every seed is reachable");
+        assert!(
+            plan.iter().all(|(share, _)| share.role != "seeds"),
+            "{plan:?}"
+        );
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, &[], Path::new("/ws"))
+            .expect("every seed is reachable");
+        assert!(
+            plan.iter().all(|(share, _)| share.role != "seeds"),
+            "{plan:?}"
+        );
+    }
+
+    /// One window for seeds, so two seed directories out of the guest's
+    /// sight are an error naming both, not a run that reads one of them.
+    /// Named twice is still one.
+    #[test]
+    fn two_unreachable_seed_directories_are_an_error() {
+        let plan = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/a /s/a", &[], Path::new("/ws"))
+            .expect("one directory, named twice");
+        assert_eq!(plan.last().map(|(share, _)| share.role), Some("seeds"));
+        let err = plan_fuzz_shares(&fuzz_config(), "/c/corpus /s/b /s/a", &[], Path::new("/ws"))
+            .expect_err("two directories");
+        match err {
+            ContainerError::SeedsUnreachable { dirs } => {
+                assert_eq!(dirs, [PathBuf::from("/s/a"), PathBuf::from("/s/b")]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The container's bind mount of each window matches its writability:
+    /// the seeds window cannot be written even before the daemon refuses.
+    #[test]
+    fn the_seeds_window_is_bind_mounted_read_only() {
+        let roots = ScratchRoots {
+            test_root: PathBuf::from("/nix/store/fake-test-root"),
+            vm_root: PathBuf::from("/nix/store/fake-vm-root"),
+        };
+        let shares = [
+            ResolvedShare {
+                share: n_vm_protocol::CORPUS_SHARE,
+                host_dir: PathBuf::from("/c/corpus.merged"),
+                guest_path: "/c/corpus.merged".into(),
+            },
+            ResolvedShare {
+                share: n_vm_protocol::SEEDS_SHARE,
+                host_dir: PathBuf::from("/c/corpus"),
+                guest_path: "/c/corpus".into(),
+            },
+        ];
+        let mounts = ContainerParams::build_scratch_mounts_in(None, &roots, &shares);
+        let read_only = |target: &str| {
+            mounts
+                .iter()
+                .find(|m| m.target.as_deref() == Some(target))
+                .and_then(|m| m.read_only)
+        };
+        assert_eq!(read_only(n_vm_protocol::CORPUS_SHARE_PATH), Some(false));
+        assert_eq!(read_only(n_vm_protocol::SEEDS_SHARE_PATH), Some(true));
+    }
+
+    /// The daemon resolves a share's source, which it sees elsewhere if that is
+    /// in the store.
+    #[test]
+    fn a_share_in_the_store_is_mounted_from_where_the_daemon_sees_it() {
+        let roots = ScratchRoots {
+            test_root: PathBuf::from("/nix/store/fake-test-root"),
+            vm_root: PathBuf::from("/nix/store/fake-vm-root"),
+        };
+        let shares = [ResolvedShare {
+            share: n_vm_protocol::SEEDS_SHARE,
+            host_dir: PathBuf::from("/nix/store/seeds"),
+            guest_path: "/run/n-vm-shares/seeds".into(),
+        }];
+        let mounts = ContainerParams::build_scratch_mounts_in(Some("/share"), &roots, &shares);
+        let source = mounts
+            .iter()
+            .find(|m| m.target.as_deref() == Some(n_vm_protocol::SEEDS_SHARE_PATH))
+            .and_then(|m| m.source.as_deref());
+        let seen = n_vm_protocol::host_visible_path_in(Some("/share"), "/nix/store/seeds");
+        assert_eq!(source, Some(seen.as_str()));
     }
 
     /// Builds a representative [`ContainerParams`] for use in config
