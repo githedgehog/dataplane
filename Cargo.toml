@@ -175,7 +175,7 @@ dashmap = { version = "6.2.1", default-features = false, features = [] }
 shuttle-dashmap = { version = "6.1.0", default-features = false, features = [] }
 derive_builder = { version = "0.20.2", default-features = false, features = [] }
 doxygen-bindgen = { version = "0.1.4", default-features = false, features = [] }
-etherparse = { version = "0.21.1", default-features = false, features = [] }
+etherparse = { version = "0.21.2", default-features = false, features = [] }
 findshlibs = { version = "0.10.2", default-features = false, features = [] }
 fixin = { git = "https://github.com/githedgehog/fixin", rev = "a78026e22fb64c695414e09b078a20bd576c042b", features = [] }
 futures = { version = "0.3.34", default-features = false, features = [] }
