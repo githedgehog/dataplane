@@ -718,6 +718,7 @@ mod chain_properties {
     #[test]
     fn the_properties_are_not_vacuous() {
         use concurrency::process_global::atomic::{AtomicUsize, Ordering};
+        static RAN: AtomicUsize = AtomicUsize::new(0);
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         static VALIDATED: AtomicUsize = AtomicUsize::new(0);
         static VPCS: AtomicUsize = AtomicUsize::new(0);
@@ -727,6 +728,7 @@ mod chain_properties {
         bolero::check!()
             .with_generator(ipv4_agents())
             .for_each(|agent| {
+                RAN.fetch_add(1, Ordering::Relaxed);
                 crate::tests::count_generated(&SEEN, 1);
                 let external = ExternalConfig::try_from(agent)
                     .unwrap_or_else(|e| panic!("a schema-legal CRD did not convert: {e}"));
@@ -760,7 +762,9 @@ mod chain_properties {
         println!(
             "{validated}/{seen} validated, carrying {vpcs} vpcs, {peerings} peerings, {acls} acls"
         );
-        assert!(seen > 0, "no configurations were generated");
+        // Replayed ones too: a run may have been asked for nothing else.
+        let ran = RAN.load(Ordering::Relaxed);
+        assert!(ran > 0, "no configurations were generated or replayed");
         // Everything past this point is a rate, and a rate needs a sample behind it.
         // Under miri and under qemu this property gets a handful of cases, where these
         // thresholds measure nothing and are pure flake. The counts above still print, and
