@@ -781,6 +781,38 @@ pub const CRASHES_SHARE_PATH: &str = "/vm.crashes";
 /// writable window.
 pub const CMDLINE_CRASHES_MOUNT: &str = "n_it.crashes_mount";
 
+// == The report share ==
+//
+// A third writable window, for the run's report rather than its inputs.
+// bolero writes its report to `BOLERO_REPORT`, rewriting it as the run goes on
+// through a `.partial` file beside it, so it needs a directory it may write to.
+// The one the report is wanted in may hold anything, the whole checkout for
+// one, so the guest gets an empty directory instead, and the host tier moves
+// the report from there when the run ends.
+
+/// The forwarded variable naming where bolero writes its report.
+pub const ENV_REPORT: &str = "BOLERO_REPORT";
+
+/// Path to the Unix socket of the virtiofs daemon serving the report's
+/// directory.
+pub const VIRTIOFSD_REPORT_SOCKET_PATH: &str = "/vm/virtiofsd-report.sock";
+
+/// The virtiofs tag identifying the writable report share in the guest.
+pub const VIRTIOFS_REPORT_TAG: &str = "report";
+
+/// Container path at which the host report directory is bind-mounted.
+pub const REPORT_SHARE_PATH: &str = "/vm.report";
+
+/// Kernel command-line key carrying the guest path at which the writable
+/// report share should be mounted.
+///
+/// Absent when no engine was asked for a report.
+pub const CMDLINE_REPORT_MOUNT: &str = "n_it.report_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the report share is mounted.
+pub const ENV_REPORT_MOUNT: &str = "N_VM_REPORT_MOUNT";
+
 // == The seeds share ==
 //
 // The one read-only window.  libfuzzer reads every positional directory
@@ -857,6 +889,17 @@ pub struct GuestShare {
     pub writable: bool,
 }
 
+/// The share holding bolero's report on the run.
+pub const REPORT_SHARE: GuestShare = GuestShare {
+    role: "report",
+    tag: VIRTIOFS_REPORT_TAG,
+    container_path: REPORT_SHARE_PATH,
+    socket_path: VIRTIOFSD_REPORT_SOCKET_PATH,
+    cmdline_key: CMDLINE_REPORT_MOUNT,
+    env_key: ENV_REPORT_MOUNT,
+    writable: true,
+};
+
 /// The share holding generated inputs.
 pub const CORPUS_SHARE: GuestShare = GuestShare {
     role: "corpus",
@@ -895,7 +938,7 @@ pub const SEEDS_SHARE: GuestShare = GuestShare {
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.
-pub const GUEST_SHARES: [GuestShare; 3] = [CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
+pub const GUEST_SHARES: [GuestShare; 4] = [REPORT_SHARE, CORPUS_SHARE, CRASHES_SHARE, SEEDS_SHARE];
 
 /// Directory in the guest under which a share is mounted, by its role, if its
 /// host directory is outside the workspace.
