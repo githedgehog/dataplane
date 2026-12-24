@@ -5,8 +5,8 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
-import { readdir, rename, rm, rmdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import * as z from "zod";
 
@@ -119,6 +119,38 @@ const profileFiles = async (dir: string): Promise<string[]> =>
   (await entriesUnder(dir))
     .filter((e) => e.isFile() && e.name.endsWith(".profraw"))
     .map((e) => join(e.parentPath, e.name));
+
+/** Whether n-vm made the directory of the raw profile `path`, for one VM test. */
+const isVmTests = (path: string): boolean =>
+  basename(dirname(dirname(path))) === "vm";
+
+/**
+ * Merges the raw `profiles` into `to`, with the list of them beside it.
+ *
+ * Every process of a test binary shares the host's profile (`%m`), so a damaged
+ * one would leave out all of that binary's tests: fail. A VM test has its own,
+ * damaged if it was killed as it wrote it: skip that, with a warning, rather
+ * than lose the report of all the others.
+ */
+export const mergeProfiles = async (
+  profiles: readonly string[],
+  to: string,
+): Promise<void> => {
+  const merge = async (
+    from: readonly string[],
+    into: string,
+    flags: readonly string[],
+  ) => {
+    await writeFile(`${into}.list`, `${from.join("\n")}\n`);
+    await $`llvm-profdata merge -sparse ${flags} ${`--input-files=${into}.list`} -o ${into}`;
+  };
+  const host = profiles.filter((p) => !isVmTests(p));
+  const vm = profiles.filter(isVmTests);
+  if (vm.length === 0) return merge(host, to, []);
+  if (host.length > 0) await merge(host, `${to}.host`, []);
+  const merged = host.length > 0 ? [`${to}.host`] : [];
+  await merge([...merged, ...vm], to, ["--failure-mode=all"]);
+};
 
 /**
  * Moves VM tests' profiles from under `dir/vm` into `dir` itself, where cargo

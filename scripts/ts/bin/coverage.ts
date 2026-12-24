@@ -48,8 +48,10 @@ await runMain("coverage", async () => {
 
   const out = `${REPO}/target/nextest/coverage`;
   await mkdir(out, { recursive: true });
+  // A test killed as it wrote its profile leaves a damaged one: skip it, with
+  // a warning, rather than lose the report of all the others.
   const report = (args: readonly string[]) =>
-    $`cargo llvm-cov report --branch ${args}`.env(env);
+    $`cargo llvm-cov report --branch --failure-mode=all ${args}`.env(env);
   await report([`--html`, `--output-dir=${out}`]);
   await report(["--lcov", `--output-path=${out}/lcov.info`]);
   await report(["--codecov", `--output-path=${out}/codecov.json`]);

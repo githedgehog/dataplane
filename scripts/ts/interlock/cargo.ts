@@ -174,6 +174,7 @@ export const lineCounts = async (
     "llvm-cov",
     "report",
     "--json",
+    "--failure-mode=all",
     "--output-path",
     jsonPath,
   ]);
