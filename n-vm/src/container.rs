@@ -52,12 +52,12 @@ fn engine_time_limit() -> Option<u64> {
     n_vm_protocol::max_total_time(&args).map(|d| d.as_secs())
 }
 
-/// A writable share the host tier has decided to open.
+/// A share the host tier has decided to open.
 ///
 /// The host half of [`crate::config::ActiveShare`]: this side knows the host
 /// directory to bind-mount, the other side knows only what arrived.
 struct ResolvedShare {
-    share: n_vm_protocol::WritableShare,
+    share: n_vm_protocol::GuestShare,
     host_dir: PathBuf,
     guest_path: String,
 }
@@ -89,11 +89,11 @@ struct ResolvedShare {
 /// the write just lands on the read-only root share and surfaces as a bare
 /// `ReadOnlyFilesystem` several tiers from the cause, which is how the
 /// remapped-`file!()` bug hid.
-fn plan_writable_shares(
+fn plan_fuzz_shares(
     vm_config: &crate::config::VmConfig,
     engine: &str,
     workspace: &Path,
-) -> Result<Vec<(n_vm_protocol::WritableShare, PathBuf)>, ContainerError> {
+) -> Result<Vec<(n_vm_protocol::GuestShare, PathBuf)>, ContainerError> {
     if !vm_config.is_fuzz_target() {
         return Ok(Vec::new());
     }
@@ -125,7 +125,7 @@ fn plan_writable_shares(
         }
     };
 
-    // `WRITABLE_SHARES` order, which every tier relies on: the container
+    // `GUEST_SHARES` order, which every tier relies on: the container
     // resolves in it, and the QEMU backend numbers chardevs by it.
     Ok([
         (n_vm_protocol::CORPUS_SHARE, Some(corpus)),
@@ -140,9 +140,9 @@ fn plan_writable_shares(
 ///
 /// # Errors
 ///
-/// Propagates [`plan_writable_shares`], and reports a directory that cannot
+/// Propagates [`plan_fuzz_shares`], and reports a directory that cannot
 /// be created.
-fn resolve_writable_shares(
+fn resolve_shares(
     vm_config: &crate::config::VmConfig,
 ) -> Result<Vec<ResolvedShare>, ContainerError> {
     if !vm_config.is_fuzz_target() {
@@ -155,7 +155,7 @@ fn resolve_writable_shares(
     // host paths, and this tier is the only one that can act on them.
     let engine = std::env::var(n_vm_protocol::ENV_LIBFUZZER_ARGS).unwrap_or_default();
 
-    plan_writable_shares(vm_config, &engine, &workspace)?
+    plan_fuzz_shares(vm_config, &engine, &workspace)?
         .into_iter()
         .map(|(share, host_dir)| {
             // Created here, as the invoking user: the guest sees the
@@ -163,7 +163,8 @@ fn resolve_writable_shares(
             // here keeps ownership right without relying on virtiofsd's uid
             // squashing for the directory itself.
             std::fs::create_dir_all(&host_dir).map_err(|source| {
-                ContainerError::CorpusDirCreate {
+                ContainerError::ShareDirCreate {
+                    role: share.role,
                     path: host_dir.clone(),
                     source,
                 }
@@ -436,7 +437,7 @@ impl ContainerParams {
                         .filter(|v| !v.trim().is_empty())
                         .map(|v| format!("{}={v}", n_vm_protocol::ENV_OVERHEAD_SCALE)),
                 )
-                // Where each writable window lands in the guest.  Only the
+                // Where each window lands in the guest.  Only the
                 // host tier can know this: the guest path is a host path put
                 // through the workspace remap, and the container has never
                 // seen the host's workspace.
@@ -788,8 +789,8 @@ impl ContainerParams {
             ));
         }
 
-        // The writable windows, one bind mount each.  Mounted *outside* the
-        // root share so that the read-only virtiofs daemon never serves
+        // The fuzz target's windows, one bind mount each.  Mounted *outside*
+        // the root share so that the root's virtiofs daemon never serves
         // them: a separate daemon shares each path and only that path,
         // which keeps the read/write split enforced by the server rather
         // than by the guest's mount flags.
@@ -1351,8 +1352,8 @@ pub fn run_test_in_vm<F: FnOnce()>(
         );
 
         // Which windows this run opens, and where each is backed.  See
-        // `resolve_writable_shares`.
-        let shares = resolve_writable_shares(&vm_config)?;
+        // `resolve_shares`.
+        let shares = resolve_shares(&vm_config)?;
 
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
@@ -1517,7 +1518,7 @@ mod tests {
         );
     }
 
-    // -- Writable shares ----------------------------------------------
+    // -- Guest shares --------------------------------------------------
 
     /// The exact command line observed from `just fuzz reconcile_fuzz`,
     /// with the workspace shortened.
@@ -1537,10 +1538,9 @@ mod tests {
     /// An ordinary test opens no window at all, which is the property the
     /// whole read-only guest rests on.
     #[test]
-    fn a_test_that_is_not_a_fuzz_target_gets_no_writable_share() {
-        let plan =
-            plan_writable_shares(&crate::config::VmConfig::DEFAULT, ENGINE, Path::new("/ws"))
-                .expect("an ordinary test cannot fail to plan");
+    fn a_test_that_is_not_a_fuzz_target_gets_no_share() {
+        let plan = plan_fuzz_shares(&crate::config::VmConfig::DEFAULT, ENGINE, Path::new("/ws"))
+            .expect("an ordinary test cannot fail to plan");
         assert!(plan.is_empty());
     }
 
@@ -1550,7 +1550,7 @@ mod tests {
     /// the case that failed: `0 files found`, and nothing saved.
     #[test]
     fn the_engine_names_both_windows() {
-        let plan = plan_writable_shares(&fuzz_config(), ENGINE, Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), ENGINE, Path::new("/ws"))
             .expect("both directories are named");
         let got: Vec<_> = plan
             .iter()
@@ -1570,7 +1570,7 @@ mod tests {
     /// `__fuzz__` encloses the crashes directory too.
     #[test]
     fn without_an_engine_the_corpus_falls_back_beside_the_test() {
-        let plan = plan_writable_shares(&fuzz_config(), "", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "", Path::new("/ws"))
             .expect("the fallback is derivable from the source file");
         let got: Vec<_> = plan
             .iter()
@@ -1588,7 +1588,7 @@ mod tests {
             source_file: None,
             ..crate::config::VmConfig::DEFAULT
         };
-        let err = plan_writable_shares(&config, "", Path::new("/ws"))
+        let err = plan_fuzz_shares(&config, "", Path::new("/ws"))
             .expect_err("nothing names a corpus directory");
         assert!(matches!(err, ContainerError::CorpusDirUnresolvable { .. }));
     }
@@ -1599,7 +1599,7 @@ mod tests {
     /// overmount.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
-        let plan = plan_writable_shares(&fuzz_config(), "/tmp/scratch-corpus", Path::new("/ws"))
+        let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", Path::new("/ws"))
             .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
     }

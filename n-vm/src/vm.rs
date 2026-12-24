@@ -476,7 +476,7 @@ pub struct TestVmParams<'a> {
     pub accel: config::Accel,
     /// Dynamically-allocated vsock resources for this VM instance.
     pub vsock: VsockAllocation,
-    /// The writable shares this run has, and where the guest mounts them.
+    /// The fuzz target's shares this run has, and where the guest mounts them.
     ///
     /// Resolved once before launch rather than probed here, so that the
     /// devices the hypervisor is given and the daemons that back them come
@@ -546,8 +546,8 @@ pub struct TestVm<B: HypervisorBackend> {
     hypervisor: tokio::process::Child,
     /// The virtiofsd child process serving the read-only root share.
     virtiofsd: tokio::process::Child,
-    /// One virtiofsd child process per writable share, in
-    /// [`n_vm_protocol::WRITABLE_SHARES`] order.
+    /// One virtiofsd child process per share, in
+    /// [`n_vm_protocol::GUEST_SHARES`] order.
     ///
     /// Empty for an ordinary test.  Held only so that `kill_on_drop` tears
     /// the daemons down with the VM.
@@ -714,7 +714,7 @@ impl<B: HypervisorBackend> TestVm<B> {
         let Self {
             hypervisor,
             virtiofsd,
-            // Dropped here, which kills the writable daemons now that the
+            // Dropped here, which kills the shares' daemons now that the
             // guest is finished with them.  Their output is not collected:
             // each serves a single directory and has no verdict to report.
             _share_virtiofsd,
