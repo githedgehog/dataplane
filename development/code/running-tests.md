@@ -304,8 +304,9 @@ Each property reuses its own inputs under
 `.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
 replaying other tests' inputs. The adjacent `artifacts` directory holds crash
 inputs; the summary lists them at its end. To replay one, run its test from an
-ordinary (not fuzzing) build with `BOLERO_CORPUS_DIRS` naming its directory and
-`BOLERO_CORPUS_REPLAY=all`. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+ordinary (not fuzzing) build with `BOLERO_CORPUS_DIRS` naming its directory by its
+absolute path (a test runs in its package's directory, and a directory it cannot
+find has no inputs) and `BOLERO_CORPUS_REPLAY=all`. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
 
 libFuzzer keeps every input that ever added a feature, so a corpus carried over
 between campaigns only grows, and campaigns and test runs replay all of it. After a
