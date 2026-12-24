@@ -349,9 +349,9 @@ let
       secure
     ];
     # The test profile: optimized, with Rust's debug assertions and overflow checks (see
-    # `[profile.checked]` in `Cargo.toml`), and without LTO. Coverage, the sanitizers, shuttle and
-    # loom build with it, and an instrumented ThinLTO link of the whole program is the heaviest
-    # thing CI builds: `coverage/checked` kept losing its 20 GiB runner (see `lto_cores` in
+    # `[profile.checked]` in `Cargo.toml`), and without LTO. The sanitizers, shuttle and loom
+    # build with it, and an instrumented ThinLTO link of the whole program is the heaviest thing
+    # CI builds: coverage at this profile kept losing its 20 GiB runner (see `lto_cores` in
     # `ci.just`). The binaries run somewhat slower without cross-crate inlining, so tests on a time
     # budget explore a little less. `release` still builds and tests the ThinLTO binary we ship.
     # CFI requires LTO, so a CFI build has to use `release`.

@@ -122,17 +122,20 @@ just coverage-archive nat      # one package, as with `just test`
 ```
 
 Additional arguments are forwarded to nextest. CI collects `debug` on every pull
-request and adds `checked` on a deep run or behind the `ci:+test/all-profiles`
-label; pick one with, for example, `just profile=checked coverage-archive`.
-`release` is deliberately excluded from the coverage matrix: it strips the
-debug assertions and overflow checks that make a coverage run worth reading,
-and `checked` gives the same optimization while keeping them.
+request. It skips `checked`, whose report matches the debug one region for region,
+and `release`, which strips the debug assertions and overflow checks that make a
+coverage run worth reading. To collect another profile locally, run, for example,
+`just profile=checked coverage-archive`.
 
 Reports are written to `./target/coverage`:
 
 - `lcov.info` — repository-relative LCOV report
 - `html/index.html` — browsable report with branch counts
 - `coverage.profdata` — merged LLVM profile
+
+Both recipes count what VM tests run in their container and guest, not only on the
+host: n-vm gives each VM test a writable share for its coverage profiles,
+beside the host's, whenever `LLVM_PROFILE_FILE` is set.
 
 The first run requires a full instrumented build. Reports include workspace
 sources only; host proc-macro crates and crates that produce no standalone code

@@ -5,6 +5,7 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
+import { readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import * as z from "zod";
@@ -84,4 +85,39 @@ export const llvmCovTargetDir = async (
     "cargo metadata",
   );
   return join(target_directory, "llvm-cov-target");
+};
+
+/**
+ * The raw profiles under `dir`, at any depth, that hold a profile. n-vm puts
+ * a VM test's container-tier and guest profiles in a directory of its own,
+ * `vm/<test>-<pid>`, beside the host's; and the container tier's file starts
+ * empty, and stays so if that tier dies before it exits.
+ */
+export const rawProfiles = async (dir: string): Promise<string[]> => {
+  const found = [];
+  for (const file of await readdir(dir, { recursive: true }).catch(() => [])) {
+    const path = join(dir, file);
+    if (file.endsWith(".profraw") && (await stat(path)).size > 0) {
+      found.push(path);
+    }
+  }
+  return found.sort();
+};
+
+/**
+ * Moves VM tests' profiles from under `dir/vm` into `dir` itself, where cargo
+ * llvm-cov looks for them (and only there, as it does when it cleans), named
+ * for the test they came from; and drops what is left. Run before a report,
+ * and before a clean so that it takes these too.
+ *
+ * Only the directory n-vm writes, not the whole of `dir`: cargo llvm-cov's is
+ * also its target directory.
+ */
+export const flattenProfiles = async (dir: string): Promise<void> => {
+  const vm = join(dir, "vm");
+  for (const path of await rawProfiles(vm)) {
+    const name = path.slice(vm.length + 1).replaceAll("/", "-");
+    await rename(path, join(dir, `vm-${name}`));
+  }
+  await rm(vm, { recursive: true, force: true });
 };
