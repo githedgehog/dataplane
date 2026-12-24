@@ -122,11 +122,10 @@ just coverage-archive nat      # one package, as with `just test`
 ```
 
 Additional arguments are forwarded to nextest. CI collects `debug` on every pull
-request and adds `checked` on a deep run or behind the `ci:+test/all-profiles`
-label; pick one with, for example, `just profile=checked coverage-archive`.
-`release` is deliberately excluded from the coverage matrix: it strips the
-debug assertions and overflow checks that make a coverage run worth reading,
-and `checked` gives the same optimization while keeping them.
+request. It skips `checked`, whose report matches the debug one region for region,
+and `release`, which strips the debug assertions and overflow checks that make a
+coverage run worth reading. To collect another profile locally, run, for example,
+`just profile=checked coverage-archive`.
 
 Reports are written to `./target/coverage`:
 
