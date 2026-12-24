@@ -846,6 +846,14 @@ pub const CRASHES_SHARE: GuestShare = GuestShare {
 /// a test can extend.
 pub const GUEST_SHARES: [GuestShare; 2] = [CORPUS_SHARE, CRASHES_SHARE];
 
+/// Directory in the guest under which a share is mounted, by its role, if its
+/// host directory is outside the workspace.
+///
+/// The guest's root is read-only, so a mount point for such a directory
+/// cannot be made at the host's path; `/run` is a tmpfs, where `n-it` can make
+/// one.  A share inside the workspace is mounted over its read-only self.
+pub const GUEST_SHARES_DIR: &str = "/run/n-vm-shares";
+
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
 ///
@@ -973,16 +981,53 @@ pub fn is_forwarded(name: &str, extra: Option<&str>) -> bool {
 /// see the `#[corpus]` share. Without the rewrite the fuzzer ran, found inputs, and wrote them
 /// to a directory that did not exist, so nothing ever came back.
 ///
-/// Substring replacement rather than path parsing, because the value is an opaque
-/// space-separated argument list in which paths appear both alone and glued to a flag by `=`.
-/// A trailing separator on `host_root` is ignored so that `/a/b` and `/a/b/` behave alike.
+/// See [`remap_paths`] for what counts as naming one.
 #[must_use]
 pub fn remap_workspace_paths(value: &str, host_root: &str) -> String {
-    let host_root = host_root.trim_end_matches('/');
-    if host_root.is_empty() {
-        return value.to_owned();
+    remap_paths(value, &[(host_root, &format!("/{VM_WORKSPACE_DIR}"))])
+}
+
+/// Rewrites each path in `value` that is, or is under, the first of a pair of
+/// directories to the same path under the second. The innermost directory wins.
+///
+/// The value is an opaque list in which paths appear alone, glued to a flag by `=`, or joined
+/// by `:`, so this looks for the directories in it rather than parse it. It takes whole path
+/// components only: a rewrite of `/c/corpus` leaves `/c/corpus.merged` and `/mnt/c/corpus` be.
+/// A trailing separator on a directory is ignored, and an empty one, which no path is under,
+/// is skipped.
+#[must_use]
+pub fn remap_paths(value: &str, dirs: &[(&str, &str)]) -> String {
+    let separates = |c: char| c.is_whitespace() || "=:,;'\"".contains(c);
+    let mut dirs: Vec<(&str, &str)> = dirs
+        .iter()
+        .map(|(host, guest)| (host.trim_end_matches('/'), *guest))
+        .filter(|(host, _)| !host.is_empty())
+        .collect();
+    dirs.sort_by_key(|(host, _)| std::cmp::Reverse(host.len()));
+
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    let mut at_start = true;
+    while let Some(c) = rest.chars().next() {
+        let found = dirs.iter().filter(|_| at_start).find_map(|(host, guest)| {
+            let after = rest.strip_prefix(host)?;
+            let whole = after
+                .chars()
+                .next()
+                .is_none_or(|c| c == '/' || separates(c));
+            whole.then_some((after, *guest))
+        });
+        if let Some((after, guest)) = found {
+            out.push_str(guest);
+            rest = after;
+            at_start = false;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            at_start = separates(c);
+        }
     }
-    value.replace(host_root, &format!("/{VM_WORKSPACE_DIR}"))
+    out
 }
 
 /// The variable through which a fuzz supervisor hands libfuzzer its command line.
@@ -1111,7 +1156,15 @@ pub struct FuzzDirs<'a> {
 /// `-E=-artifact_prefix=/tmp/run-` is legal and means `/tmp`.
 #[must_use]
 pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
-    let corpus = value.split_whitespace().find(|arg| !arg.starts_with('-'));
+    let corpus = value
+        .split_whitespace()
+        .find(|arg| !arg.starts_with('-'))
+        // `/c/` is `/c`, which it is compared with below.
+        .map(|dir| {
+            dir.strip_suffix('/')
+                .filter(|d| !d.is_empty())
+                .unwrap_or(dir)
+        });
 
     let crashes = value
         .split_whitespace()
@@ -1241,8 +1294,36 @@ mod remap_tests {
         );
     }
 
-    /// An out-of-workspace caller has no `/workspace`, and an empty root would otherwise splice
-    /// the mount point between every character.
+    /// A directory whose name another only starts or ends with is not the one meant.
+    #[test]
+    fn only_whole_path_components_are_rewritten() {
+        for value in ["/w2/corpus", "/w.old", "/mnt/w/corpus", "-x=/a/w", "x/w"] {
+            assert_eq!(remap_workspace_paths(value, "/w"), value);
+        }
+        assert_eq!(
+            remap_workspace_paths("/w:/w2:/w", "/w"),
+            "/workspace:/w2:/workspace"
+        );
+    }
+
+    /// A merge names a corpus and the one it replaces, one inside the other or side by side.
+    #[test]
+    fn the_innermost_directory_wins() {
+        let dirs = [
+            ("/c/corpus", "/run/seeds"),
+            ("/c/corpus.merged", "/run/corpus"),
+            ("/c/corpus/crashes/", "/run/crashes"),
+        ];
+        assert_eq!(
+            remap_paths(
+                "-merge=1 /c/corpus.merged /c/corpus -artifact_prefix=/c/corpus/crashes/",
+                &dirs
+            ),
+            "-merge=1 /run/corpus /run/seeds -artifact_prefix=/run/crashes/"
+        );
+    }
+
+    /// An out-of-workspace caller has no `/workspace`, and an empty root is under every path.
     #[test]
     fn an_empty_root_is_left_alone() {
         assert_eq!(remap_workspace_paths("/w/corpus", ""), "/w/corpus");
@@ -1502,6 +1583,9 @@ mod fuzz_dirs_tests {
     /// one directory twice gets one share.
     #[test]
     fn a_directory_named_twice_yields_one_share() {
+        let dirs = fuzz_dirs("/shared/ -artifact_prefix=/shared/");
+        assert_eq!(dirs.corpus, Some("/shared"));
+        assert_eq!(dirs.crashes, None);
         let dirs = fuzz_dirs("/shared -artifact_prefix=/shared/");
         assert_eq!(dirs.corpus, Some("/shared"));
         assert_eq!(dirs.crashes, None);

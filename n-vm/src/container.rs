@@ -136,6 +136,39 @@ fn plan_fuzz_shares(
     .collect())
 }
 
+/// Whether a guest that is shown `base` finds `dir` in it.
+///
+/// Not if a symlink leads there: what the link names is probably not in the
+/// guest, and an engine takes a directory it cannot read for an empty one. A
+/// `dir` that is not there is as absent in the guest, so that is no reason to
+/// say no.
+fn shows(base: &Path, dir: &Path) -> bool {
+    // Every path is under the empty one, which stands for no workspace.
+    if base.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(rel) = dir.strip_prefix(base) else {
+        return false;
+    };
+    match (base.canonicalize(), dir.canonicalize()) {
+        (Ok(base), Ok(dir)) => dir == base.join(rel),
+        _ => true,
+    }
+}
+
+/// Where the guest mounts a share of `host_dir`: over its read-only self if the
+/// workspace shows it, and otherwise where there can be a mount point.
+fn guest_path(share: n_vm_protocol::GuestShare, host_dir: &Path, workspace: &Path) -> String {
+    match host_dir.strip_prefix(workspace) {
+        // Joining an empty path would add a separator.
+        Ok(rel) if rel.as_os_str().is_empty() => format!("/{VM_WORKSPACE_DIR}"),
+        Ok(rel) if shows(workspace, host_dir) => {
+            format!("/{VM_WORKSPACE_DIR}/{}", rel.display())
+        }
+        _ => format!("{}/{}", n_vm_protocol::GUEST_SHARES_DIR, share.role),
+    }
+}
+
 /// Creates the planned directories and works out where the guest sees them.
 ///
 /// # Errors
@@ -149,7 +182,6 @@ fn resolve_shares(
         return Ok(Vec::new());
     }
     let workspace = workspace_root().ok_or(ContainerError::CorpusWithoutWorkspace)?;
-    let host_root = workspace.to_str().unwrap_or_default();
 
     // The raw value, before `write_forwarded_env` rewrites it: these are
     // host paths, and this tier is the only one that can act on them.
@@ -169,14 +201,10 @@ fn resolve_shares(
                     source,
                 }
             })?;
-            let guest_path = n_vm_protocol::remap_workspace_paths(
-                host_dir.to_str().unwrap_or_default(),
-                host_root,
-            );
             Ok(ResolvedShare {
                 share,
+                guest_path: guest_path(share, &host_dir, &workspace),
                 host_dir,
-                guest_path,
             })
         })
         .collect()
@@ -619,19 +647,28 @@ impl ContainerParams {
     fn write_forwarded_env(
         &self,
         rss_limit_mib: Option<u32>,
+        shares: &[ResolvedShare],
     ) -> Result<Option<PathBuf>, ContainerError> {
         let extra = std::env::var(n_vm_protocol::ENV_FORWARD).ok();
         // Values are rewritten, not just carried. A forwarded variable that names a host path
         // points nowhere in the guest, where the workspace lives at `/workspace` rather than at
-        // whatever it is called here -- see `remap_workspace_paths`, and `BOLERO_LIBFUZZER_ARGS`
-        // for why it matters.
-        let host_root = workspace_root()
-            .and_then(|root| root.to_str().map(str::to_owned))
-            .unwrap_or_default();
+        // whatever it is called here, and a share from outside it somewhere else again -- see
+        // `remap_workspace_paths`, and `BOLERO_LIBFUZZER_ARGS` for why it matters.
+        let workspace = workspace_root().unwrap_or_default();
+        let guest_workspace = format!("/{VM_WORKSPACE_DIR}");
+        let mut dirs = vec![(
+            workspace.to_str().unwrap_or_default(),
+            guest_workspace.as_str(),
+        )];
+        dirs.extend(
+            shares
+                .iter()
+                .filter_map(|active| Some((active.host_dir.to_str()?, active.guest_path.as_str()))),
+        );
         let mut vars: Vec<(String, String)> = std::env::vars()
             .filter(|(name, _)| n_vm_protocol::is_forwarded(name, extra.as_deref()))
             .map(|(name, value)| {
-                let value = n_vm_protocol::remap_workspace_paths(&value, &host_root);
+                let value = n_vm_protocol::remap_paths(&value, &dirs);
                 // The one forwarded value this tier reads rather than carries. A libfuzzer
                 // command line can ask the fuzzer to supervise copies of itself, which in the
                 // guest means `system(3)` against a root that has no shell -- see
@@ -1360,7 +1397,7 @@ pub fn run_test_in_vm<F: FnOnce()>(
         // Written before the container is created, so a failure here stops
         // the run rather than producing a guest that silently lost its
         // fuzzing configuration.
-        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib())?;
+        let env_host_dir = params.write_forwarded_env(vm_config.fuzz_rss_limit_mib(), &shares)?;
 
         let config = params.build_config(
             backend,
@@ -1596,14 +1633,42 @@ mod tests {
     }
 
     /// `FUZZ_CORPUS_ROOT` may point anywhere, including outside the
-    /// workspace.  The plan takes it as given; `n-it` creates the mount
-    /// point in the guest because there is no read-only counterpart to
-    /// overmount.
+    /// workspace.  The plan takes it as given; [`guest_path`] finds it a mount
+    /// point.
     #[test]
     fn a_corpus_outside_the_workspace_is_taken_as_given() {
         let plan = plan_fuzz_shares(&fuzz_config(), "/tmp/scratch-corpus", Path::new("/ws"))
             .expect("an absolute path needs no anchor");
         assert_eq!(plan[0].1.to_str().expect("utf-8"), "/tmp/scratch-corpus",);
+    }
+
+    /// The guest's root is read-only, so a directory from outside the
+    /// workspace goes where a mount point can be made.
+    #[test]
+    fn a_share_from_outside_the_workspace_is_mounted_under_run() {
+        let at = |dir: &str| guest_path(n_vm_protocol::CORPUS_SHARE, dir.as_ref(), "/ws".as_ref());
+        assert_eq!(at("/ws/.fuzz-corpus/t"), "/workspace/.fuzz-corpus/t");
+        assert_eq!(at("/ws"), "/workspace");
+        assert_eq!(at("/ws2/t"), "/run/n-vm-shares/corpus");
+        let none = guest_path(n_vm_protocol::CRASHES_SHARE, "/t/vm".as_ref(), "".as_ref());
+        assert_eq!(none, "/run/n-vm-shares/crashes");
+    }
+
+    /// The guest does not have what a symlink out of the workspace names, so
+    /// a corpus behind one needs to be mounted elsewhere.
+    #[test]
+    fn a_symlink_in_the_workspace_does_not_show_what_it_names() {
+        let root = std::env::temp_dir().join(format!("n-vm-link-test-{}", std::process::id()));
+        let (ws, kept) = (root.join("ws"), root.join("kept/t/corpus"));
+        std::fs::create_dir_all(ws.join("plain/t/corpus")).expect("a workspace");
+        std::fs::create_dir_all(&kept).expect("a corpus");
+        std::os::unix::fs::symlink(root.join("kept"), ws.join("linked")).expect("a link");
+
+        let at = |dir: &Path| guest_path(n_vm_protocol::CORPUS_SHARE, dir, &ws);
+        assert_eq!(at(&ws.join("plain/t/corpus")), "/workspace/plain/t/corpus");
+        let linked = ws.join("linked/t/corpus");
+        assert_eq!(at(&linked), "/run/n-vm-shares/corpus");
+        std::fs::remove_dir_all(&root).expect("removed");
     }
 
     /// Builds a representative [`ContainerParams`] for use in config
