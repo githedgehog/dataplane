@@ -429,13 +429,22 @@ fn corpus_is_writable_and_rest_of_workspace_is_not() {
     std::fs::write(&probe, b"probe").expect("the corpus directory must be writable");
     std::fs::remove_file(&probe).expect("the corpus probe must be removable");
 
-    // Whatever the run was asked to replay, the guest has been told of a place
-    // where it can read it, but only read it.
+    // Whatever the run was asked to replay or report, the guest has been told
+    // of a place where it can: `BOLERO_REPORT=$PWD/report.json`, for one, must
+    // not make the workspace writable below.
     if let Some(dirs) = std::env::var_os(n_vm_protocol::ENV_CORPUS_DIRS) {
         for dir in std::env::split_paths(&dirs) {
             std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {dir:?}: {e}"));
             assert!(std::fs::write(dir.join(".write_probe"), b"probe").is_err());
         }
+    }
+    // One of the guest's own streams is no file, and is not opened by its name.
+    if let Some(report) = std::env::var_os(n_vm_protocol::ENV_REPORT)
+        .filter(|report| std::path::Path::new(report).starts_with(n_vm_protocol::GUEST_SHARES_DIR))
+    {
+        std::fs::write(&report, b"probe").expect("the report must be writable");
+        // Left there, it would be delivered as this run's report.
+        std::fs::remove_file(&report).expect("the report probe must be removable");
     }
 
     // Anything else under the workspace is served by the read-only daemon.
