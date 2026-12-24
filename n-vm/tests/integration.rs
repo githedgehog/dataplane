@@ -418,16 +418,29 @@ fn corpus_is_writable_and_rest_of_workspace_is_not() {
     // Read the same mount path as n-it.
     let cmdline =
         std::fs::read_to_string("/proc/cmdline").expect("the guest should expose /proc/cmdline");
-    let key = format!("{}=", n_vm_protocol::CMDLINE_CORPUS_MOUNT);
-    let corpus = std::path::PathBuf::from(
+    let mounted = |key: &str| {
         cmdline
             .split_whitespace()
-            .find_map(|arg| arg.strip_prefix(key.as_str()))
-            .expect("a fuzz target's command line should name its corpus mount"),
-    );
-    let probe = corpus.join(".write_probe");
-    std::fs::write(&probe, b"probe").expect("the corpus directory must be writable");
-    std::fs::remove_file(&probe).expect("the corpus probe must be removable");
+            .find_map(|arg| arg.strip_prefix(key)?.strip_prefix('='))
+            .map(std::path::Path::new)
+    };
+    // Creates a file that was not there: the directories may be the user's.
+    let probe = |dir: &std::path::Path| {
+        let path = dir.join(format!(".write_probe-{:016x}", rand::random::<u64>()));
+        std::fs::File::create_new(&path)?;
+        std::fs::remove_file(&path)
+    };
+    let corpus = mounted(n_vm_protocol::CMDLINE_CORPUS_MOUNT)
+        .expect("a fuzz target's command line should name its corpus mount");
+    probe(corpus).expect("the corpus directory must be writable");
+
+    // A seed corpus that only its own share shows, as when the run names one
+    // outside the workspace.
+    if let Some(seeds) = mounted(n_vm_protocol::CMDLINE_SEEDS_MOUNT) {
+        std::fs::read_dir(seeds).expect("the seed corpus must be readable");
+        let err = probe(seeds).expect_err("the seed corpus must not be writable");
+        assert_eq!(err.kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+    }
 
     // Anything else under the workspace is served by the read-only daemon.
     for path in [cwd.join(".write_probe"), cwd.join("n-vm/.write_probe")] {

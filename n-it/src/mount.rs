@@ -127,13 +127,15 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// The corpus and crashes shares have opposite lifetimes: a corpus is a
 /// cache that a run may deliberately start without, while a crash is a
 /// finding that must not be lost.  The engine puts them in unrelated trees
-/// for that reason, so one share cannot cover both.
+/// for that reason, so one share cannot cover both.  A third, for a seed corpus
+/// the guest could not otherwise read, is served by a `--readonly` daemon and
+/// mounted read-only as well.
 ///
 /// # Errors
 ///
 /// A share that cannot be mounted ends the run.  Under `/run`, a tmpfs would
 /// take what the test writes and lose it with the guest, a crash included, and
-/// the test would pass.
+/// a seed corpus would look empty.  The test would pass either way.
 fn mount_shares() -> Result<(), MountError> {
     // Parents first: the corpus share may enclose the crashes directory, and a
     // share mounted over another must come after it, or the later mount hides
@@ -151,8 +153,13 @@ fn mount_shares() -> Result<(), MountError> {
             create_mount_point(target)?;
         }
 
+        let (flags, access) = if share.writable {
+            (MsFlags::empty(), "read-write")
+        } else {
+            (MsFlags::MS_RDONLY, "read-only")
+        };
         debug!(
-            "mounting {role} share at {}",
+            "mounting {role} share {access} at {}",
             target.display(),
             role = share.role
         );
@@ -160,7 +167,7 @@ fn mount_shares() -> Result<(), MountError> {
             Some(share.tag),
             target,
             Some("virtiofs"),
-            MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+            flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
             None::<&str>,
         )
         .map_err(|e| mount_error(target, e))?;
