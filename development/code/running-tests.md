@@ -134,6 +134,10 @@ Reports are written to `./target/coverage`:
 - `html/index.html` — browsable report with branch counts
 - `coverage.profdata` — merged LLVM profile
 
+Both recipes count what VM tests run in their container and guest, not only on the
+host: n-vm gives each VM test a writable share for its coverage profiles,
+beside the host's, whenever `LLVM_PROFILE_FILE` is set.
+
 The first run requires a full instrumented build. Reports include workspace
 sources only; host proc-macro crates and crates that produce no standalone code
 may be absent rather than shown at 0%.

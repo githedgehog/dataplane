@@ -5,6 +5,7 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
+import { readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import * as z from "zod";
@@ -75,7 +76,8 @@ export const llvmCovTargetDir = async (
 ): Promise<string> => {
   // As the run sees it: this process's environment with `env` over it.
   const set = { ...process.env, ...env }["CARGO_LLVM_COV_TARGET_DIR"];
-  if (set !== undefined) {
+  // cargo llvm-cov takes an empty one for unset.
+  if (set !== undefined && set !== "") {
     return set;
   }
   const { target_directory } = parseJson(
@@ -84,4 +86,65 @@ export const llvmCovTargetDir = async (
     "cargo metadata",
   );
   return join(target_directory, "llvm-cov-target");
+};
+
+/**
+ * The raw profiles under `dir`, at any depth, that hold a profile. n-vm puts
+ * a VM test's container-tier and guest profiles in a directory of its own,
+ * `vm/<test>-<pid>`, beside the host's; and the container tier's file starts
+ * empty, and stays so if that tier dies before it exits. None if there is no
+ * `dir`; a directory that cannot be read is an error, not one without profiles.
+ */
+export const rawProfiles = async (dir: string): Promise<string[]> => {
+  const found = [];
+  for (const path of await profileFiles(dir)) {
+    if ((await stat(path)).size > 0) {
+      found.push(path);
+    }
+  }
+  return found.sort();
+};
+
+/** What is under `dir`, at any depth; nothing if there is no `dir`. */
+const entriesUnder = (dir: string) =>
+  readdir(dir, { recursive: true, withFileTypes: true }).catch(
+    (e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return [];
+      throw e;
+    },
+  );
+
+/** The raw profile files under `dir`, empty ones too. */
+const profileFiles = async (dir: string): Promise<string[]> =>
+  (await entriesUnder(dir))
+    .filter((e) => e.isFile() && e.name.endsWith(".profraw"))
+    .map((e) => join(e.parentPath, e.name));
+
+/**
+ * Moves VM tests' profiles from under `dir/vm` into `dir` itself, where cargo
+ * llvm-cov looks for them (and only there, as it does when it cleans), named
+ * for the test they came from; and drops the empty profiles and directories
+ * left. Run before a report, and before a clean so that it takes these too.
+ *
+ * Only the directory n-vm writes, not the whole of `dir`: cargo llvm-cov's is
+ * also its target directory.
+ */
+export const flattenProfiles = async (dir: string): Promise<void> => {
+  const vm = join(dir, "vm");
+  for (const path of await rawProfiles(vm)) {
+    const name = path.slice(vm.length + 1).replaceAll("/", "-");
+    await rename(path, join(dir, `vm-${name}`));
+  }
+  for (const empty of await profileFiles(vm)) {
+    await rm(empty);
+  }
+  // Deepest first, so that a directory is empty once those in it are gone.
+  const dirs = (await entriesUnder(vm))
+    .filter((e) => e.isDirectory())
+    .map((e) => join(e.parentPath, e.name));
+  for (const path of [...dirs.sort().reverse(), vm]) {
+    await rmdir(path).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOTEMPTY" && e.code !== "ENOENT") throw e;
+    });
+  }
 };

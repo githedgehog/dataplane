@@ -10,6 +10,7 @@ import { dirname, join, relative } from "node:path";
 import * as z from "zod";
 
 import { cargoMetadata } from "../lib/cargo.ts";
+import { flattenProfiles, llvmCovTargetDir } from "../lib/coverage.ts";
 import { parseJson, readJson } from "../lib/json.ts";
 import { $, REPO } from "../lib/run.ts";
 import { type Region, regionLines } from "./source.ts";
@@ -153,7 +154,9 @@ export const lineCounts = async (
   };
 
   const jsonPath = join(outDir, "coverage.json");
-  const ok =
+  const targetDir = await llvmCovTargetDir(env);
+  await flattenProfiles(targetDir);
+  const ran =
     (await step(["llvm-cov", "clean", "--workspace", "--profraw-only"])) &&
     (await step([
       "llvm-cov",
@@ -164,9 +167,17 @@ export const lineCounts = async (
       pkg,
       "-E",
       testFilterset(tests),
-    ])) &&
-    (await step(["llvm-cov", "report", "--json", "--output-path", jsonPath]));
-  if (!ok) return null;
+    ]));
+  if (!ran) return null;
+  await flattenProfiles(targetDir);
+  const reported = await step([
+    "llvm-cov",
+    "report",
+    "--json",
+    "--output-path",
+    jsonPath,
+  ]);
+  if (!reported) return null;
 
   let report: z.infer<typeof CoverageReport>;
   try {

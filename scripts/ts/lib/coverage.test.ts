@@ -2,12 +2,25 @@
 // Copyright Open Network Fabric Authors
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
 
 import {
   checkSourcePrefix,
+  flattenProfiles,
   llvmCovTargetDir,
   objectArgs,
+  rawProfiles,
   repoRelativeLcov,
 } from "./coverage.ts";
 import { Fatal } from "./main.ts";
@@ -80,4 +93,85 @@ test("cargo llvm-cov's raw profiles follow the target directory", async () => {
     await llvmCovTargetDir({ CARGO_LLVM_COV_TARGET_DIR: "/cov" }),
     "/cov",
   );
+  // As cargo llvm-cov does, an empty one is taken for unset.
+  assert.equal(
+    await llvmCovTargetDir({
+      CARGO_LLVM_COV_TARGET_DIR: "",
+      CARGO_TARGET_DIR: "/elsewhere",
+    }),
+    "/elsewhere/llvm-cov-target",
+  );
+});
+
+/** A profile directory as a coverage run with two VM tests leaves it. */
+const profileDir = async (t: TestContext): Promise<string> => {
+  const dir = await mkdtemp(join(tmpdir(), "coverage-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(`${dir}/vm/a-1`, { recursive: true });
+  await mkdir(`${dir}/vm/b-2`, { recursive: true });
+  await writeFile(`${dir}/host-1.profraw`, "x");
+  await writeFile(`${dir}/vm/a-1/guest-9.profraw`, "x");
+  await writeFile(`${dir}/vm/a-1/container.profraw`, "x");
+  // A container tier that died before it exited.
+  await writeFile(`${dir}/vm/b-2/container.profraw`, "");
+  await writeFile(`${dir}/vm/b-2/notes.txt`, "x");
+  return dir;
+};
+
+test("raw profiles include VM tests' and leave out empty ones", async (t) => {
+  const dir = await profileDir(t);
+  assert.deepEqual(await rawProfiles(dir), [
+    `${dir}/host-1.profraw`,
+    `${dir}/vm/a-1/container.profraw`,
+    `${dir}/vm/a-1/guest-9.profraw`,
+  ]);
+  assert.deepEqual(await rawProfiles(`${dir}/missing`), []);
+});
+
+test("only files count as raw profiles", async (t) => {
+  const dir = await profileDir(t);
+  await mkdir(`${dir}/dir.profraw`);
+  await symlink("nowhere", `${dir}/dangling.profraw`);
+  assert.equal((await rawProfiles(dir)).length, 3);
+});
+
+// Root reads any directory.
+const skip = process.getuid?.() === 0;
+test("a directory that cannot be read is an error", { skip }, async (t) => {
+  const dir = await profileDir(t);
+  await chmod(`${dir}/vm/b-2`, 0);
+  try {
+    await assert.rejects(rawProfiles(dir), { code: "EACCES" });
+    await assert.rejects(flattenProfiles(dir), { code: "EACCES" });
+  } finally {
+    // So that the directory can be removed.
+    await chmod(`${dir}/vm/b-2`, 0o755);
+  }
+  // Nothing moved.
+  assert.deepEqual((await readdir(dir)).sort(), ["host-1.profraw", "vm"]);
+});
+
+test("VM tests' profiles move up to where cargo llvm-cov reads them", async (t) => {
+  const dir = await profileDir(t);
+  const moved = [
+    "host-1.profraw",
+    "vm-a-1-container.profraw",
+    "vm-a-1-guest-9.profraw",
+  ];
+  await flattenProfiles(dir);
+  // Only profiles, and the directories that held nothing else, are gone.
+  assert.deepEqual(
+    (await readdir(dir)).sort(),
+    ["host-1.profraw", "vm", ...moved.slice(1)].sort(),
+  );
+  assert.deepEqual(await readdir(`${dir}/vm`, { recursive: true }), [
+    "b-2",
+    "b-2/notes.txt",
+  ]);
+  await rm(`${dir}/vm/b-2/notes.txt`);
+  await flattenProfiles(dir);
+  assert.deepEqual((await readdir(dir)).sort(), moved);
+  // And again, with nothing left to move.
+  await flattenProfiles(dir);
+  assert.deepEqual((await readdir(dir)).sort(), moved);
 });
