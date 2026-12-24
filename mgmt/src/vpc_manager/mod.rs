@@ -489,7 +489,7 @@ impl TryFrom<&InternalConfig> for RequiredInformationBase {
     }
 }
 
-#[cfg(any(test, feature = "bolero"))]
+#[cfg(test)]
 mod contract {
     use crate::vpc_manager::{RequiredInformationBase, Vpc, VpcDiscriminant};
     use bolero::{Driver, TypeGenerator};

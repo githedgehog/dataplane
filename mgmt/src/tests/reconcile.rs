@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-use dataplane_mgmt as mgmt;
-
+use crate::vpc_manager::{RequiredInformationBase, RequiredInformationBaseBuilder, VpcManager};
 use caps::Capability;
 use clock::Duration;
 use concurrency::sync::Arc;
@@ -14,7 +13,6 @@ use interface_manager::interface::{
     MultiIndexVrfPropertiesSpecMap, MultiIndexVtepPropertiesSpecMap, TapDevice, VrfPropertiesSpec,
     VtepPropertiesSpec,
 };
-use mgmt::vpc_manager::{RequiredInformationBase, RequiredInformationBaseBuilder, VpcManager};
 use net::eth::ethtype::EthType;
 use net::interface::{AdminState, InterfaceName, InterfaceProperties};
 use net::vxlan::Vxlan;
@@ -286,7 +284,7 @@ fn foreign_cni_devices_are_not_removed() {
     });
 }
 
-#[allow(clippy::too_many_lines)] // this is an integration test and is expected to be long
+#[allow(clippy::too_many_lines)] // one long scenario
 #[n_vm::test]
 #[wrap(with_caps([Capability::CAP_NET_ADMIN]))]
 async fn reconcile_demo() {
