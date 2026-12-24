@@ -685,6 +685,10 @@ mod test {
                 "--nocapture",
             ])
             .env(CHILD_TEST, name)
+            // With one test thread, libtest runs the test on the main thread, where
+            // supervisor signal tests can time out under TSan. A fuzz run asks for
+            // one, and a single CPU defaults to one.
+            .env("RUST_TEST_THREADS", "2")
             .output()
             .unwrap();
         assert!(
