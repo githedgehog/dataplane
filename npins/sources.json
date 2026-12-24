@@ -345,9 +345,9 @@
     },
     "linux-fancy": {
       "type": "Url",
-      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz",
       "unpack": true,
-      "hash": "sha256-xo0ksaaSpJFvt9rburiBpRz8J8XVlxuHJv2lslpwXZc=",
+      "hash": "sha256-tLi6bm/vJFuQKn72U7C4KzRtvAZmNz/YWCaTUaG5P3Y=",
       "frozen": true
     },
     "mermaid": {
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "a4047d9e5695c6787cd7ba47cd44769367ee8284",
-      "url": "https://github.com/linux-rdma/perftest/archive/a4047d9e5695c6787cd7ba47cd44769367ee8284.tar.gz",
-      "hash": "sha256-B/9PnPYhhhNCDndPu+qjWgwCEr1hpvU22fUeO4Fk+oI="
+      "revision": "b24d0f0d0919c4e53ce89464bdc953084cc42ef0",
+      "url": "https://github.com/linux-rdma/perftest/archive/b24d0f0d0919c4e53ce89464bdc953084cc42ef0.tar.gz",
+      "hash": "sha256-Sn+CtWEuD5gp3ZCR4t938J8T1/O6juW6Rt5hoKgRzjY="
     },
     "rdma-core": {
       "type": "Git",
@@ -441,29 +441,29 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "61811966f23788444354669db4eaaa843e5a45fb",
-      "url": "https://github.com/oxalica/rust-overlay/archive/61811966f23788444354669db4eaaa843e5a45fb.tar.gz",
-      "hash": "sha256-7OztTGEjvu6ZBxzPvShvTuGO+hN85R8HHRMrDNWEkFQ="
+      "revision": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
+      "url": "https://github.com/oxalica/rust-overlay/archive/cbb147b0c1ba528cf4cf888be59d4b236ed0c59f.tar.gz",
+      "hash": "sha256-4m/NAlL71jUFV8QtEXgkGdoc/516M5gFCFRbtz29cYs="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-buildinfo-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-buildinfo-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-ifZPkcGmCrS8liY7a6VLTOplFCehC7LZR5balvtuyrM=",
+      "hash": "sha256-PWzxfDVewlf3BpsqEOqQIN3uuEj7zyP4fHdfb0OgIXc=",
       "frozen": true
     },
     "ubuntu-kernel-image": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-image-unsigned-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-yZWuEQMG0fdxSWIQVWr5CIUIC7hR0bmUPVzq1zkOtM0=",
+      "hash": "sha256-UV2zBqne03fbSJlhwGVLj1FtVbIcWNK5k1a/cw0GR/I=",
       "frozen": true
     },
     "ubuntu-kernel-modules": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-modules-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-modules-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-D4fWLCpyBOTifnt/ejkV05uSD8H6wUX8MVVkstOg85s=",
+      "hash": "sha256-DhNf5KYN4/eKdexF1XjDkD3hw27anrQ0ghtxqaid8QY=",
       "frozen": true
     }
   },
