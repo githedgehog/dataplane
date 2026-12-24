@@ -76,10 +76,35 @@ sanitize san profile="checked":
 check-each profile="debug":
     just {{ _lab }} profile={{ profile }} check-each-target
 
-# An instrumented link of the whole program is the heaviest the lab runs with or without LTO, and
-# `coverage/checked` kept losing its runner, so every profile gets the smaller link budget.
+# An instrumented link of the whole program is the heaviest the lab runs with or without LTO, so
+# every profile gets the smaller link budget.
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
+
+# The time is each property's budget. With a cached calibration, new properties
+# and those with earlier findings get FUZZ_NEW_FACTOR times as much.
+[doc("Run a libFuzzer campaign over every bolero property")]
+fuzz time="20s" profile="checked":
+    just {{ _lab }} profile={{ profile }} fuzz-archive tests.all {{ time }}
+
+# Cache only */*/corpus. Upload crash inputs from artifacts/ separately.
+fuzz_campaign := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") / "tests.all"
+
+# Cache calibration separately so corpus pruning cannot remove it.
+fuzz_calibration_file := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus") / "calibration" / "tests.all.jsonl"
+
+# Update the calibration with what this campaign learned; a property that it
+# did not reach keeps the row it has.
+[doc("Keep this campaign's statistics as the next campaigns' calibration")]
+fuzz-calibrate:
+    just fuzz-calibrate "{{ fuzz_campaign }}" "{{ fuzz_calibration_file }}"
+
+# Prune against the archive's test list so interrupted campaigns keep
+# inputs for tests they never reached. It deletes nothing unless the list is
+# this campaign's and some test ran.
+[doc("Drop corpora of tests the archive no longer holds, before caching the rest")]
+fuzz-prune:
+    just fuzz-prune "{{ fuzz_campaign }}"
 
 # Optimized fuzz builds let schedule explorers cover more interleavings.
 shuttle profile="checked":

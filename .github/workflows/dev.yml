@@ -72,12 +72,12 @@ jobs:
       concurrency: "${{ steps.concurrency.outputs.value }}"
       cross: "${{ steps.cross.outputs.value }}"
       cross_full: "${{ steps.cross-full.outputs.value }}"
+      fuzz: "${{ steps.fuzz.outputs.value }}"
       miri: "${{ steps.miri.outputs.value }}"
       sanitize: "${{ steps.sanitize.outputs.value }}"
       check_each: "${{ steps.check-each.outputs.value }}"
       test: "${{ steps.test.outputs.value }}"
       wasm: "${{ steps.wasm.outputs.value }}"
-      bolero_test_time_ms: "${{ steps.bolero-test-time.outputs.value }}"
     steps:
       - name: "Checkout"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -107,6 +107,20 @@ jobs:
         with:
           labels: "sanitize"
 
+      # Fuzzing is nondeterministic. Require the explicit PR label because
+      # ci-gate would also run the campaign on pushes and merge groups.
+      - id: "fuzz"
+        env:
+          LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}"
+        run: |
+          set -euo pipefail
+          value=false
+          if jq -e 'if type == "array" then index("ci:+fuzz/campaign") != null else false end' \
+               <<<"${LABELS:-[]}" >/dev/null; then
+            value=true
+          fi
+          printf 'value=%s\n' "${value}" >>"${GITHUB_OUTPUT}"
+
       - id: "cross"
         uses: *gate
         with:
@@ -121,14 +135,6 @@ jobs:
         uses: *gate
         with:
           labels: "concurrency"
-
-      # Deep runs use four seconds; `none` selects the justfile defaults.
-      - id: "bolero-test-time"
-        uses: *gate
-        with:
-          labels: "fuzz"
-          on-value: "4000"
-          off-value: "none"
 
       - id: "check-each"
         uses: *gate
@@ -213,7 +219,6 @@ jobs:
       contents: "read"
     env: &ci-env
       USER: "runner"
-      BOLERO_RANDOM_TEST_TIME_MS: "${{ needs.plan.outputs.bolero_test_time_ms }}"
       # The `just` action runs under `set -u`, so this stays defined.
       JUST_VARS: ""
       # These runners are containers on bare metal talking to the host's
@@ -250,6 +255,18 @@ jobs:
         with:
           cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      # Replay what the fuzz campaigns found: each property's corpus counts
+      # against its own iteration budget (`bolero-campaign replay`).
+      # Only fuzz.yml on main updates this cache. Keep the path and key
+      # prefix in sync with fuzz-campaign.yml.
+      - &restore-fuzz-corpus
+        name: "restore fuzz corpus"
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: ".fuzz-corpus/tests.all/*/*/corpus"
+          key: "fuzz-corpus-v1-tests.all-${{ github.run_id }}-${{ github.run_attempt }}"
+          restore-keys: "fuzz-corpus-v1-tests.all-"
 
       - name: "clippy"
         if: "${{ matrix.profile != 'debug' }}"
@@ -643,12 +660,29 @@ jobs:
     steps:
       - *checkout
       - *nix-setup
+      - *restore-fuzz-corpus
       - name: "test"
         uses: *just
         with:
           recipe: "ci::sanitize"
           recipe_args: "${{ matrix.sanitizer }}"
       - *tmate
+
+  # The campaign fuzz.yml runs nightly, at the PR budget and without saving.
+  fuzz:
+    if: "${{ needs.plan.outputs.fuzz == 'true' }}"
+    name: "fuzz"
+    needs:
+      - plan
+      - lint-rust
+    permissions: *test-perms
+    uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+    with:
+      time: "20s"
+      debug_enabled: "${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}"
+    secrets:
+      CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
+      CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
   check_each:
     if: "${{ needs.plan.outputs.check_each == 'true' }}"
@@ -686,34 +720,46 @@ jobs:
         profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
         exclude:
           - profile: release
+          # The sanitizer jobs already run every test at `checked`, and its
+          # report would match the debug one region for region.
+          - profile: checked
           # Temporarily disabled: coverage/fuzz exhausts runner memory.
           - profile: fuzz
     steps:
       - *checkout
       - *nix-setup
+      # The coverage run replays every corpus input, not a sample.
+      - *restore-fuzz-corpus
 
       - name: "coverage-archive"
         uses: *just
-        env:
-          # Headroom on the VM kill deadline for an instrumented guest, which
-          # is slower than a plain one and writes its coverage profile on the
-          # way out. Cheap insurance rather than a measured requirement: this
-          # is when a hung guest is shot, not a delay anything waits out, and
-          # overrunning it surfaces as "no parseable test verdict from guest"
-          # -- a passing test reported as a broken harness.
-          N_VM_OVERHEAD_SCALE: "3"
         with:
           recipe: "ci::coverage"
           recipe_args: "${{ matrix.profile }}"
 
-      # Preserve partial results and keep profiles separate in Codecov.
-      - name: "upload coverage to codecov"
-        if: "${{ always() }}"
+      # Preserve partial results and keep profiles separate in Codecov. The
+      # focused and end-to-end tests go up apart, each under its own flag as
+      # well as the profile's, so the profile's flag shows them together and
+      # neither set's flag can hide the other's gaps.
+      - name: "upload focused-test coverage to codecov"
+        if: "${{ always() && hashFiles('target/coverage/lcov.focused.info') != '' }}"
         uses: "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5" # v7.1.1
         with:
-          files: "./target/coverage/lcov.info"
+          files: "./target/coverage/lcov.focused.info"
           report_type: "coverage"
-          flags: "${{ matrix.profile }}"
+          flags: "${{ matrix.profile }},focused"
+          disable_search: "true"
+          fail_ci_if_error: "false"
+          use_oidc: "true"
+          verbose: "true"
+
+      - name: "upload end-to-end-test coverage to codecov"
+        if: "${{ always() && hashFiles('target/coverage/lcov.e2e.info') != '' }}"
+        uses: "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5" # v7.1.1
+        with:
+          files: "./target/coverage/lcov.e2e.info"
+          report_type: "coverage"
+          flags: "${{ matrix.profile }},e2e"
           disable_search: "true"
           fail_ci_if_error: "false"
           use_oidc: "true"
@@ -1021,6 +1067,7 @@ jobs:
       - concurrency
       - coverage
       - cross
+      - fuzz
       - lint-repo
       - lint-rust
       - miri

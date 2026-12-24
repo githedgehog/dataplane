@@ -292,6 +292,20 @@ pub const ENV_BACKEND: &str = "N_VM_BACKEND";
 /// guest.  Set by the host tier, read by the QEMU backend.
 pub const ENV_ACCEL: &str = "N_VM_ACCEL";
 
+/// Environment variable carrying the uid of the user who ran the test on
+/// the host.
+///
+/// The container tier runs as root, so its own uid says nothing about who
+/// should own what a guest writes through a writable virtiofs share.  Set by
+/// the host tier; read by the container tier, which has virtiofsd create
+/// every file the guest writes as this user (and [`ENV_HOST_GID`]'s group),
+/// so that the host user can read and delete it afterwards.
+pub const ENV_HOST_UID: &str = "N_VM_HOST_UID";
+
+/// Environment variable carrying the gid of the user who ran the test on the
+/// host.  See [`ENV_HOST_UID`].
+pub const ENV_HOST_GID: &str = "N_VM_HOST_GID";
+
 /// Docker label marking a container as one this crate created.
 ///
 /// Set on every test container so that a container can be recognised as
@@ -767,6 +781,128 @@ pub const CRASHES_SHARE_PATH: &str = "/vm.crashes";
 /// writable window.
 pub const CMDLINE_CRASHES_MOUNT: &str = "n_it.crashes_mount";
 
+// == The report share ==
+//
+// A third writable window, for the run's report rather than its inputs.
+// bolero writes its report to `BOLERO_REPORT`, rewriting it as the run goes on
+// through a `.partial` file beside it, so it needs a directory it may write to.
+// The one the report is wanted in may hold anything, the whole checkout for
+// one, so the guest gets an empty directory instead, and the host tier moves
+// the report from there when the run ends.
+
+/// The forwarded variable naming where bolero writes its report.
+pub const ENV_REPORT: &str = "BOLERO_REPORT";
+
+/// Path to the Unix socket of the virtiofs daemon serving the report's
+/// directory.
+pub const VIRTIOFSD_REPORT_SOCKET_PATH: &str = "/vm/virtiofsd-report.sock";
+
+/// The virtiofs tag identifying the writable report share in the guest.
+pub const VIRTIOFS_REPORT_TAG: &str = "report";
+
+/// Container path at which the host report directory is bind-mounted.
+pub const REPORT_SHARE_PATH: &str = "/vm.report";
+
+/// Kernel command-line key carrying the guest path at which the writable
+/// report share should be mounted.
+///
+/// Absent when no engine was asked for a report.
+pub const CMDLINE_REPORT_MOUNT: &str = "n_it.report_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the report share is mounted.
+pub const ENV_REPORT_MOUNT: &str = "N_VM_REPORT_MOUNT";
+
+// == The seeds share ==
+//
+// The one read-only window.  libfuzzer reads every positional directory
+// after the first as a seed corpus, and a replay reads those that
+// `BOLERO_CORPUS_DIRS` names.  A guest reads the workspace and the other
+// shares anyway; a directory anywhere else -- a campaign's corpus, under a
+// `FUZZ_CORPUS_ROOT` outside the workspace -- needs a window of its own, and
+// only to read.
+
+/// The forwarded variable naming the directories whose inputs a test without
+/// an engine replays, separated as in `PATH`.
+pub const ENV_CORPUS_DIRS: &str = "BOLERO_CORPUS_DIRS";
+
+/// Path to the Unix socket of the virtiofs daemon serving seed corpora.
+pub const VIRTIOFSD_SEEDS_SOCKET_PATH: &str = "/vm/virtiofsd-seeds.sock";
+
+/// The virtiofs tag identifying the read-only seeds share in the guest.
+pub const VIRTIOFS_SEEDS_TAG: &str = "seeds";
+
+/// Container path at which the host seed directory is bind-mounted.
+pub const SEEDS_SHARE_PATH: &str = "/vm.seeds";
+
+/// Kernel command-line key carrying the guest path at which the read-only
+/// seeds share should be mounted.
+///
+/// Absent unless the test reads a seed directory the guest cannot otherwise
+/// see.
+pub const CMDLINE_SEEDS_MOUNT: &str = "n_it.seeds_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the seeds share is mounted.
+pub const ENV_SEEDS_MOUNT: &str = "N_VM_SEEDS_MOUNT";
+
+// == The coverage share ==
+//
+// A coverage build's test binary writes its profile when it exits, to the
+// file `LLVM_PROFILE_FILE` names.  A VM test's binary runs three times: in
+// the host tier, which writes where it was told, and in the container tier
+// and the guest, which see none of the host's directories.  The coverage
+// share opens one for both, so what a VM test runs counts towards coverage.
+
+/// The variable naming the file a coverage build writes its profile to.
+pub const ENV_LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
+
+/// Path to the Unix socket of the virtiofs daemon serving the coverage
+/// share.
+pub const VIRTIOFSD_COVERAGE_SOCKET_PATH: &str = "/vm/virtiofsd-coverage.sock";
+
+/// The virtiofs tag identifying the writable coverage share in the guest.
+pub const VIRTIOFS_COVERAGE_TAG: &str = "coverage";
+
+/// Container path at which the host directory for a test's coverage
+/// profiles is bind-mounted.
+pub const COVERAGE_SHARE_PATH: &str = "/vm.coverage";
+
+/// Kernel command-line key carrying the guest path at which the writable
+/// coverage share should be mounted.
+///
+/// Absent unless [`ENV_LLVM_PROFILE_FILE`] is set.
+pub const CMDLINE_COVERAGE_MOUNT: &str = "n_it.coverage_mount";
+
+/// Container-tier environment variable carrying the guest path at which
+/// the coverage share is mounted.
+pub const ENV_COVERAGE_MOUNT: &str = "N_VM_COVERAGE_MOUNT";
+
+/// The file the container tier writes its profile to, in the coverage
+/// share.
+///
+/// Without `%m`: the container tier is one process, and the host tier
+/// creates this file before the container starts, so that the profile the
+/// container tier writes into it as root keeps the host user as its owner.
+pub const COVERAGE_CONTAINER_FILE: &str = "container.profraw";
+
+/// The file pattern the guest writes its profiles to, in the coverage share.
+///
+/// `%m` pools the profiles of every process the guest runs from the same
+/// binary -- a corpus merge relaunches the test binary -- into one file.
+pub const COVERAGE_GUEST_PATTERN: &str = "guest-%m.profraw";
+
+/// The directory a host's profiles go in, from the value of
+/// [`ENV_LLVM_PROFILE_FILE`]: the file pattern's parent.  [`None`] for an
+/// empty value, a bare file name, or a directory that is itself a pattern
+/// (`%p/default.profraw`), which names no one directory to open.
+#[must_use]
+pub fn coverage_dir(value: &str) -> Option<&str> {
+    let (dir, file) = value.rsplit_once('/')?;
+    let dir = if dir.is_empty() { "/" } else { dir };
+    (!file.is_empty() && !dir.contains('%')).then_some(dir)
+}
+
 /// Container-tier environment variable carrying the guest path at which
 /// the corpus share is mounted.
 pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
@@ -775,16 +911,16 @@ pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
 /// the crashes share is mounted.
 pub const ENV_CRASHES_MOUNT: &str = "N_VM_CRASHES_MOUNT";
 
-/// One writable window into the guest, described end to end.
+/// One window into the guest for files the host keeps, described end to end.
 ///
-/// The two shares differ only in *which host directory backs them*; every
+/// The shares differ only in *which host directory backs them*; every
 /// step between -- bind mount, daemon, tag, kernel command line, guest
 /// mount -- is identical.  Grouping the four constants that spell one share
-/// lets each tier iterate [`WRITABLE_SHARES`] instead of carrying a second
+/// lets each tier iterate [`GUEST_SHARES`] instead of carrying a second
 /// copy of the same five-line sequence, which is how the first share's
 /// pieces drifted apart in the first place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WritableShare {
+pub struct GuestShare {
     /// What this share is for, for logs and error messages.
     pub role: &'static str,
     /// virtiofs tag the guest mounts by.
@@ -803,34 +939,89 @@ pub struct WritableShare {
     /// [`ENV_ENGINE_TIME_LIMIT`] carry the other facts a container cannot
     /// discover for itself.
     pub env_key: &'static str,
+    /// Whether the guest may write through it.
+    ///
+    /// Enforced at every tier rather than trusted to the guest: the bind
+    /// mount, the daemon's `--readonly` and the guest's own mount flags.
+    pub writable: bool,
 }
 
+/// The share holding bolero's report on the run.
+pub const REPORT_SHARE: GuestShare = GuestShare {
+    role: "report",
+    tag: VIRTIOFS_REPORT_TAG,
+    container_path: REPORT_SHARE_PATH,
+    socket_path: VIRTIOFSD_REPORT_SOCKET_PATH,
+    cmdline_key: CMDLINE_REPORT_MOUNT,
+    env_key: ENV_REPORT_MOUNT,
+    writable: true,
+};
+
 /// The share holding generated inputs.
-pub const CORPUS_SHARE: WritableShare = WritableShare {
+pub const CORPUS_SHARE: GuestShare = GuestShare {
     role: "corpus",
     tag: VIRTIOFS_CORPUS_TAG,
     container_path: CORPUS_SHARE_PATH,
     socket_path: VIRTIOFSD_CORPUS_SOCKET_PATH,
     cmdline_key: CMDLINE_CORPUS_MOUNT,
     env_key: ENV_CORPUS_MOUNT,
+    writable: true,
 };
 
 /// The share holding crash artifacts.
-pub const CRASHES_SHARE: WritableShare = WritableShare {
+pub const CRASHES_SHARE: GuestShare = GuestShare {
     role: "crashes",
     tag: VIRTIOFS_CRASHES_TAG,
     container_path: CRASHES_SHARE_PATH,
     socket_path: VIRTIOFSD_CRASHES_SOCKET_PATH,
     cmdline_key: CMDLINE_CRASHES_MOUNT,
     env_key: ENV_CRASHES_MOUNT,
+    writable: true,
 };
 
-/// Every writable window a guest can be given, in a fixed order.
+/// The share a coverage build's container tier and guest write their
+/// profiles to.
+pub const COVERAGE_SHARE: GuestShare = GuestShare {
+    role: "coverage",
+    tag: VIRTIOFS_COVERAGE_TAG,
+    container_path: COVERAGE_SHARE_PATH,
+    socket_path: VIRTIOFSD_COVERAGE_SOCKET_PATH,
+    cmdline_key: CMDLINE_COVERAGE_MOUNT,
+    env_key: ENV_COVERAGE_MOUNT,
+    writable: true,
+};
+
+/// The share holding a seed corpus the guest cannot otherwise read.
+pub const SEEDS_SHARE: GuestShare = GuestShare {
+    role: "seeds",
+    tag: VIRTIOFS_SEEDS_TAG,
+    container_path: SEEDS_SHARE_PATH,
+    socket_path: VIRTIOFSD_SEEDS_SOCKET_PATH,
+    cmdline_key: CMDLINE_SEEDS_MOUNT,
+    env_key: ENV_SEEDS_MOUNT,
+    writable: false,
+};
+
+/// Every window a guest can be given, in a fixed order.
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.
-pub const WRITABLE_SHARES: [WritableShare; 2] = [CORPUS_SHARE, CRASHES_SHARE];
+pub const GUEST_SHARES: [GuestShare; 5] = [
+    REPORT_SHARE,
+    CORPUS_SHARE,
+    CRASHES_SHARE,
+    SEEDS_SHARE,
+    COVERAGE_SHARE,
+];
+
+/// Directory in the guest under which a share is mounted, by its role, if its
+/// host directory is outside the workspace.
+///
+/// The guest's root is read-only, so a mount point for such a directory
+/// cannot be made at the host's path; `/run` is a tmpfs, where `n-it` can make
+/// one.  A share inside the workspace is mounted over its read-only self.
+pub const GUEST_SHARES_DIR: &str = "/run/n-vm-shares";
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -959,16 +1150,53 @@ pub fn is_forwarded(name: &str, extra: Option<&str>) -> bool {
 /// see the `#[corpus]` share. Without the rewrite the fuzzer ran, found inputs, and wrote them
 /// to a directory that did not exist, so nothing ever came back.
 ///
-/// Substring replacement rather than path parsing, because the value is an opaque
-/// space-separated argument list in which paths appear both alone and glued to a flag by `=`.
-/// A trailing separator on `host_root` is ignored so that `/a/b` and `/a/b/` behave alike.
+/// See [`remap_paths`] for what counts as naming one.
 #[must_use]
 pub fn remap_workspace_paths(value: &str, host_root: &str) -> String {
-    let host_root = host_root.trim_end_matches('/');
-    if host_root.is_empty() {
-        return value.to_owned();
+    remap_paths(value, &[(host_root, &format!("/{VM_WORKSPACE_DIR}"))])
+}
+
+/// Rewrites each path in `value` that is, or is under, the first of a pair of
+/// directories to the same path under the second. The innermost directory wins.
+///
+/// The value is an opaque list in which paths appear alone, glued to a flag by `=`, or joined
+/// by `:`, so this looks for the directories in it rather than parse it. It takes whole path
+/// components only: a rewrite of `/c/corpus` leaves `/c/corpus.merged` and `/mnt/c/corpus` be.
+/// A trailing separator on a directory is ignored, and an empty one, which no path is under,
+/// is skipped.
+#[must_use]
+pub fn remap_paths(value: &str, dirs: &[(&str, &str)]) -> String {
+    let separates = |c: char| c.is_whitespace() || "=:,;'\"".contains(c);
+    let mut dirs: Vec<(&str, &str)> = dirs
+        .iter()
+        .map(|(host, guest)| (host.trim_end_matches('/'), *guest))
+        .filter(|(host, _)| !host.is_empty())
+        .collect();
+    dirs.sort_by_key(|(host, _)| std::cmp::Reverse(host.len()));
+
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    let mut at_start = true;
+    while let Some(c) = rest.chars().next() {
+        let found = dirs.iter().filter(|_| at_start).find_map(|(host, guest)| {
+            let after = rest.strip_prefix(host)?;
+            let whole = after
+                .chars()
+                .next()
+                .is_none_or(|c| c == '/' || separates(c));
+            whole.then_some((after, *guest))
+        });
+        if let Some((after, guest)) = found {
+            out.push_str(guest);
+            rest = after;
+            at_start = false;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            at_start = separates(c);
+        }
     }
-    value.replace(host_root, &format!("/{VM_WORKSPACE_DIR}"))
+    out
 }
 
 /// The variable through which a fuzz supervisor hands libfuzzer its command line.
@@ -1051,13 +1279,13 @@ pub fn with_rss_limit(value: &str, limit_mib: u32) -> String {
 /// The libfuzzer flag naming where crash artifacts are written.
 const ARTIFACT_PREFIX_FLAG: &str = "-artifact_prefix=";
 
-/// The two host directories a libfuzzer command line says the engine will
-/// write to.
+/// The host directories a libfuzzer command line says the engine will
+/// write to, and the ones it will only read.
 ///
-/// Both are borrowed out of the command line rather than owned, because the
+/// All are borrowed out of the command line rather than owned, because the
 /// only caller is the host tier deciding what to bind-mount and it has the
 /// string in hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FuzzDirs<'a> {
     /// Where newly-generated inputs are saved.
     ///
@@ -1071,6 +1299,13 @@ pub struct FuzzDirs<'a> {
     /// virtiofs daemons serving one directory with `cache=always` is a
     /// coherence hazard, and one share already covers it.
     pub crashes: Option<&'a str>,
+    /// Seed corpora: every positional after the first, which libfuzzer
+    /// reads and never writes.
+    ///
+    /// Usually reachable already -- `cargo-bolero` passes the crashes
+    /// directory as one -- but a corpus merge reads the corpus it replaces
+    /// this way, from wherever the campaign keeps it.
+    pub seeds: Vec<&'a str>,
 }
 
 /// Reads the directories a libfuzzer command line will write to.
@@ -1097,7 +1332,17 @@ pub struct FuzzDirs<'a> {
 /// `-E=-artifact_prefix=/tmp/run-` is legal and means `/tmp`.
 #[must_use]
 pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
-    let corpus = value.split_whitespace().find(|arg| !arg.starts_with('-'));
+    let mut positionals = value
+        .split_whitespace()
+        .filter(|arg| !arg.starts_with('-'))
+        // `/c/` is `/c`, which it is compared with below.
+        .map(|dir| {
+            dir.strip_suffix('/')
+                .filter(|d| !d.is_empty())
+                .unwrap_or(dir)
+        });
+    let corpus = positionals.next();
+    let seeds = positionals.collect();
 
     let crashes = value
         .split_whitespace()
@@ -1114,6 +1359,7 @@ pub fn fuzz_dirs(value: &str) -> FuzzDirs<'_> {
     FuzzDirs {
         corpus,
         crashes: crashes.filter(|dir| Some(*dir) != corpus),
+        seeds,
     }
 }
 
@@ -1227,8 +1473,36 @@ mod remap_tests {
         );
     }
 
-    /// An out-of-workspace caller has no `/workspace`, and an empty root would otherwise splice
-    /// the mount point between every character.
+    /// A directory whose name another only starts or ends with is not the one meant.
+    #[test]
+    fn only_whole_path_components_are_rewritten() {
+        for value in ["/w2/corpus", "/w.old", "/mnt/w/corpus", "-x=/a/w", "x/w"] {
+            assert_eq!(remap_workspace_paths(value, "/w"), value);
+        }
+        assert_eq!(
+            remap_workspace_paths("/w:/w2:/w", "/w"),
+            "/workspace:/w2:/workspace"
+        );
+    }
+
+    /// A merge names a corpus and the one it replaces, one inside the other or side by side.
+    #[test]
+    fn the_innermost_directory_wins() {
+        let dirs = [
+            ("/c/corpus", "/run/seeds"),
+            ("/c/corpus.merged", "/run/corpus"),
+            ("/c/corpus/crashes/", "/run/crashes"),
+        ];
+        assert_eq!(
+            remap_paths(
+                "-merge=1 /c/corpus.merged /c/corpus -artifact_prefix=/c/corpus/crashes/",
+                &dirs
+            ),
+            "-merge=1 /run/corpus /run/seeds -artifact_prefix=/run/crashes/"
+        );
+    }
+
+    /// An out-of-workspace caller has no `/workspace`, and an empty root is under every path.
     #[test]
     fn an_empty_root_is_left_alone() {
         assert_eq!(remap_workspace_paths("/w/corpus", ""), "/w/corpus");
@@ -1456,9 +1730,49 @@ mod fuzz_dirs_tests {
     /// share.
     #[test]
     fn only_the_first_positional_is_writable() {
-        let dirs = fuzz_dirs("/corpus /seed-a /seed-b -artifact_prefix=/crashes/");
+        let dirs = fuzz_dirs("/corpus /seed-a -max_len=64 /seed-b -artifact_prefix=/crashes/");
         assert_eq!(dirs.corpus, Some("/corpus"));
         assert_eq!(dirs.crashes, Some("/crashes"));
+        assert_eq!(dirs.seeds, ["/seed-a", "/seed-b"]);
+    }
+
+    /// Every share is its own window: no two share a tag, socket, container
+    /// path, command-line key or environment variable.  Only the seeds
+    /// share is read-only.
+    #[test]
+    fn guest_shares_are_distinct() {
+        let fields: [fn(&GuestShare) -> &str; 6] = [
+            |s| s.role,
+            |s| s.tag,
+            |s| s.container_path,
+            |s| s.socket_path,
+            |s| s.cmdline_key,
+            |s| s.env_key,
+        ];
+        for field in fields {
+            let mut seen: Vec<&str> = GUEST_SHARES.iter().map(field).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), GUEST_SHARES.len());
+        }
+        let read_only: Vec<_> = GUEST_SHARES.iter().filter(|s| !s.writable).collect();
+        assert_eq!(read_only, [&SEEDS_SHARE]);
+    }
+
+    /// The host's profiles go in the directory of the file pattern, which
+    /// must name one directory.
+    #[test]
+    fn the_coverage_directory_is_the_profile_patterns_parent() {
+        assert_eq!(
+            coverage_dir("/w/target/coverage/profraw/cov-%m.profraw"),
+            Some("/w/target/coverage/profraw")
+        );
+        assert_eq!(coverage_dir("profraw/cov-%m.profraw"), Some("profraw"));
+        assert_eq!(coverage_dir("/cov.profraw"), Some("/"));
+        assert_eq!(coverage_dir("default.profraw"), None);
+        assert_eq!(coverage_dir(""), None);
+        assert_eq!(coverage_dir("/w/%p/cov.profraw"), None);
+        assert_eq!(coverage_dir("/w/profraw/"), None);
     }
 
     /// One directory, not two shares over it.
@@ -1468,6 +1782,9 @@ mod fuzz_dirs_tests {
     /// one directory twice gets one share.
     #[test]
     fn a_directory_named_twice_yields_one_share() {
+        let dirs = fuzz_dirs("/shared/ -artifact_prefix=/shared/");
+        assert_eq!(dirs.corpus, Some("/shared"));
+        assert_eq!(dirs.crashes, None);
         let dirs = fuzz_dirs("/shared -artifact_prefix=/shared/");
         assert_eq!(dirs.corpus, Some("/shared"));
         assert_eq!(dirs.crashes, None);

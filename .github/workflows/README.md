@@ -10,6 +10,7 @@ management, and validate changes before they are merged.
 - [Linting and Validation Workflows](#linting-and-validation-workflows-for-pull-requests)
 - [Dependency Management](#dependency-management)
 - [Version Management](#version-management)
+- [Fuzzing](#fuzzing)
 - [License and Security Scanning](#license-and-security-scanning)
 - [Merge Control](#merge-control)
 
@@ -57,13 +58,15 @@ Production artifacts are produced via nix builds in a separate CI workflow.
   not run it either.  It tests this branch's head while the queue tests the
   result of merging it, so a green run here can still fail in the queue if
   `main` moved underneath it
-- `ci:+test/all-profiles` - Add `test/debug`, `test/release` and `coverage/checked`
+- `ci:+test/all-profiles` - Add `test/debug` and `test/release`
 - `ci:+sanitize` - Run address and thread sanitizer tests
 - `ci:+check-each` - Check each workspace package independently (all targets)
 - `ci:+miri` - Run Miri checks
 - `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
-- `ci:+fuzz` - Set a four-second Bolero time cap; iteration limits still apply
+- `ci:+fuzz/campaign` - Run a [coverage-guided fuzz campaign](#fuzzing)
+  on this PR. A failure also fails `Summary`. Pushes, the merge queue and
+  `ci:+merge-ready` alone do not trigger this job.
 - `ci:+cross` - Build all cross-platform containers
 - `ci:+cross/full` - Also run the workspace test suite under qemu-user, on the
   two aarch64 musl legs. Gated like every other job, so the merge queue and
@@ -106,7 +109,7 @@ If those queue failures stop being rare, the phasing is worth revisiting.
   Sanitizers, Miri, cross builds, concurrency tests, check-each and WASM wait for it.
 - `coverage/debug` runs on every PR and skips the gateway VM tests.
 - Pushes, the merge queue, manual runs and PRs labeled `ci:+merge-ready` or
-  `ci:+test/all-profiles` also run `coverage/checked`, `test/debug` and `test/release`.
+  `ci:+test/all-profiles` also run `test/debug` and `test/release`.
 - Miri: required on deep runs; opt-in on pull requests with `ci:+miri`
 - Containers: debug/release for dataplane (FRR included); release for validator
 - VLAB configurations: spine-leaf fabric mode, L2VNI/L3VNI VPC modes,
@@ -208,6 +211,44 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 
 - `new_version` - Explicit version string (e.g. `0.15.0`). If not provided,
   the minor version is bumped automatically.
+
+---
+
+## Fuzzing
+
+### Fuzz Campaign (`fuzz.yml`)
+
+#### Purpose
+
+Run `just ci::fuzz` to grow the shared corpus and collect per-property
+statistics. The campaign's steps live in `fuzz-campaign.yml`, a reusable
+workflow that `fuzz.yml` and `dev.yml` both call, so a PR runs the same steps
+as the nightly campaign. Each property's corpus is merged down to the inputs
+that cover its features after it runs. Then `just ci::fuzz-prune` drops
+inputs for tests missing from the archive and `just ci::fuzz-calibrate`
+copies the latest statistics. Only `fuzz.yml` asks to save the corpus and
+the statistics, and `fuzz-campaign.yml` saves them only on `main`.
+
+Every campaign restores both caches. With cached statistics, new properties
+and those with previous findings get four times the base budget. On PRs
+labeled `ci:+fuzz/campaign`, `dev.yml` runs a campaign at 20 seconds per
+property, merging but not saving. Campaigns can stop a property early when
+edge coverage plateaus. They upload crash inputs and the JUnit report as the
+`fuzz-findings` artifact.
+
+The `test`, `sanitize` and `coverage` jobs in `dev.yml` also restore the
+corpus and replay it. The `test` and `sanitize` jobs spend at most half of
+each property's budget on it; the `coverage` job replays every input.
+
+#### Triggers
+
+- Sunday through Friday at 05:00 UTC, 120 seconds per property
+- Saturday at 09:00 UTC, 240 seconds per property
+- Manual dispatch (`workflow_dispatch`) on any branch
+
+#### Manual dispatch options
+
+- `time` - libFuzzer budget for each property (default `120s`)
 
 ---
 

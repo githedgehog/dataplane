@@ -5,6 +5,7 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
+import { readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import * as z from "zod";
@@ -84,4 +85,67 @@ export const llvmCovTargetDir = async (
     "cargo metadata",
   );
   return join(target_directory, "llvm-cov-target");
+};
+
+/**
+ * The raw profiles under `dir`, at any depth, that hold a profile. n-vm puts
+ * a VM test's container-tier and guest profiles in a directory of its own,
+ * `vm/<test>-<pid>`, beside the host's; and the container tier's file starts
+ * empty, and stays so if that tier dies before it exits.
+ */
+export const rawProfiles = async (dir: string): Promise<string[]> => {
+  const found = [];
+  for (const file of await readdir(dir, { recursive: true }).catch(() => [])) {
+    const path = join(dir, file);
+    if (file.endsWith(".profraw") && (await stat(path)).size > 0) {
+      found.push(path);
+    }
+  }
+  return found.sort();
+};
+
+/**
+ * The directory, beside the other raw profiles, that the end-to-end tests
+ * write theirs to if `COVERAGE_SPLIT_E2E` is set: nextest's
+ * `corpus-replay-e2e` wrapper sends them there.
+ * Which tests those are is `.config/nextest.toml`'s to say.
+ */
+export const E2E_PROFILES = "e2e";
+
+/** The directories under a profile directory that hold raw profiles. */
+const PROFILE_SUBDIRS = [E2E_PROFILES, "vm"] as const;
+
+/**
+ * Moves the profiles from under `dir/e2e` and `dir/vm` into `dir` itself,
+ * where cargo llvm-cov looks for them (and only there, as it does when it
+ * cleans), named for where they came from; and drops what is left. Run before
+ * a report, and before a clean so that it takes these too.
+ *
+ * Only the two directories this workspace writes, not the whole of `dir`:
+ * cargo llvm-cov's is also its target directory.
+ */
+export const flattenProfiles = async (dir: string): Promise<void> => {
+  for (const sub of PROFILE_SUBDIRS) {
+    const from = join(dir, sub);
+    for (const path of await rawProfiles(from)) {
+      const name = path.slice(from.length + 1).replaceAll("/", "-");
+      await rename(path, join(dir, `${sub}-${name}`));
+    }
+    await rm(from, { recursive: true, force: true });
+  }
+};
+
+/**
+ * `profiles`, found under `dir`, split into the end-to-end tests' and the
+ * rest's, which are the focused tests'.
+ */
+export const splitProfiles = (
+  dir: string,
+  profiles: readonly string[],
+): { focused: string[]; e2e: string[] } => {
+  const e2e = `${join(dir, E2E_PROFILES)}/`;
+  return {
+    focused: profiles.filter((p) => !p.startsWith(e2e)),
+    e2e: profiles.filter((p) => p.startsWith(e2e)),
+  };
 };

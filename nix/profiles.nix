@@ -209,6 +209,11 @@ let
     # section they guard (e.g. the EAL interrupt thread's callback list) reports as a race.
     # This switches them to the __atomic builtins TSan instruments.
     "-DRTE_FORCE_INTRINSICS"
+    # The same for DPDK's ring and lock-free stack: their x86 versions order memory with
+    # compiler barriers alone, leaning on x86's strong ordering, which TSan cannot see, so a
+    # ring handoff between threads reports as a race. This selects their C11 versions, built
+    # on acquire and release atomics, which DPDK also uses on Arm and with MSVC.
+    "-DRTE_USE_C11_MEM_MODEL"
   ];
   sanitize.thread.NIX_CXXFLAGS_COMPILE = sanitize.thread.NIX_CFLAGS_COMPILE;
   sanitize.thread.NIX_CFLAGS_LINK = sanitize.thread.NIX_CFLAGS_COMPILE ++ [
@@ -289,6 +294,9 @@ let
   instrument.fuzz.NIX_CFLAGS_LINK = [ ];
   instrument.fuzz.RUSTFLAGS = [
     "--cfg=fuzzing"
+    # Bolero uses its random engine with `fuzzing` alone. This flag
+    # selects libFuzzer and tells Bolero to build its vendored copy.
+    "--cfg=fuzzing_libfuzzer"
     "-Cpasses=sancov-module"
     "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
     "-Cllvm-args=-sanitizer-coverage-level=4"
@@ -349,9 +357,9 @@ let
       secure
     ];
     # The test profile: optimized, with Rust's debug assertions and overflow checks (see
-    # `[profile.checked]` in `Cargo.toml`), and without LTO. Coverage, the sanitizers, shuttle and
-    # loom build with it, and an instrumented ThinLTO link of the whole program is the heaviest
-    # thing CI builds: `coverage/checked` kept losing its 20 GiB runner (see `lto_cores` in
+    # `[profile.checked]` in `Cargo.toml`), and without LTO. The sanitizers, shuttle and loom
+    # build with it, and an instrumented ThinLTO link of the whole program is the heaviest thing
+    # CI builds: coverage at this profile kept losing its 20 GiB runner (see `lto_cores` in
     # `ci.just`). The binaries run somewhat slower without cross-crate inlining, so tests on a time
     # budget explore a little less. `release` still builds and tests the ThinLTO binary we ship.
     # CFI requires LTO, so a CFI build has to use `release`.

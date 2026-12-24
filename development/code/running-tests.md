@@ -131,8 +131,35 @@ and `checked` gives the same optimization while keeping them.
 Reports are written to `./target/coverage`:
 
 - `lcov.info` — repository-relative LCOV report
+- `lcov.focused.info`, `lcov.e2e.info` — the same, for the focused and the
+  [end-to-end tests](#end-to-end-tests) alone
 - `html/index.html` — browsable report with branch counts
-- `coverage.profdata` — merged LLVM profile
+- `coverage.profdata` — merged LLVM profile, and `coverage.<set>.profdata` for
+  each set
+
+Both count what VM tests run in their container and guest, not only on the
+host: n-vm gives each VM test a writable share for its coverage profiles,
+beside the host's, whenever `LLVM_PROFILE_FILE` is set.
+
+### End-to-end tests
+
+A few tests drive as much of the system as they can, typically by applying
+generated configurations to a whole pipeline under traffic: the packet
+processor's fuzz harness, mgmt's sample-configuration tests, and acl-filter's
+`end_to_end` module. `.config/nextest.toml` lists them, as the filter of the
+`corpus-replay-e2e` wrapper.
+
+They are valuable, but they cannot be deep: they spread a budget across the
+whole system. So what they reach is not a reason to skip a focused test.
+Coverage keeps the two apart. CI uploads each set to Codecov under its own
+flag, `focused` and `e2e`, beside the profile's flag, which shows the two
+together. A gap in `focused` wants a focused test; a gap in `e2e` says
+something about the end-to-end harness and its generators.
+
+The list is by intent, not by mechanism. A test is not end-to-end because it
+runs in a VM, which is a harness detail, or because it builds a pipeline, which
+many focused tests do. To add one, extend the filter and say why in the PR.
+`just coverage` reports the two together.
 
 The first run requires a full instrumented build. Reports include workspace
 sources only; host proc-macro crates and crates that produce no standalone code
@@ -156,7 +183,6 @@ Packet-processor coverage checks request fixed sample sizes with `.with_iteratio
 
 `BOLERO_RANDOM_TEST_TIME_MS` overrides the duration but retains iteration limits.
 Sanitized, emulated and feature-gated runs default to a four-second cap.
-CI also sets this cap for deep runs (push, merge queue, manual dispatch, `ci:+merge-ready` or `ci:+fuzz`).
 To set a longer time cap locally:
 
 ```bash
@@ -167,6 +193,28 @@ Incomplete samples may skip coverage assertions only when a valid time cap or a 
 `BOLERO_RANDOM_ITERATIONS` override is configured.
 Without either override, missing coverage fails even if generation rejected inputs.
 Full samples always enforce coverage.
+
+### Replaying fuzz corpora
+
+`just test`, `just test-each`, `just coverage` and `just coverage-archive` replay the corpus a fuzz campaign
+kept for each property, from `.fuzz-corpus/tests.all` if there is one (set
+`FUZZ_REPLAY_ROOT` to another campaign, which must exist, or to an empty string to replay none). nextest's wrapper, `bolero-campaign
+replay`, points Bolero at the property's `corpus` directory through `BOLERO_CORPUS_DIRS`.
+
+By default replay takes at most half of the property's own budget: a property that asks
+for 64 iterations runs 64 inputs, up to 32 of them shuffled from its corpus, and a
+time-capped one replays only during the first half of its time. A run costs what it did
+without the corpus, generated inputs keep the other half, and successive runs work through
+a corpus larger than one budget. `just coverage-archive` sets `BOLERO_CORPUS_REPLAY=all`,
+which replays every input without a time limit.
+
+A fuzz corpus is chosen for coverage, not drawn from the generator's distribution, so
+statistics about a generator, such as the rates the generator-health checks assert, should
+count only generated inputs: `bolero::current_context()` names the file a replayed input
+came from.
+
+In CI the `test`, `sanitize` and `coverage` jobs restore the corpus that the nightly
+campaign on `main` saved.
 
 Using [libfuzzer](https://llvm.org/docs/LibFuzzer.html) or [afl](https://github.com/AFLplusplus/AFLplusplus) can
 change this.
@@ -201,6 +249,114 @@ just fuzz 'some::module::tests::some_property' 10min -p some-package -j 60
 
 Each worker then writes a `fuzz-<n>.log` into the directory you ran from, rather than into
 the corpus directory. Those are gitignored too, and are only worth reading when a run reports a crash.
+
+### Fuzz a Nix test archive
+
+Use `just fuzz-archive` to fuzz the workspace, one package or a selection of tests.
+Nix builds the archive with `instrument=fuzz` so libFuzzer gets coverage feedback
+from Rust and native dependencies such as DPDK.
+
+```shell
+just fuzz-archive                 # Whole workspace, 60 seconds per property
+just fuzz-archive nat 10m         # One package, 10 minutes per property
+just fuzz-archive nat 10m -E 'test(~masquerade)'
+```
+
+Bolero exits the process when libFuzzer finishes. Nextest runs each test in its
+own process. Use nextest for parallelism. libFuzzer's `-jobs` and `-fork` restart
+the test binary without nextest's filter.
+
+> [!NOTE]
+> Use `just fuzz-archive` for fuzz archives. It checks the `instrumentation` file
+> beside the archive and supplies the `BOLERO_LIBFUZZER_ARGS` that each property
+> requires. Plain archives run Bolero in random mode.
+
+#### Time budgets
+
+The duration sets the libFuzzer budget for each property. Total runtime depends on
+parallelism, seed replay, VM startup and how many properties stop early.
+
+By default, libFuzzer stops once it has run at least 16,384 executions after seed
+replay and the execution count has doubled twice without a new edge. Adjust these
+thresholds with `fuzz_plateau_min_runs` and `fuzz_plateau_doublings`. Set
+`fuzz_plateau_doublings=0` to disable early stopping.
+
+To give new properties and those with previous findings more time, set
+`FUZZ_CALIBRATION` to an earlier run's `stats.jsonl`, or to a file that
+`bolero-campaign calibrate` keeps up to date over several runs. These properties get
+`fuzz_new_factor` times the base budget (4 by default). Without a calibration
+file, all properties get the base budget.
+
+Nextest allows each test ten minutes beyond the longest configured budget for
+seed replay and VM startup and shutdown, plus `FUZZ_MERGE_SECONDS` for the merge below. For VM tests with `CorpusPolicy::Fuzz`,
+n-vm mounts the corpus and artifact directories writable in the guest, and sets the
+VM deadline from the property's budget. Bolero writes its report to a directory of
+its own, from which n-vm moves it to `BOLERO_REPORT` when the run ends. The corpus
+merge runs in the guest as well. It reads the corpus it replaces
+as a seed directory: the guest sees the workspace read-only, and n-vm mounts one
+seed directory from outside it read-only too, so a `FUZZ_CORPUS_ROOT` or
+`FUZZ_REPLAY_ROOT` outside the workspace works. A test that reads two such
+directories is an error.
+
+#### Inputs and reports
+
+Each property reuses its own inputs under
+`.fuzz-corpus/<target>/<binary>/<test>/corpus`. This keeps slow properties from
+replaying other tests' inputs. The adjacent `artifacts` directory holds crash
+inputs; the summary lists them at its end. To replay one, run its test from an
+ordinary (not fuzzing) build with `BOLERO_CORPUS_DIRS` naming its directory by its
+absolute path (a test runs in its package's directory, and a directory it cannot
+find has no inputs) and `BOLERO_CORPUS_REPLAY=all`. Set `FUZZ_CORPUS_ROOT` to move the campaign files.
+
+libFuzzer keeps every input that ever added a feature, so a corpus carried over
+between campaigns only grows, and campaigns and test runs replay all of it. After a
+property passes, the fuzz profile's nextest wrapper (`bolero-campaign wrap`, from the
+Bolero fork the workspace pins) merges its corpus (libFuzzer's `-merge=1`) down to the
+smallest set of inputs with the same features, typically a third of it. A merge
+that fails or runs out of `FUZZ_MERGE_SECONDS` (600 by default) keeps the corpus as
+it was and leaves its output in `merge.log`; 0 skips the merge.
+
+The wrapper keeps its own record of each run in `record.json`: the property's names,
+its budget and why, how its process exited, and the merge's outcome (the counts
+before and after and the seconds it took, or why it kept the corpus).
+
+Bolero writes a report on each run to `report.json` (`BOLERO_REPORT`). It rewrites
+the report about once a second while the run goes on, and a last time, marked final,
+when libFuzzer's loop ends normally, on its budget or on a plateau. The wrapper also
+saves libFuzzer output in `stderr.log` and Bolero output in `stdout.log`. The recipe
+summarises each property in `stats.tsv` and `stats.jsonl` under `.fuzz-corpus/<target>`.
+Rows marked `earlier` are left from a previous campaign, for properties that this one
+did not reach.
+Run `just fuzz-stats [package]` (`bolero-campaign stats`) to regenerate them. Nextest writes its JUnit report
+to `target/nextest/fuzz/junit.xml`.
+
+Each row records the budget, execution rate, coverage growth, generator validity,
+corpus size, the corpus merge and peak memory. `source` says where the counters came
+from: the final report (`report`); for a run that crashed, timed out or ran out of
+memory, its last report (`checkpoint`); or nowhere (`none`), when a property left
+inputs but no report (its log is still in `stderr.log`). Only final reports
+carry a coverage verdict, judged on edges gained after seed replay by the rule that
+stops a run on a plateau:
+
+- `discovering` means coverage grew within the last doubling.
+- `plateaued` means the run met the minimum count and quiet period.
+- `inconclusive` covers the rest, such as a run too short to judge.
+
+Check `stopped_on_plateau` to see whether libFuzzer actually stopped early.
+The summary also flags runs that did not end (`unfinished`), runs without a report
+(`no-report`), runs whose seed replay took the whole
+budget (`replay-only`; libFuzzer's time limit includes the replay), slow runs, low
+generator validity, flat coverage and large late jumps. Coverage counters are shared
+across threads, so a late jump can come from a background task. The wrapper sets
+`RUST_TEST_THREADS=1` on the host and in guests to keep libtest's 60-second warning
+out of the counts.
+
+#### CI campaigns
+
+Add `ci:+fuzz/campaign` to a PR to run the `fuzz` job. It restores the shared
+corpus and calibration data, then uploads crash inputs and the JUnit report
+as `fuzz-findings`. The `fuzz.yml` workflow updates the caches only on `main`. See the
+[workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.
 
 ### Sanitizers
 

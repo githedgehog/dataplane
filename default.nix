@@ -66,6 +66,30 @@ let
   # runtime differently.  Doing it by difference also means a flag added to
   # `profiles.nix` later is handled without anyone remembering this exists.
   sanitizer-rustflags = lib.subtractLists profile-unsanitized'.RUSTFLAGS profile'.RUSTFLAGS;
+  # The flag table with neither sanitizers nor instrumentation, for
+  # `instrumentation-cflags` below.
+  profile-plain' = import ./nix/profiles.nix {
+    inherit
+      profile
+      cargo-features
+      host-arch
+      ;
+    sanitizers = [ ];
+    instrumentations = [ ];
+    inherit (platform') arch target-cpu;
+  };
+  # The C flags the selected sanitizers and instrumentations add, by difference
+  # like `sanitizer-rustflags`.  The sysroot's C libraries get them through
+  # `NIX_CFLAGS_COMPILE`; C that a crate's build script compiles (aws-lc, under
+  # aws-lc-sys) gets them through the `cc` crate's per-target `CFLAGS`, below.
+  # Only these flags, not the whole profile's: optimization and LTO for that C
+  # stay the crate's own choice.  Hand-written assembly, aws-lc's included,
+  # stays uninstrumented whatever the flags.
+  # Except that clang refuses CFI without LTO, which the subtraction drops as
+  # the profile's own.
+  instrumentation-cflags =
+    lib.subtractLists profile-plain'.NIX_CFLAGS_COMPILE profile'.NIX_CFLAGS_COMPILE
+    ++ lib.optional (builtins.elem "cfi" sanitizers) "-flto=thin";
   # Test archives run on the host (e.g. `cargo nextest run --archive-file`)
   # rather than in the nix build sandbox, so panics in fixtures must
   # unwind for cleanup (netns / caps) to run.  See `test-utils/src/lib.rs`.
@@ -228,6 +252,7 @@ let
     ++ (with pkgs.pkgsBuildBuild; [
       actionlint
       bash
+      bolero-campaign
       cargo-bolero
       cargo-deny
       cargo-depgraph
@@ -819,11 +844,19 @@ let
     && !(lib.hasPrefix ".github/" rel);
   # `.cargo/config.toml` names this script, so include it deliberately.
   shellFilter = p: _type: lib.hasSuffix ".sh" p;
-  # `cleanSource` does not read gitignore, so `results` needs excluding by hand
-  # or every developer who has built carries a private `src` hash.
+  # `cleanSource` does not read gitignore, so `results` and `.fuzz-corpus` need
+  # excluding by hand or every developer who has built or fuzzed carries a
+  # private `src` hash: the filter keeps directories, even with no file in them.
   outputsFilter =
     p: _type:
-    (p != "target") && (p != "sysroot") && (p != "devroot") && (p != "results") && (p != ".git");
+    !(builtins.elem p [
+      "target"
+      "sysroot"
+      "devroot"
+      "results"
+      ".fuzz-corpus"
+      ".git"
+    ]);
   # `builtins.path` and friends hand the filter an absolute path; the markdown
   # allowlist is written relative to the repository, so strip the root off.
   src-root = toString ./.;
@@ -933,6 +966,7 @@ let
       pkgs.stdenv'.targetPlatform.rust.rustcTarget;
   is-cross-compile = pkgs.stdenv'.buildPlatform.rust.rustcTarget != ctarget;
   cc = if is-cross-compile then "${ctarget}-clang" else "clang";
+  cxx = if is-cross-compile then "${ctarget}-clang++" else "clang++";
   strip = if is-cross-compile then "${ctarget}-strip" else "strip";
   # What rustc links with: the cross or native clang, behind nix/scripts/link-slots.sh, which bounds
   # how many links run at once where a build sets `LINK_SLOTS` (see `test-builder`) and is
@@ -1037,9 +1071,39 @@ let
       profile,
       cargo-nextest,
       hwloc,
+      libfuzzer-rt,
       llvmPackages',
       pkg-config,
     }:
+    let
+      # Bolero supplies libFuzzer for its own targets. Other instrumented test
+      # binaries need compiler-rt's libFuzzer archive for `__sanitizer_cov_*`.
+      #
+      # Nix's RPATH fixup skips binaries inside test archives. Link the C++
+      # runtime statically so nextest can list tests on the host. Keep the
+      # archives in dependency order (libFuzzer, libc++, libc++abi).
+      is-fuzz = builtins.elem "fuzz" instrumentations;
+      target-env = lib.replaceStrings [ "-" ] [ "_" ] rustc-target;
+      libfuzzer-rustflags =
+        if is-fuzz then
+          [
+            "-Clink-arg=${libfuzzer-rt}/lib/linux/libclang_rt.fuzzer_no_main-${platform'.arch}.a"
+            "-Clink-arg=${llvmPackages'.libcxx}/lib/libc++.a"
+            "-Clink-arg=${llvmPackages'.libcxx}/lib/libc++abi.a"
+          ]
+        else
+          [ ];
+      libfuzzer-env =
+        if is-fuzz then
+          {
+            # The Nix compiler wrapper overwrites CXX. The `cc` crate checks the
+            # target-specific setting first. Clear CXXSTDLIB to suppress -lstdc++.
+            "CXX_${target-env}" = "${pkgs.pkgsBuildHost.llvmPackages'.libcxxClang}/bin/${cxx}";
+            CXXSTDLIB = "";
+          }
+        else
+          { };
+    in
     (builder (
       {
         inherit
@@ -1098,10 +1162,25 @@ let
                   # must resolve this relative prefix from the workspace root.
                   "--remap-path-prefix==${src-prefix}"
                 ]
+                ++ libfuzzer-rustflags
               )
             else
               "";
-        };
+        }
+        // libfuzzer-env
+        # C that build scripts compile for the target (aws-lc, psm, ...) is
+        # built by our clang, like the sysroot, rather than by the stdenv's
+        # gcc, which also rejects some of `instrumentation-cflags`.  Underscored
+        # names, which both the `cc` crate and aws-lc-sys read, scoped to the
+        # target so that C a build script compiles for itself stays plain.
+        // lib.optionalAttrs (rustc-target != "wasm32-wasip1") (
+          {
+            "CC_${target-env}" = "${pkgs.pkgsBuildHost.llvmPackages'.clang}/bin/${cc}";
+          }
+          // lib.optionalAttrs (instrumentation-cflags != [ ]) {
+            "CFLAGS_${target-env}" = builtins.concatStringsSep " " instrumentation-cflags;
+          }
+        );
       }
       // args
     )).overrideAttrs
@@ -1501,6 +1580,14 @@ let
           + (
             if builtins.elem "coverage" instrumentations then
               "; echo -n '${src-prefix}' > $out/source-prefix"
+            else
+              ""
+          )
+          # Plain and fuzz archives share a filename. Mark only fuzz builds
+          # so the runner can identify them without changing other hashes.
+          + (
+            if builtins.elem "fuzz" instrumentations then
+              "; echo -n '${builtins.concatStringsSep "," instrumentations}' > $out/instrumentation"
             else
               ""
           );

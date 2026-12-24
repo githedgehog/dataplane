@@ -1,0 +1,44 @@
+# The scheduled fuzz campaign: the only one that saves the shared corpus and
+# statistics, and only on main.  Its steps are fuzz-campaign.yml's, which
+# dev.yml's labeled PR campaigns run too, without saving.
+#
+# Keep the schedule separate from dev.yml, where non-PR events enable
+# all jobs that use ci-gate.
+
+name: "fuzz.yml"
+
+on:
+  schedule:
+    # Sunday through Friday, 120 seconds per property.
+    - cron: "0 5 * * 0-5"
+    # Saturday, 240 seconds per property. Keep this cron expression
+    # in sync with the time condition below.
+    - cron: "0 9 * * 6"
+  workflow_dispatch:
+    inputs:
+      time:
+        type: "string"
+        description: "libFuzzer budget for each property (<n>[s|m|h])"
+        required: false
+        default: "120s"
+
+# Serialize campaigns so concurrent saves cannot lose one run's inputs.
+concurrency:
+  group: "${{ github.workflow }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: "read"
+
+jobs:
+  campaign:
+    name: "fuzz"
+    uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+    with:
+      # Scheduled runs have no time input.  Keep this cron expression in
+      # sync with the Saturday schedule above.
+      time: "${{ inputs.time || (github.event.schedule == '0 9 * * 6' && '240s') || '120s' }}"
+      save: true
+    secrets:
+      CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
+      CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"

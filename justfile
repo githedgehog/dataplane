@@ -49,8 +49,8 @@ sanitize := ""
 
 # Native runs use each property's duration or iteration count.
 # A time cap overrides `.with_test_time` and can truncate `.with_iterations`.
-# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime;
-# CI also requests this cap for deep runs. Explicit numeric values take precedence.
+# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime.
+# Explicit numeric values take precedence.
 # Empty or nonnumeric values select the defaults below.
 _bolero_test_time_ms := env("BOLERO_RANDOM_TEST_TIME_MS", "")
 export BOLERO_RANDOM_TEST_TIME_MS := if _bolero_test_time_ms =~ "^[0-9]+$" { _bolero_test_time_ms } else if sanitize != "" { "4000" } else if features != "" { "4000" } else if platform !~ "^x86-64" { "4000" } else { "" }
@@ -63,10 +63,32 @@ features := ""
 fuzz_max_input_length := env("FUZZ_MAX_INPUT_LENGTH", "65536")
 
 fuzz_corpus_root := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus")
+# The campaign whose corpora `test` and `coverage-archive` replay, through
+# nextest's corpus-replay wrapper (`bolero-campaign replay`). Set it empty to
+# replay none.
+_fuzz_replay_default := fuzz_corpus_root / "tests.all"
+fuzz_replay_root := env("FUZZ_REPLAY_ROOT", _fuzz_replay_default)
+# Absolute, since nextest runs each test in its package's directory.
+_replay_env := "BOLERO_CAMPAIGN_REPLAY_ROOT=" + quote(if fuzz_replay_root == "" { "" } else { absolute_path(fuzz_replay_root) })
 
 fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
 fuzz_len_control := env("FUZZ_LEN_CONTROL", "0")
+
+# After the minimum run count, stop when executions have doubled this many
+# times without a new edge. Set fuzz_plateau_doublings to 0 to disable early stopping.
+fuzz_plateau_doublings := env("FUZZ_PLATEAU_DOUBLINGS", "2")
+fuzz_plateau_min_runs := env("FUZZ_PLATEAU_MIN_RUNS", "16384")
+
+# Use a previous stats.jsonl to extend the budget for new properties
+# and those with prior findings.
+fuzz_calibration := env("FUZZ_CALIBRATION", "")
+fuzz_new_factor := env("FUZZ_NEW_FACTOR", "4")
+
+# After a campaign, each property's corpus is merged down to the inputs that
+# cover its features (bolero-campaign wrap). This bounds each merge; one
+# that runs out keeps the corpus as it was. 0 disables the merge.
+fuzz_merge_seconds := env("FUZZ_MERGE_SECONDS", "600")
 
 # whether to include default cargo features for this workspace (set to "false" to disable)
 default_features := "true"
@@ -220,9 +242,22 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     {{ _just_debuggable_ }}
     echo "pre flight checks pass"
 
+# The default campaign may not have run yet, but one asked for by name must be
+# there: replaying nothing would look the same as replaying it.
+[private]
+[script]
+_check-replay-root:
+    {{ _just_debuggable_ }}
+    root={{ quote(fuzz_replay_root) }}
+    if [[ -n "${root}" && "${root}" != {{ quote(_fuzz_replay_default) }} && ! -d "${root}" ]]; then
+      echo "error: fuzz_replay_root (FUZZ_REPLAY_ROOT) names no directory: ${root}" >&2
+      exit 1
+    fi
+
 # Run nextest on a package or the full suite. Extra arguments go to Nix.
-test package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+[positional-arguments]
+test package="tests.all" *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} {{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- "$@"
 
 # List the bolero targets `just fuzz` can run. Args go to `cargo bolero list`
 [script]
@@ -384,8 +419,9 @@ check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
 # Run each package's test archive with nextest. Pass extra arguments to Nix.
-test-each *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- {{ args }}
+[positional-arguments]
+test-each *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} {{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- "$@"
 
 [script]
 docs package="" *args: (build (if package == "" { "docs.all" } else { "docs.pkg." + package }) args)
@@ -670,9 +706,10 @@ doctest package="" *args: (build (if package == "" { "doctests.all" } else { "do
 
 # Run instrumented tests and report coverage. Args are forwarded to nextest; for example,
 # `just coverage -p dataplane-nat` scopes the run to this crate.
-coverage *args: _ts (setup-roots)
-    BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
-        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- {{ args }}
+[positional-arguments]
+coverage *args: _ts _check-replay-root (setup-roots)
+    {{ _replay_env }} BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
+        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- "$@"
 
 serve_host := "127.0.0.1"
 
@@ -744,8 +781,48 @@ duvet-summary *args: _ts
     {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # Run a test archive with coverage and write reports to target/coverage.
-coverage-archive package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+# Coverage replays every input of each property's fuzz corpus, not only the
+# ones that fit its iteration budget. A VM test declares none of that work, so
+# its guest gets a longer kill deadline: replaying 520 inputs instrumented and
+# unoptimised, mgmt's reconcile_fuzz took over four minutes, where the default
+# allows one. Overrunning it reports a passing test as a broken harness.
+[positional-arguments]
+coverage-archive package="tests.all" *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}" N_VM_OVERHEAD_SCALE="${N_VM_OVERHEAD_SCALE:-8}" \
+        {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
+
+# Nix instruments Rust and native dependencies such as DPDK. Nextest runs
+# each property in its own process because Bolero exits after fuzzing.
+# The time budget applies per property. Coverage can plateau sooner.
+[doc("Fuzz a whole Nix-built archive under libFuzzer. See development/code/running-tests.md")]
+[positional-arguments]
+fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/fuzz.ts {{ _ts_settings }} -- archive {{ _fuzz_args }} -- "$@"
+
+# The fuzz_* settings, for scripts/ts/bin/fuzz.ts.
+_fuzz_args := "--corpus-root=" + quote(fuzz_corpus_root) \
+    + " --max-len=" + quote(fuzz_max_input_length) \
+    + " --len-control=" + quote(fuzz_len_control) \
+    + " --plateau-doublings=" + quote(fuzz_plateau_doublings) \
+    + " --plateau-min-runs=" + quote(fuzz_plateau_min_runs) \
+    + " --calibration=" + quote(fuzz_calibration) \
+    + " --new-factor=" + quote(fuzz_new_factor) \
+    + " --merge-seconds=" + quote(fuzz_merge_seconds)
+
+# CI's cache upkeep after a campaign (`ci::fuzz-prune`, `ci::fuzz-calibrate`).
+[private]
+fuzz-prune campaign:
+    @bolero-campaign prune {{ quote(campaign) }}
+
+[private]
+fuzz-calibrate campaign calibration:
+    @bolero-campaign calibrate {{ quote(campaign) }} {{ quote(calibration) }}
+
+# Regenerate the summary from the saved reports (bolero-campaign, from the
+# bolero fork, is on the dev shell's PATH).
+[doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
+fuzz-stats package="tests.all" *args:
+    bolero-campaign stats "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]

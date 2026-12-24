@@ -109,13 +109,13 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
             Err(e) => return Err(e),
         }
     }
-    mount_writable_shares();
+    mount_shares();
     debug!("all essential filesystems mounted successfully");
     Ok(())
 }
 
-/// Mounts each writable share over its read-only counterpart, when the
-/// container tier provided one.
+/// Mounts each share the container tier provided, over its read-only
+/// counterpart when there is one.
 ///
 /// The workspace itself arrives over the read-only virtiofs daemon, so this
 /// overmounts individual directories with shares from *writable* daemons.
@@ -124,19 +124,28 @@ pub fn mount_essential_filesystems() -> Result<(), MountError> {
 /// which is the point: a fuzz target is deliberately provoking misbehaviour
 /// and must not be able to damage the developer's source tree.
 ///
-/// There are two, with opposite lifetimes: a corpus is a cache that a run
-/// may deliberately start without, while a crash is a finding that must not
-/// be lost.  The engine puts them in unrelated trees for that reason, so one
-/// share cannot cover both.
+/// The corpus and crashes shares have opposite lifetimes: a corpus is a
+/// cache that a run may deliberately start without, while a crash is a
+/// finding that must not be lost.  The engine puts them in unrelated trees
+/// for that reason, so one share cannot cover both.  A third is for bolero's
+/// report, and holds nothing else.  A fourth, for a seed corpus the guest
+/// could not otherwise read, is served by a `--readonly` daemon and mounted
+/// read-only as well.
 ///
 /// Best-effort.  A test whose shares cannot be mounted still runs; it just
 /// cannot persist anything, which is far better than failing the run.
-fn mount_writable_shares() {
-    for (share, target) in crate::writable_mounts() {
+fn mount_shares() {
+    // Parents first: the corpus share may enclose the crashes directory, and a
+    // share mounted over another must come after it, or the later mount hides
+    // the earlier one.  Stable, so shares at the same depth keep
+    // `GUEST_SHARES` order.
+    let mut mounts: Vec<_> = crate::share_mounts().iter().collect();
+    mounts.sort_by_key(|(_, target)| Path::new(target).components().count());
+    for (share, target) in mounts {
         // Usually the mount point already exists, having come from the
-        // read-only workspace share.  A corpus directed outside the
-        // workspace -- `FUZZ_CORPUS_ROOT=/tmp/...` -- has no such
-        // counterpart, but lands on a writable tmpfs, so try to make one.
+        // read-only workspace share.  A share from outside the workspace has
+        // no such counterpart, so the host tier directs it under `/run`, a
+        // tmpfs, where one can be made.
         if !Path::new(target).is_dir() {
             let _ = std::fs::create_dir_all(target);
         }
@@ -149,20 +158,25 @@ fn mount_writable_shares() {
             continue;
         }
 
+        let (flags, access) = if share.writable {
+            (MsFlags::empty(), "read-write")
+        } else {
+            (MsFlags::MS_RDONLY, "read-only")
+        };
         debug!(
-            "mounting writable {role} share at {target}",
+            "mounting {role} share {access} at {target}",
             role = share.role
         );
         match nix::mount::mount(
             Some(share.tag),
             target.as_str(),
             Some("virtiofs"),
-            nix::mount::MsFlags::MS_NOSUID | nix::mount::MsFlags::MS_NODEV,
+            flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
             None::<&str>,
         ) {
             Ok(()) => debug!(
-                "{role} share mounted read-write at {target}",
-                role = share.role,
+                "{role} share mounted {access} at {target}",
+                role = share.role
             ),
             Err(e) => warn!(
                 "failed to mount {role} share at {target}: {e}",

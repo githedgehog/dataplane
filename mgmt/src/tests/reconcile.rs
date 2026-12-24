@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-use dataplane_mgmt as mgmt;
-
+use crate::vpc_manager::{RequiredInformationBase, RequiredInformationBaseBuilder, VpcManager};
 use caps::Capability;
 use clock::Duration;
 use concurrency::sync::Arc;
@@ -14,7 +13,6 @@ use interface_manager::interface::{
     MultiIndexVrfPropertiesSpecMap, MultiIndexVtepPropertiesSpecMap, TapDevice, VrfPropertiesSpec,
     VtepPropertiesSpec,
 };
-use mgmt::vpc_manager::{RequiredInformationBase, RequiredInformationBaseBuilder, VpcManager};
 use net::eth::ethtype::EthType;
 use net::interface::{AdminState, InterfaceName, InterfaceProperties};
 use net::vxlan::Vxlan;
