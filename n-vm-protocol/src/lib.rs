@@ -775,16 +775,16 @@ pub const ENV_CORPUS_MOUNT: &str = "N_VM_CORPUS_MOUNT";
 /// the crashes share is mounted.
 pub const ENV_CRASHES_MOUNT: &str = "N_VM_CRASHES_MOUNT";
 
-/// One writable window into the guest, described end to end.
+/// One window into the guest for files the host keeps, described end to end.
 ///
-/// The two shares differ only in *which host directory backs them*; every
+/// The shares differ only in *which host directory backs them*; every
 /// step between -- bind mount, daemon, tag, kernel command line, guest
 /// mount -- is identical.  Grouping the four constants that spell one share
-/// lets each tier iterate [`WRITABLE_SHARES`] instead of carrying a second
+/// lets each tier iterate [`GUEST_SHARES`] instead of carrying a second
 /// copy of the same five-line sequence, which is how the first share's
 /// pieces drifted apart in the first place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WritableShare {
+pub struct GuestShare {
     /// What this share is for, for logs and error messages.
     pub role: &'static str,
     /// virtiofs tag the guest mounts by.
@@ -806,7 +806,7 @@ pub struct WritableShare {
 }
 
 /// The share holding generated inputs.
-pub const CORPUS_SHARE: WritableShare = WritableShare {
+pub const CORPUS_SHARE: GuestShare = GuestShare {
     role: "corpus",
     tag: VIRTIOFS_CORPUS_TAG,
     container_path: CORPUS_SHARE_PATH,
@@ -816,7 +816,7 @@ pub const CORPUS_SHARE: WritableShare = WritableShare {
 };
 
 /// The share holding crash artifacts.
-pub const CRASHES_SHARE: WritableShare = WritableShare {
+pub const CRASHES_SHARE: GuestShare = GuestShare {
     role: "crashes",
     tag: VIRTIOFS_CRASHES_TAG,
     container_path: CRASHES_SHARE_PATH,
@@ -825,12 +825,12 @@ pub const CRASHES_SHARE: WritableShare = WritableShare {
     env_key: ENV_CRASHES_MOUNT,
 };
 
-/// Every writable window a guest can be given, in a fixed order.
+/// Every window a guest can be given, in a fixed order.
 ///
 /// Fixed and small on purpose: each entry costs a daemon, a socket and a
 /// pre-created mount point, so this is a closed set rather than something
 /// a test can extend.
-pub const WRITABLE_SHARES: [WritableShare; 2] = [CORPUS_SHARE, CRASHES_SHARE];
+pub const GUEST_SHARES: [GuestShare; 2] = [CORPUS_SHARE, CRASHES_SHARE];
 
 /// Well-known directory inside the VM guest where the test binary
 /// directory is mounted.
@@ -1459,6 +1459,26 @@ mod fuzz_dirs_tests {
         let dirs = fuzz_dirs("/corpus /seed-a /seed-b -artifact_prefix=/crashes/");
         assert_eq!(dirs.corpus, Some("/corpus"));
         assert_eq!(dirs.crashes, Some("/crashes"));
+    }
+
+    /// Every share is its own window: no two share a tag, socket, container
+    /// path, command-line key or environment variable.
+    #[test]
+    fn guest_shares_are_distinct() {
+        let fields: [fn(&GuestShare) -> &str; 6] = [
+            |s| s.role,
+            |s| s.tag,
+            |s| s.container_path,
+            |s| s.socket_path,
+            |s| s.cmdline_key,
+            |s| s.env_key,
+        ];
+        for field in fields {
+            let mut seen: Vec<&str> = GUEST_SHARES.iter().map(field).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), GUEST_SHARES.len());
+        }
     }
 
     /// One directory, not two shares over it.
