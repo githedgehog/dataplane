@@ -294,6 +294,9 @@ let
   instrument.fuzz.NIX_CFLAGS_LINK = [ ];
   instrument.fuzz.RUSTFLAGS = [
     "--cfg=fuzzing"
+    # Bolero uses its random engine with `fuzzing` alone. This flag
+    # selects libFuzzer and tells Bolero to build its vendored copy.
+    "--cfg=fuzzing_libfuzzer"
     "-Cpasses=sancov-module"
     "-Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
     "-Cllvm-args=-sanitizer-coverage-level=4"
