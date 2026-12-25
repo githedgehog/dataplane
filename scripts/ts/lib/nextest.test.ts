@@ -15,10 +15,12 @@ import {
   extractedBinaries,
   needsGateway,
   onlyArchive,
+  prepareTests,
   testRootsEnv,
   testTarget,
 } from "./nextest.ts";
 import { arbitrarySettings } from "./settings.arbitrary.ts";
+import { SettingsError } from "./settings.ts";
 
 test("tests.all is its own target; a package's is under tests.pkg", () => {
   assert.equal(testTarget("tests.all"), "tests.all");
@@ -101,4 +103,16 @@ test("the model filters are those the justfile derives from loom and shuttle", a
     ["loom", "shuttle"].map((features) => evaluate({ features }, "filter")),
   );
   assert.deepEqual(new Set(derived), MODEL_FILTERS);
+});
+
+test("a fuzz build is refused before anything is built", async () => {
+  await fc.assert(
+    fc.asyncProperty(arbitrarySettings, async (any) => {
+      const settings = { ...any, instrument: ["fuzz" as const] };
+      await assert.rejects(
+        prepareTests({ settings, target: "tests.all", nixArgs: [] }),
+        SettingsError,
+      );
+    }),
+  );
 });

@@ -12,7 +12,7 @@ import { fatal } from "./main.ts";
 import { nixBuildOutputs } from "./nix.ts";
 import { exportScratchRoots } from "./roots.ts";
 import { $, REPO } from "./run.ts";
-import type { Settings } from "./settings.ts";
+import { type Settings, SettingsError } from "./settings.ts";
 import { shellWords } from "./words.ts";
 
 /** The default.nix attribute holding the test archive for `pkg`. */
@@ -142,6 +142,12 @@ export interface PreparedTests {
  */
 export const prepareTests = async (run: TestRun): Promise<PreparedTests> => {
   const { settings, target, nixArgs } = run;
+  if (settings.instrument.includes("fuzz")) {
+    // Its tests need the engine's arguments, which only a campaign gives them.
+    throw new SettingsError(
+      "instrument=fuzz builds tests that only `just fuzz-archive` can run",
+    );
+  }
   const outputs = await nixBuildOutputs(settings, target, {
     extra: nixArgs,
   });
