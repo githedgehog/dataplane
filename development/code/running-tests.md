@@ -309,6 +309,29 @@ The summary also flags runs that did not end (`unfinished`), runs without a repo
 low generator validity, flat coverage and large late jumps. Threads share the coverage
 counters, so a late jump can come from a background task.
 
+### Replay corpora in ordinary test runs
+
+`just test`, `just test-each`, `just coverage` and `just coverage-archive` give each
+property the corpus that a whole-workspace campaign kept for it, in
+`.fuzz-corpus/tests.all`. To replay another campaign, such as `.fuzz-corpus/tests.pkg.nat`
+from `just fuzz-archive nat`, name its directory in `FUZZ_REPLAY_ROOT`. To replay none, set
+`FUZZ_REPLAY_ROOT` to an empty string.
+
+Replay takes at most half of a property's budget, so a run takes about as long as it would
+without a corpus. A property that asks for 64 iterations runs up to 32 inputs from its
+corpus and generates the rest, and one with a time limit replays only during the first
+half of it. The inputs are picked at random, so repeated runs get through a corpus that is
+larger than one budget.
+
+A campaign keeps inputs for the coverage they add, so a corpus does not follow the
+generator's distribution. Tests that check statistics about a generator should count only
+generated inputs: `bolero::current_context()` names the file that a replayed input came
+from.
+
+Nextest does this through a wrapper, `bolero-campaign replay`, so `cargo nextest run` needs
+the dev shell. It replays nothing unless `BOLERO_CAMPAIGN_REPLAY_ROOT` names a campaign's
+directory by its absolute path.
+
 ### Sanitizers
 
 `cargo bolero` builds with the `checked` profile and links [AddressSanitizer] unless told otherwise, so
