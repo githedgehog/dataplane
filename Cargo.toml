@@ -332,7 +332,7 @@ lto = false
 # ethtool2) are named by branch in the forks' manifests, and Cargo refuses a `[patch]` to the same repository, so
 # `cargo update` can still move those. Fixing that takes `rev` in the forks.
 [workspace.metadata.git-branches]
-bolero = "hh/v0.14.0"
+bolero = "hh/master"
 devlink = "main"
 dplane-rpc = "hh-master-10.7"
 ethtool2 = "main"
@@ -604,16 +604,17 @@ wasm = false # miss
 left-right = { git = "https://github.com/githedgehog/left-right.git", rev = "8e8d1eaef4f22220ac115e551541967c706b361f" }
 # The githedgehog fork of bolero, road-tested here before any of it goes upstream: the
 # honggfuzz re-vendor and fixes, afl fixes, and the libafl engine. 0.14.0 is not published.
-# Follows hh/v0.14.0 (see `[workspace.metadata.git-branches]`); all nine `rev`s move together.
-bolero = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-afl = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-engine = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-generator = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-kani = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
-bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "444c8b957d17b610ce0b56b1492e5f234a4df53d" }
+# Follows hh/master (see `[workspace.metadata.git-branches]`), at a commit tagged there: now
+# v0.14.0-hh.2. All nine `rev`s move together.
+bolero = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-afl = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-engine = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-generator = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-generator-derive = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-honggfuzz = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-kani = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-libafl = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
+bolero-libfuzzer = { git = "https://github.com/githedgehog/bolero.git", rev = "72f980e259c567cf04c7b1fe27a92c325ff6f121" }
 # pest pins psm = "=0.1.24", one release before upstream taught psm's build script to skip
 # its assembly under Miri (rust-lang/stacker@4045bf9). Without that, cross-target Miri
 # runs try to assemble the target's .s file with the host toolchain. The psm-0.1.24-miri
