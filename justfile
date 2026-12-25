@@ -236,8 +236,9 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     echo "pre flight checks pass"
 
 # Run nextest on a package or the full suite. Extra arguments go to Nix.
+[positional-arguments]
 test package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- "$@"
 
 # List the bolero targets `just fuzz` can run. Args go to `cargo bolero list`
 [script]
@@ -399,8 +400,9 @@ check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
 # Run each package's test archive with nextest. Pass extra arguments to Nix.
+[positional-arguments]
 test-each *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- {{ args }}
+    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- "$@"
 
 [script]
 docs package="" *args: (build (if package == "" { "docs.all" } else { "docs.pkg." + package }) args)
@@ -685,9 +687,10 @@ doctest package="" *args: (build (if package == "" { "doctests.all" } else { "do
 
 # Run instrumented tests and report coverage. Args are forwarded to nextest; for example,
 # `just coverage -p dataplane-nat` scopes the run to this crate.
+[positional-arguments]
 coverage *args: _ts (setup-roots)
     BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
-        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- {{ args }}
+        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- "$@"
 
 serve_host := "127.0.0.1"
 
@@ -759,8 +762,9 @@ duvet-summary *args: _ts
     {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # Run a test archive with coverage and write reports to target/coverage.
+[positional-arguments]
 coverage-archive package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
 
 # Nix instruments Rust and native dependencies such as DPDK. Nextest runs
 # each property in its own process because Bolero exits after fuzzing.
