@@ -126,6 +126,26 @@ fn guest_budget(vm_config: &config::VmConfig, engine_limit: Option<&str>) -> Dur
     declared.max(from_engine)
 }
 
+/// The host user who owns what a guest writes through a share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostOwner {
+    uid: u32,
+    gid: u32,
+}
+
+impl HostOwner {
+    /// The user who ran the test, as the host tier names them in
+    /// [`n_vm_protocol::ENV_HOST_UID`] and [`n_vm_protocol::ENV_HOST_GID`];
+    /// this process's own user if it does not.
+    fn from_env() -> Self {
+        let id = |name| std::env::var(name).ok().and_then(|v| v.parse().ok());
+        Self {
+            uid: id(n_vm_protocol::ENV_HOST_UID).unwrap_or_else(|| nix::unistd::getuid().as_raw()),
+            gid: id(n_vm_protocol::ENV_HOST_GID).unwrap_or_else(|| nix::unistd::getgid().as_raw()),
+        }
+    }
+}
+
 /// The complete argument list for a virtiofsd serving one share.
 ///
 /// A pure function of its inputs, matching the QEMU argument builders, so the
@@ -189,10 +209,8 @@ fn virtiofsd_args(
     socket: &str,
     writable: bool,
     cache_override: Option<&str>,
+    owner: HostOwner,
 ) -> Vec<String> {
-    let uid = nix::unistd::getuid().as_raw();
-    let gid = nix::unistd::getgid().as_raw();
-
     let mut args = vec!["--shared-dir".to_owned(), path.display().to_string()];
 
     if !writable {
@@ -218,8 +236,21 @@ fn virtiofsd_args(
         "--announce-submounts".to_owned(),
         "--sandbox=none".to_owned(),
         "--rlimit-nofile=0".to_owned(),
-        format!("--translate-uid=squash-host:0:{uid}:{MAX}", MAX = u32::MAX),
-        format!("--translate-gid=squash-host:0:{gid}:{MAX}", MAX = u32::MAX),
+        // The guest runs as root, and sees every host file as its own.
+        format!("--translate-uid=squash-host:0:0:{MAX}", MAX = u32::MAX),
+        format!("--translate-gid=squash-host:0:0:{MAX}", MAX = u32::MAX),
+        // Whatever the guest creates belongs on the host to the user who ran
+        // the test, not to this tier's root, so that they can delete it.
+        format!(
+            "--translate-uid=squash-guest:0:{uid}:{MAX}",
+            uid = owner.uid,
+            MAX = u32::MAX
+        ),
+        format!(
+            "--translate-gid=squash-guest:0:{gid}:{MAX}",
+            gid = owner.gid,
+            MAX = u32::MAX
+        ),
     ]);
 
     args
@@ -476,7 +507,7 @@ pub struct TestVmParams<'a> {
     pub accel: config::Accel,
     /// Dynamically-allocated vsock resources for this VM instance.
     pub vsock: VsockAllocation,
-    /// The writable shares this run has, and where the guest mounts them.
+    /// The fuzz target's shares this run has, and where the guest mounts them.
     ///
     /// Resolved once before launch rather than probed here, so that the
     /// devices the hypervisor is given and the daemons that back them come
@@ -546,8 +577,8 @@ pub struct TestVm<B: HypervisorBackend> {
     hypervisor: tokio::process::Child,
     /// The virtiofsd child process serving the read-only root share.
     virtiofsd: tokio::process::Child,
-    /// One virtiofsd child process per writable share, in
-    /// [`n_vm_protocol::WRITABLE_SHARES`] order.
+    /// One virtiofsd child process per share, in
+    /// [`n_vm_protocol::GUEST_SHARES`] order.
     ///
     /// Empty for an ordinary test.  Held only so that `kill_on_drop` tears
     /// the daemons down with the VM.
@@ -600,6 +631,7 @@ impl<B: HypervisorBackend> TestVm<B> {
                 socket,
                 writable,
                 cache_override.as_deref(),
+                HostOwner::from_env(),
             ))
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
@@ -656,7 +688,8 @@ impl<B: HypervisorBackend> TestVm<B> {
             return Err(err);
         }
 
-        // One writable daemon per share the host tier opened.  Driven by
+        // One daemon per share the host tier opened, writable or not as the
+        // share is: the seeds share is `--readonly` like the root.  Driven by
         // `params.shares` rather than by probing the filesystem again: the
         // hypervisor is about to be given exactly one device per entry, and
         // a device whose daemon is missing hangs the boot on a vhost-user
@@ -667,7 +700,7 @@ impl<B: HypervisorBackend> TestVm<B> {
                 active.share.container_path,
                 active.share.tag,
                 active.share.socket_path,
-                true,
+                active.share.writable,
             )
             .await?;
             if let Err(err) = wait_for_socket(active.share.socket_path).await {
@@ -714,7 +747,7 @@ impl<B: HypervisorBackend> TestVm<B> {
         let Self {
             hypervisor,
             virtiofsd,
-            // Dropped here, which kills the writable daemons now that the
+            // Dropped here, which kills the shares' daemons now that the
             // guest is finished with them.  Their output is not collected:
             // each serves a single directory and has no verdict to report.
             _share_virtiofsd,
@@ -1156,6 +1189,10 @@ mod tests {
             "/run/virtiofsd.sock",
             writable,
             cache,
+            HostOwner {
+                uid: 1000,
+                gid: 100,
+            },
         )
     }
 
@@ -1175,6 +1212,26 @@ mod tests {
              `virtiofsd_args`: {args:?}",
         );
         assert!(args.contains(&"--readonly".to_owned()), "{args:?}");
+    }
+
+    /// What the guest creates belongs to the host user who ran the test,
+    /// whatever uid the guest wrote it as, and not to the container tier's
+    /// root: a guest's report and corpus were left root-owned on the host,
+    /// where the user could not delete them.
+    #[test]
+    fn guest_files_belong_to_the_host_user() {
+        for writable in [true, false] {
+            let args = args(writable, None);
+            let max = u32::MAX;
+            for flag in [
+                format!("--translate-uid=squash-guest:0:1000:{max}"),
+                format!("--translate-gid=squash-guest:0:100:{max}"),
+                format!("--translate-uid=squash-host:0:0:{max}"),
+                format!("--translate-gid=squash-host:0:0:{max}"),
+            ] {
+                assert!(args.contains(&flag), "{flag} missing: {args:?}");
+            }
+        }
     }
 
     /// The writable corpus share keeps virtiofsd's default.
@@ -1238,50 +1295,43 @@ mod tests {
         assert_eq!(args[i + 1], "/share", "{args:?}");
     }
 
-    /// A socket path private to one test.
-    fn socket_path(name: &str) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("n-vm-{name}-{pid}.sock", pid = std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        path
-    }
-
-    /// A socket file nobody listens on, as left by a dropped listener.
+    /// An abstract socket address private to one test of one process.
     ///
-    /// A connect to it is refused, which is what a connect sees in the window
-    /// between a server's `bind(2)` and its `listen(2)`.
-    fn refusing_socket(path: &Path) {
-        drop(std::os::unix::net::UnixListener::bind(path).expect("bind"));
+    /// Abstract names leave no file behind, and nothing bound to one means
+    /// every connect to it is refused.  The name is shared by every process
+    /// in the network namespace, so the process id keeps two concurrent runs
+    /// of this test binary apart.
+    fn abstract_socket(test: &str) -> std::path::PathBuf {
+        format!("\0dataplane-n-vm/{test}/{pid}", pid = std::process::id()).into()
     }
 
-    /// A refused connection is retried, not reported: the socket file exists
-    /// before the server listens on it.
+    /// A refused connection is retried, not reported.
+    ///
+    /// The server binds only after its sleep, and this runtime runs on one
+    /// thread, so the first connects are refused however loaded the machine
+    /// is, and the server has bound long before the attempts run out.
     #[tokio::test]
     async fn connect_to_socket_retries_until_the_server_listens() {
-        let path = socket_path("listens-late");
-        refusing_socket(&path);
+        let address = abstract_socket("listens-late");
         let server = {
-            let path = path.clone();
+            let address = address.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(SOCKET_POLL_INTERVAL * 4).await;
-                std::fs::remove_file(&path).expect("unlink");
-                let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+                let listener = tokio::net::UnixListener::bind(&address).expect("bind");
                 listener.accept().await.expect("accept");
             })
         };
-        connect_to_socket(&path).await.expect("connect");
+        connect_to_socket(&address).await.expect("connect");
         server.await.expect("server");
-        let _ = std::fs::remove_file(&path);
     }
 
     /// A server that never listens is a timeout, not a hang.
     #[tokio::test]
     async fn connect_to_socket_times_out_on_a_server_that_never_listens() {
-        let path = socket_path("never-listens");
-        refusing_socket(&path);
-        let err = connect_to_socket(&path).await.expect_err("refused");
+        let err = connect_to_socket(abstract_socket("never-listens"))
+            .await
+            .expect_err("refused");
         assert!(matches!(err, VmError::SocketTimeout { .. }), "{err:?}");
-        let _ = std::fs::remove_file(&path);
     }
 }
 
