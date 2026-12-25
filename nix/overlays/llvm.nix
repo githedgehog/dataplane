@@ -102,4 +102,9 @@ in
     stdenv'
     ;
   llvmPackages' = prev."llvmPackages_${llvm-version}";
+  # Build compiler-rt's libFuzzer with the same C++ ABI as Bolero's.
+  # The default build uses libstdc++, but fuzz archives link libc++.
+  libfuzzer-rt = final.llvmPackages'.compiler-rt.override {
+    stdenv = final.llvmPackages'.libcxxStdenv;
+  };
 }
