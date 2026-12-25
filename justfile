@@ -780,10 +780,15 @@ duvet-summary *args: _ts
     {{ _just_debuggable_ }}
     {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-# Run a test archive with coverage and write reports to target/coverage.
+# Replays every input of each property's fuzz corpus, not only those that fit its
+# budget. n-vm cannot tell how long that takes, so VM tests get a longer deadline:
+# mgmt's reconcile_fuzz took over four minutes for 520 inputs, instrumented and
+# unoptimized, where the default allows one.
+[doc("Run a test archive with coverage and write reports to target/coverage")]
 [positional-arguments]
 coverage-archive package="tests.all" *args: _ts _check-replay-root (setup-roots)
-    @{{ _replay_env }} {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
+    @{{ _replay_env }} BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}" N_VM_OVERHEAD_SCALE="${N_VM_OVERHEAD_SCALE:-8}" \
+        {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
 
 # Nix instruments Rust and native dependencies such as DPDK. Nextest runs
 # each property in its own process because Bolero exits after fuzzing.
