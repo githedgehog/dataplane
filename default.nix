@@ -251,6 +251,7 @@ let
     ++ (with pkgs.pkgsBuildBuild; [
       actionlint
       bash
+      bolero-campaign
       cargo-bolero
       cargo-deny
       cargo-depgraph
