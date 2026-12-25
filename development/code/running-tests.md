@@ -321,7 +321,8 @@ Replay takes at most half of a property's budget, so a run takes about as long a
 without a corpus. A property that asks for 64 iterations runs up to 32 inputs from its
 corpus and generates the rest, and one with a time limit replays only during the first
 half of it. The inputs are picked at random, so repeated runs get through a corpus that is
-larger than one budget.
+larger than one budget. `just coverage-archive` replays every input instead, on top of
+the property's own budget. Set `BOLERO_CORPUS_REPLAY` to `all` or `sample` to choose.
 
 A campaign keeps inputs for the coverage they add, so a corpus does not follow the
 generator's distribution. Tests that check statistics about a generator should count only

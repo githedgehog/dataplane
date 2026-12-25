@@ -16,6 +16,7 @@ import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 
 import {
   checkSourcePrefix,
+  holds,
   mergeProfiles,
   objectArgs,
   rawProfiles,
@@ -44,13 +45,21 @@ await runMain("coverage-archive", async () => {
   }
   const target = testTarget(pkg);
 
+  const out = `${REPO}/target/coverage`;
+  // This clears `out` below.
+  const replayed = process.env["BOLERO_CAMPAIGN_REPLAY_ROOT"];
+  if (replayed && (await holds(out, replayed))) {
+    fatal(
+      `FUZZ_REPLAY_ROOT is in ${out}, which this run replaces: ${replayed}`,
+    );
+  }
+
   const [built] = await nixBuildOutputs(
     { ...settings, instrument: ["coverage"] },
     target,
   );
   const output = built ?? fatal(`${target} built nothing`);
 
-  const out = `${REPO}/target/coverage`;
   const profraw = `${out}/profraw`;
   const extract = `${out}/extract`;
   await rm(out, { recursive: true, force: true });

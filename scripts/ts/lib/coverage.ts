@@ -5,8 +5,16 @@
 // the raw profiles into lcov, HTML and a summary. And where `just coverage`'s
 // cargo llvm-cov leaves its raw profiles.
 
-import { readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import {
+  readdir,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 import * as z from "zod";
 
@@ -119,6 +127,19 @@ const profileFiles = async (dir: string): Promise<string[]> =>
   (await entriesUnder(dir))
     .filter((e) => e.isFile() && e.name.endsWith(".profraw"))
     .map((e) => join(e.parentPath, e.name));
+
+/** Whether `path` is `dir` or in it, however either is spelled. */
+export const holds = async (dir: string, path: string): Promise<boolean> => {
+  const real = (p: string) =>
+    realpath(p).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return undefined;
+      throw e;
+    });
+  const [outer, inner] = [await real(dir), await real(path)];
+  // What does not exist holds nothing, and nothing holds it.
+  if (outer === undefined || inner === undefined) return false;
+  return relative(outer, inner).split(sep)[0] !== "..";
+};
 
 /** Whether n-vm made the directory of the raw profile `path`, for one VM test. */
 const isVmTests = (path: string): boolean =>
