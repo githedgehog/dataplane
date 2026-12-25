@@ -1969,9 +1969,13 @@ pub mod contract {
                         panic!("generated expose was rejected: {expose} -- {e:?}")
                     });
                     assert!(validated.has_static_nat());
-                    seen += 1;
-                    if validated.ips().len() != validated.as_range_or_empty().len() {
-                        shapes_differed += 1;
+                    // A replayed fuzz corpus is chosen for coverage, not drawn from the
+                    // generator, so only generated inputs count toward the rate below.
+                    if bolero::current_context().is_none_or(|ctx| ctx.input.file.is_none()) {
+                        seen += 1;
+                        if validated.ips().len() != validated.as_range_or_empty().len() {
+                            shapes_differed += 1;
+                        }
                     }
                 });
             println!("{shapes_differed} of {seen} exposes had a different shape on each side");
