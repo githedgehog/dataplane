@@ -205,6 +205,106 @@ just fuzz 'some::module::tests::some_property' 10min -p some-package -j 60
 Each worker then writes a `fuzz-<n>.log` into the directory you ran from, rather than into
 the corpus directory. Those are gitignored too, and are only worth reading when a run reports a crash.
 
+### Fuzz a Nix test archive
+
+Use `just fuzz-archive` to fuzz the workspace, one package or a selection of tests.
+Nix builds the archive with `instrument=fuzz` so libFuzzer gets coverage feedback
+from Rust and native dependencies such as DPDK.
+
+```shell
+just fuzz-archive                 # Whole workspace, 60 seconds per property
+just fuzz-archive nat 10m         # One package, 10 minutes per property
+just fuzz-archive nat 10m -E 'test(~masquerade)'
+```
+
+Nextest runs each test in its own process, through a wrapper that configures the
+engine: `bolero-campaign wrap`, from the Bolero fork that the workspace pins. Use
+nextest for parallelism. libFuzzer's `-jobs` and `-fork` would relaunch the test
+binary outside nextest's control.
+
+> [!NOTE]
+> Run fuzz archives only with `just fuzz-archive`. A plain archive has the same name
+> but runs Bolero in random mode, so the recipe checks the `instrumentation` file
+> beside the archive.
+
+#### Time budgets
+
+The duration is the libFuzzer budget for each property. Total runtime depends on
+parallelism, seed replay, VM startup and how many properties stop early.
+
+By default, libFuzzer stops once it has run at least 16,384 executions after seed
+replay and the execution count has doubled twice without a new edge. Adjust these
+thresholds with `FUZZ_PLATEAU_MIN_RUNS` and `FUZZ_PLATEAU_DOUBLINGS`. Set
+`FUZZ_PLATEAU_DOUBLINGS=0` to disable early stopping.
+
+To give new properties and those with previous findings more time, set
+`FUZZ_CALIBRATION` to an earlier run's `stats.jsonl`, or to a file that
+`bolero-campaign calibrate` keeps up to date over several runs. These properties get
+`FUZZ_NEW_FACTOR` times the base budget (4 by default). Without a calibration
+file, all properties get the base budget.
+
+libFuzzer reports an input as a hang once it has run for four to six minutes.
+Nextest stops a test ten minutes after the longest configured budget, plus
+`FUZZ_MERGE_SECONDS` for the merge described below.
+
+#### Inputs
+
+Each property keeps its own files in `.fuzz-corpus/<target>/<binary>/<test>/`. Set
+`FUZZ_CORPUS_ROOT` to move them.
+
+- `corpus/` holds the inputs that later campaigns start from.
+- `artifacts/` holds inputs that crashed, hung or ran out of memory. The summary lists
+  them at its end.
+
+libFuzzer keeps every input that ever added coverage, and each campaign replays the
+whole corpus before it fuzzes. After a property passes, the wrapper therefore merges
+its corpus down to a smaller set of inputs with the same coverage. If the merge fails,
+finds a failing input or runs out of `FUZZ_MERGE_SECONDS` (600 by default), the wrapper
+keeps the corpus as it was and leaves the output in `merge.log`. Set
+`FUZZ_MERGE_SECONDS=0` to skip merging.
+
+To replay a failing input, run its test from an ordinary build. Name the directory by
+its absolute path, because a test runs in its package's directory:
+
+```shell
+BOLERO_CORPUS_DIRS="${PWD}/.fuzz-corpus/<target>/<binary>/<test>/artifacts" \
+  BOLERO_CORPUS_REPLAY=all just filter=<test> test <package>
+```
+
+In VM tests, n-vm mounts the corpus and artifact directories writable in the guest and
+sets the VM's deadline from the property's budget. Fuzzing and merging both run there.
+
+#### Reports
+
+The recipe summarises the campaign at its end, and writes a row per property to
+`stats.tsv` and `stats.jsonl` in `.fuzz-corpus/<target>`. Run `just fuzz-stats [package]`
+to regenerate them. Rows marked `earlier` belong to properties that this campaign did
+not reach. Nextest writes its JUnit report to `target/nextest/fuzz/junit.xml`.
+
+The files behind a row are in the property's directory:
+
+- `report.json` is Bolero's report. It is rewritten about once a second during the run,
+  and a last time, marked `"final": true`, when fuzzing ends normally.
+- `record.json` is the wrapper's record: the budget and the reason for it, the exit
+  status and the result of the merge.
+- `stdout.log` and `stderr.log` are the test's output. libFuzzer writes to `stderr.log`.
+
+The `source` column says where the counters came from: the final report (`report`), the
+last one of a run that crashed, hung or ran out of memory (`checkpoint`), or neither
+(`none`). Only a final report carries a coverage verdict. It considers edges gained
+after seed replay, by the rule that stops a run on a plateau:
+
+- `discovering` means coverage grew within the last doubling.
+- `plateaued` means the run met the minimum count and quiet period.
+- `inconclusive` covers the rest, such as a run too short to judge.
+
+`stopped_on_plateau` says whether libFuzzer actually stopped early.
+
+The summary also flags runs that did not end (`unfinished`), runs without a report
+(`no-report`), runs whose seed replay took the whole budget (`replay-only`), slow runs,
+low generator validity, flat coverage and large late jumps. Threads share the coverage
+counters, so a late jump can come from a background task.
+
 ### Sanitizers
 
 `cargo bolero` builds with the `checked` profile and links [AddressSanitizer] unless told otherwise, so

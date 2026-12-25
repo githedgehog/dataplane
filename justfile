@@ -68,6 +68,21 @@ fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
 fuzz_len_control := env("FUZZ_LEN_CONTROL", "0")
 
+# After the minimum run count, stop when executions have doubled this many
+# times without a new edge. Set fuzz_plateau_doublings to 0 to disable early stopping.
+fuzz_plateau_doublings := env("FUZZ_PLATEAU_DOUBLINGS", "2")
+fuzz_plateau_min_runs := env("FUZZ_PLATEAU_MIN_RUNS", "16384")
+
+# Use a previous stats.jsonl to extend the budget for new properties
+# and those with prior findings.
+fuzz_calibration := env("FUZZ_CALIBRATION", "")
+fuzz_new_factor := env("FUZZ_NEW_FACTOR", "4")
+
+# After a campaign, each property's corpus is merged down to the inputs that
+# cover its features (bolero-campaign wrap). This bounds each merge; one
+# that runs out keeps the corpus as it was. 0 disables the merge.
+fuzz_merge_seconds := env("FUZZ_MERGE_SECONDS", "600")
+
 # whether to include default cargo features for this workspace (set to "false" to disable)
 default_features := "true"
 
@@ -746,6 +761,30 @@ duvet-summary *args: _ts
 # Run a test archive with coverage and write reports to target/coverage.
 coverage-archive package="tests.all" *args: _ts (setup-roots)
     @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+
+# Nix instruments Rust and native dependencies such as DPDK. Nextest runs
+# each property in its own process because Bolero exits after fuzzing.
+# The time budget applies per property. Coverage can plateau sooner.
+[doc("Fuzz a whole Nix-built archive under libFuzzer. See development/code/running-tests.md")]
+[positional-arguments]
+fuzz-archive package="tests.all" time="60s" *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/fuzz.ts {{ _ts_settings }} -- archive {{ _fuzz_args }} -- "$@"
+
+# The fuzz_* settings, for scripts/ts/bin/fuzz.ts.
+_fuzz_args := "--corpus-root=" + quote(fuzz_corpus_root) \
+    + " --max-len=" + quote(fuzz_max_input_length) \
+    + " --len-control=" + quote(fuzz_len_control) \
+    + " --plateau-doublings=" + quote(fuzz_plateau_doublings) \
+    + " --plateau-min-runs=" + quote(fuzz_plateau_min_runs) \
+    + " --calibration=" + quote(fuzz_calibration) \
+    + " --new-factor=" + quote(fuzz_new_factor) \
+    + " --merge-seconds=" + quote(fuzz_merge_seconds)
+
+# Regenerate the summary from the saved reports (bolero-campaign, from the
+# bolero fork, is on the dev shell's PATH).
+[doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
+fuzz-stats package="tests.all" *args:
+    bolero-campaign stats "{{ fuzz_corpus_root }}/{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}" {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]
