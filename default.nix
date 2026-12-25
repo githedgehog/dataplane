@@ -309,6 +309,7 @@ let
       skopeo
       static-web-server
       typescript
+      util-linux # `just fuzz-archive` locks its corpora with flock
       valgrind
       wasmtime
       wget

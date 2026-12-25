@@ -64,8 +64,13 @@ test("the guest roots take default.nix's features and a fixed tag", async () => 
         assert.equal(args.get("tag"), "guest");
         // Everything else is the settings'.
         assert.deepEqual(
+          guest.instrument,
+          settings.instrument.filter((i) => i !== "fuzz"),
+        );
+        assert.deepEqual(
           {
             ...guest,
+            instrument: settings.instrument,
             features: settings.features,
             defaultFeatures: settings.defaultFeatures,
             tag: settings.tag,

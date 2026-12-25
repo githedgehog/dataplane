@@ -25,11 +25,18 @@ const GUEST_ROOTS: ReadonlySet<Root> = new Set(["testroot", "vmroot"]);
 /**
  * Toolchain builds need the selected features so the standard library uses
  * the right panic runtime for Loom and Shuttle. Guest crates lack those
- * features. A fixed guest tag avoids rebuilding the VM on every commit.
+ * features. A fixed guest tag avoids rebuilding the VM on every commit. And
+ * nothing fuzzes the guest's own programs, only the tests they run.
  */
 export const rootSettings = (settings: Settings, root: Root): Settings =>
   GUEST_ROOTS.has(root)
-    ? { ...settings, features: [], defaultFeatures: true, tag: "guest" }
+    ? {
+        ...settings,
+        instrument: settings.instrument.filter((i) => i !== "fuzz"),
+        features: [],
+        defaultFeatures: true,
+        tag: "guest",
+      }
     : settings;
 
 /** The roots a test container reads (see `exportScratchRoots`). */
