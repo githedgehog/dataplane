@@ -13,7 +13,7 @@ use lpm::prefix::Prefix;
 use crate::external::names::GroupName;
 use crate::external::overlay::acl::Acl;
 use crate::external::overlay::vpc::ValidatedVpcTable;
-use crate::external::overlay::vpcpeering::{ValidatedExpose, VpcManifest};
+use crate::external::overlay::vpcpeering::{ValidatedExpose, ValidatedManifest, VpcManifest};
 use crate::{ConfigError, ConfigResult};
 
 /// What a health probe checks
@@ -273,15 +273,27 @@ impl LoadBalancerTable {
             }
 
             // the client sees the presented address, the backend VPCs see the client
-            let side = |adv_prefixes| ValidatedLbPeering {
+            let side = |adv_prefixes, admission| ValidatedLbPeering {
                 name: peering.name.clone(),
                 gwgroup: peering.gwgroup.clone(),
                 adv_prefixes,
+                admission,
             };
-            resolved
-                .entry(client.clone())
-                .or_default()
-                .push(side(vec![Prefix::from(IpAddr::V4(address))]));
+            let admission = LbAdmission {
+                load_balancer: lb.name.clone(),
+                presented: address,
+                ports: lb
+                    .listeners
+                    .iter()
+                    .filter(|l| peering.listeners.is_empty() || peering.listeners.contains(&l.name))
+                    .map(|l| l.port)
+                    .collect(),
+                client: manifest.clone(),
+            };
+            resolved.entry(client.clone()).or_default().push(side(
+                vec![Prefix::from(IpAddr::V4(address))],
+                Some(admission),
+            ));
             let mut client_prefixes: Vec<Prefix> = manifest
                 .valexp()
                 .iter()
@@ -293,7 +305,7 @@ impl LoadBalancerTable {
                 resolved
                     .entry(backend_vpc.to_string())
                     .or_default()
-                    .push(side(client_prefixes.clone()));
+                    .push(side(client_prefixes.clone(), None));
             }
         }
         Ok(resolved)
@@ -326,6 +338,7 @@ pub struct ValidatedLbPeering {
     name: String,
     gwgroup: GroupName,
     adv_prefixes: Vec<Prefix>,
+    admission: Option<LbAdmission>,
 }
 
 impl ValidatedLbPeering {
@@ -343,6 +356,47 @@ impl ValidatedLbPeering {
     #[must_use]
     pub fn adv_prefixes(&self) -> &[Prefix] {
         &self.adv_prefixes
+    }
+
+    /// What the VPC is admitted to, if it is the client of the peering
+    #[must_use]
+    pub fn admission(&self) -> Option<&LbAdmission> {
+        self.admission.as_ref()
+    }
+}
+
+/// What a client may connect to: the listeners of a load balancer, at the address it sees it at
+#[derive(Clone, Debug, PartialEq)]
+pub struct LbAdmission {
+    load_balancer: String,
+    presented: Ipv4Addr,
+    ports: Vec<NonZero<u16>>,
+    client: ValidatedManifest,
+}
+
+impl LbAdmission {
+    /// The name of the load balancer
+    #[must_use]
+    pub fn load_balancer(&self) -> &str {
+        &self.load_balancer
+    }
+
+    /// The address the client sees the load balancer at
+    #[must_use]
+    pub fn presented(&self) -> Ipv4Addr {
+        self.presented
+    }
+
+    /// The ports of the listeners the client may reach
+    #[must_use]
+    pub fn ports(&self) -> &[NonZero<u16>] {
+        &self.ports
+    }
+
+    /// The client's exposes: the addresses that may connect
+    #[must_use]
+    pub fn client(&self) -> &ValidatedManifest {
+        &self.client
     }
 }
 
@@ -669,5 +723,12 @@ mod tests {
         assert_eq!(prefixes("vpc-a"), vec![Prefix::from("144.100.0.5/32")]);
         assert_eq!(prefixes("vpc-b"), vec![Prefix::from("10.0.1.0/24")]);
         assert!(!resolved.contains_key("vpc-c"));
+
+        // only the client is admitted, to the listeners it may reach
+        let admission = resolved["vpc-a"][0].admission().unwrap();
+        assert_eq!(admission.load_balancer(), "web");
+        assert_eq!(admission.presented(), Ipv4Addr::new(144, 100, 0, 5));
+        assert_eq!(admission.ports(), &[port(80)]);
+        assert!(resolved["vpc-b"][0].admission().is_none());
     }
 }

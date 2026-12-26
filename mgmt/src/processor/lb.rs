@@ -26,6 +26,11 @@ impl LbIds {
     pub(crate) fn get(&self, name: &str) -> Option<LbId> {
         self.0.get(name).copied()
     }
+
+    /// The ids, by name
+    pub(crate) fn as_map(&self) -> &BTreeMap<String, LbId> {
+        &self.0
+    }
 }
 
 /// No load-balancer id is left

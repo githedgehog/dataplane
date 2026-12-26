@@ -7,6 +7,8 @@ use concurrency::slot::Slot;
 use concurrency::sync::Arc;
 use config::ConfigError;
 use config::external::overlay::ValidatedOverlay;
+use net::packet::LbId;
+use std::collections::BTreeMap;
 
 mod display;
 mod tables;
@@ -17,17 +19,32 @@ use tables::PRODUCTION_BACKEND;
 pub use tables::{Destination, FlowFilterContext};
 pub(crate) use tables::{LookupInput, LookupResult, SourceGate};
 
+/// Without the ids of the load balancers: their clients are not admitted
 impl TryFrom<&ValidatedOverlay> for FlowFilterContext {
     type Error = ConfigError;
 
     fn try_from(overlay: &ValidatedOverlay) -> Result<Self, Self::Error> {
-        FlowFilterContext::build(overlay, PRODUCTION_BACKEND).map_err(ConfigError::FailureApply)
+        FlowFilterContext::new(overlay, &BTreeMap::new())
     }
 }
 
 impl FlowFilterContext {
+    /// Build the production context, admitting the clients of the load balancers with the ids
+    /// they have on this gateway
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::FailureApply`] if the classifier cannot be built.
+    pub fn new(
+        overlay: &ValidatedOverlay,
+        lb_ids: &BTreeMap<String, LbId>,
+    ) -> Result<Self, ConfigError> {
+        FlowFilterContext::build(overlay, lb_ids, PRODUCTION_BACKEND)
+            .map_err(ConfigError::FailureApply)
+    }
+
     /// Build a context using the reference backend, for tests that want the fast, EAL-free oracle
-    /// (production goes through `TryFrom`, which uses the rte_acl backend).
+    /// (production goes through `new`, which uses the rte_acl backend).
     #[cfg(test)]
     pub(crate) fn for_test(overlay: &ValidatedOverlay) -> Self {
         FlowFilterContext::reference(overlay)
@@ -38,7 +55,7 @@ impl FlowFilterContext {
     #[cfg(any(test, feature = "reference"))]
     #[must_use]
     pub fn reference(overlay: &ValidatedOverlay) -> Self {
-        FlowFilterContext::build(overlay, tables::Backend::Reference)
+        FlowFilterContext::build(overlay, &BTreeMap::new(), tables::Backend::Reference)
             .unwrap_or_else(|_| unreachable!("the reference backend's build is infallible"))
     }
 }

@@ -38,6 +38,7 @@ use acl::dpdk::lookup::{DpdkAclLookup, MAX_BATCH};
 use acl::dpdk::rule::{AclFieldChunks, RuleSpec};
 #[cfg(any(test, feature = "reference"))]
 use acl::reference::table::{RefRule, ReferenceTable};
+use config::external::loadbalancer::ValidatedLbPeering;
 use config::external::overlay::ValidatedOverlay;
 use config::external::overlay::acl::{AclAction, AclScope, ValidatedAcl};
 use dpdk::acl::{CategoryMask, Priority};
@@ -50,10 +51,10 @@ use match_action::{
 };
 use net::flows::FlowInfo;
 use net::ip::NextHeader;
-use net::packet::VpcDiscriminant;
+use net::packet::{LbId, VpcDiscriminant};
 use net::vxlan::Vni;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZero;
@@ -215,7 +216,7 @@ pub(super) struct LocalKey<I> {
     src_vni: Vni,
     #[exact]
     #[cli(column_name = "dst-vni")]
-    dst_vni: Vni,
+    dst_vni: VpcDiscriminant,
     #[prefix]
     #[cli(column_name = "source")]
     src_ip: I,
@@ -509,7 +510,7 @@ fn emit_local(
     v4: &mut Vec<NeutralRule<LocalKey<Ipv4Addr>, NatMode>>,
     v6: &mut Vec<NeutralRule<LocalKey<Ipv6Addr>, NatMode>>,
     src_vni: Vni,
-    dst_vni: Vni,
+    dst_vni: VpcDiscriminant,
     ip_range: Prefix,
     port_range: RangeSpec<KeyPort>,
     proto: MaskSpec<NextHeader>,
@@ -565,8 +566,9 @@ struct RuleSet {
 }
 
 impl RuleSet {
-    fn from_overlay(overlay: &ValidatedOverlay) -> Self {
+    fn from_overlay(overlay: &ValidatedOverlay, lb_ids: &BTreeMap<String, LbId>) -> Self {
         let mut rules = Self::default();
+        rules.add_load_balancers(overlay, lb_ids);
         for vpc in overlay.vpc_table().values() {
             let src_vni = vpc.vni();
             for peering in vpc.peerings() {
@@ -638,7 +640,7 @@ impl RuleSet {
                             &mut rules.local_v4,
                             &mut rules.local_v6,
                             src_vni,
-                            remote_vni,
+                            remote_vpcd,
                             prefix.prefix(),
                             prefix.into(),
                             proto,
@@ -652,7 +654,7 @@ impl RuleSet {
                         &mut rules.local_v4,
                         &mut rules.local_v6,
                         src_vni,
-                        remote_vni,
+                        remote_vpcd,
                         default_ip(),
                         PORT_RANGE_WILDCARD,
                         proto_mask(L4Protocol::Any),
@@ -663,6 +665,76 @@ impl RuleSet {
             }
         }
         rules
+    }
+}
+
+impl RuleSet {
+    /// Admit the clients of load balancers: TCP to the presented address and the port of each
+    /// listener a client may reach (stage 1), from the client's exposed prefixes (stage 2). The
+    /// destination is the load balancer: its stage picks the backend and the backend's VPC.
+    ///
+    /// A load balancer without an id in `lb_ids` gets no rules, so its clients are not admitted.
+    fn add_load_balancers(&mut self, overlay: &ValidatedOverlay, lb_ids: &BTreeMap<String, LbId>) {
+        let tcp = proto_mask(L4Protocol::Tcp);
+        for vpc in overlay.vpc_table().values() {
+            let src_vni = vpc.vni();
+            for admission in vpc
+                .lb_peerings()
+                .iter()
+                .filter_map(ValidatedLbPeering::admission)
+            {
+                let Some(id) = lb_ids.get(admission.load_balancer()) else {
+                    continue;
+                };
+                let dst_vpcd = VpcDiscriminant::LoadBalancer(*id);
+                let presented = Prefix::from(IpAddr::V4(admission.presented()));
+                for port in admission.ports() {
+                    let port = KeyPort::new(Some(*port));
+                    emit_remote(
+                        &mut self.remote_v4,
+                        &mut self.remote_v6,
+                        src_vni,
+                        GateVni::UNGATED,
+                        presented,
+                        RangeSpec::new(port, port),
+                        tcp,
+                        Verdict {
+                            nat_mode: None,
+                            dst_vpcd,
+                        },
+                    );
+                }
+                let client = admission.client();
+                for expose in client.valexp() {
+                    for prefix in expose.ips() {
+                        emit_local(
+                            &mut self.local_v4,
+                            &mut self.local_v6,
+                            src_vni,
+                            dst_vpcd,
+                            prefix.prefix(),
+                            prefix.into(),
+                            tcp,
+                            SourceGate::Ungated,
+                            None,
+                        );
+                    }
+                }
+                if client.has_default_expose() {
+                    emit_local(
+                        &mut self.local_v4,
+                        &mut self.local_v6,
+                        src_vni,
+                        dst_vpcd,
+                        Prefix::root_v4(),
+                        PORT_RANGE_WILDCARD,
+                        tcp,
+                        SourceGate::Ungated,
+                        None,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -765,8 +837,12 @@ impl FlowFilterContext {
     /// # Errors
     ///
     /// Returns the backend build error (only the `Dpdk` backend can fail; `Reference` is infallible).
-    pub(super) fn build(overlay: &ValidatedOverlay, backend: Backend) -> Result<Self, String> {
-        let rules = RuleSet::from_overlay(overlay);
+    pub(super) fn build(
+        overlay: &ValidatedOverlay,
+        lb_ids: &BTreeMap<String, LbId>,
+        backend: Backend,
+    ) -> Result<Self, String> {
+        let rules = RuleSet::from_overlay(overlay, lb_ids);
         Ok(Self {
             remote_v4: build_table(backend, "remote_v4", rules.remote_v4)?,
             local_v4: build_table(backend, "local_v4", rules.local_v4)?,
@@ -877,13 +953,10 @@ impl FlowFilterContext {
                 }) else {
                     return LookupResult::DestinationMiss;
                 };
-                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
-                    return LookupResult::SourceMiss(verdict.dst_vpcd);
-                };
                 match self.local_v4.lookup(&LocalKey {
                     proto,
                     src_vni,
-                    dst_vni: verdict_vni,
+                    dst_vni: verdict.dst_vpcd,
                     src_ip,
                     src_port,
                     gate,
@@ -904,13 +977,10 @@ impl FlowFilterContext {
                 }) else {
                     return LookupResult::DestinationMiss;
                 };
-                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
-                    return LookupResult::SourceMiss(verdict.dst_vpcd);
-                };
                 match self.local_v6.lookup(&LocalKey {
                     proto,
                     src_vni,
-                    dst_vni: verdict_vni,
+                    dst_vni: verdict.dst_vpcd,
                     src_ip,
                     src_port,
                     gate,
@@ -1025,14 +1095,10 @@ fn lookup_versioned<I: FixedSize + Copy>(
         for (pos, verdict) in verdicts.iter().enumerate() {
             if let Some(verdict) = verdict {
                 let q = &q_chunk[pos];
-                let Some(verdict_vni) = key_vni(verdict.dst_vpcd) else {
-                    out[i_chunk[pos]] = LookupResult::SourceMiss(verdict.dst_vpcd);
-                    continue;
-                };
                 local_keys.push(LocalKey {
                     proto: q.proto,
                     src_vni: q.src_vni,
-                    dst_vni: verdict_vni,
+                    dst_vni: verdict.dst_vpcd,
                     src_ip: q.src_ip,
                     src_port: q.src_port,
                     gate: q.gate,

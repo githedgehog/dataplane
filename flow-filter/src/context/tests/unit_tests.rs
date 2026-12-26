@@ -688,8 +688,11 @@ fn reference_and_dpdk_backends_agree() {
         ],
     );
 
-    let reference = FlowFilterContext::build(&ov, Backend::Reference).expect("reference build");
-    let dpdk = FlowFilterContext::build(&ov, Backend::Dpdk).expect("dpdk build");
+    let reference =
+        FlowFilterContext::build(&ov, &std::collections::BTreeMap::new(), Backend::Reference)
+            .expect("reference build");
+    let dpdk = FlowFilterContext::build(&ov, &std::collections::BTreeMap::new(), Backend::Dpdk)
+        .expect("dpdk build");
 
     // (src vni, src ip, dst ip, protocol, optional (src, dst) ports)
     type Probe = (
@@ -881,8 +884,11 @@ fn display_is_identical_across_backends() {
         )],
     );
 
-    let reference = FlowFilterContext::build(&ov, Backend::Reference).expect("reference build");
-    let dpdk = FlowFilterContext::build(&ov, Backend::Dpdk).expect("dpdk build");
+    let reference =
+        FlowFilterContext::build(&ov, &std::collections::BTreeMap::new(), Backend::Reference)
+            .expect("reference build");
+    let dpdk = FlowFilterContext::build(&ov, &std::collections::BTreeMap::new(), Backend::Dpdk)
+        .expect("dpdk build");
     assert_eq!(reference.to_string(), dpdk.to_string());
 
     // Assert cell values without pinning widths, which depend on every value in the table.

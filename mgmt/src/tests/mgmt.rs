@@ -1744,6 +1744,11 @@ mod lb_routing {
         sample_community_table, sample_device_config, sample_gw_groups, sample_underlay_config,
     };
     use crate::processor::confbuild::internal::build_internal_config;
+    use crate::processor::lb::{LbIdAllocator, LbIds};
+    use net::buffer::TestBuffer;
+    use net::packet::test_utils::build_test_tcp_ipv4_packet;
+    use net::packet::{DoneReason, Packet, VpcDiscriminant};
+    use pipeline::NetworkFunction;
 
     // "gw-group-1" holds gw1, gw2 and gw3: gw2 has rank 1, so its own community is 65000:801,
     // and 65000:800 is the one of a stateless (multipath) peering
@@ -1971,5 +1976,76 @@ mod lb_routing {
             community(&internal, "vpc-a", "10.0.2.0/24"),
             Some(Community::String("65000:800".to_string()))
         );
+    }
+
+    /// The flow filter of `config`, with the ids of its load balancers if `with_ids`
+    fn flow_filter(config: ExternalConfig, with_ids: bool) -> flow_filter::FlowFilter {
+        let validated = config.validate().unwrap();
+        let ids = if with_ids {
+            LbIdAllocator::default().assign(["web"]).unwrap()
+        } else {
+            LbIds::default()
+        };
+        let _eal = dpdk::test_support::start_eal();
+        let context =
+            flow_filter::FlowFilterContext::new(validated.external().overlay(), ids.as_map())
+                .unwrap();
+        let writer = flow_filter::FlowFilterContextWriter::new();
+        writer.store(context);
+        flow_filter::FlowFilter::new("flow-filter", writer.get_reader())
+    }
+
+    /// What the flow filter makes of a TCP SYN from vpc-a
+    fn admit(
+        filter: &mut flow_filter::FlowFilter,
+        src: &str,
+        dst: &str,
+        dst_port: u16,
+    ) -> Packet<TestBuffer> {
+        let mut packet = build_test_tcp_ipv4_packet(src, dst, 40000, dst_port);
+        packet.meta_mut().src_vpcd = Some(VpcDiscriminant::from_vni(VNI_A.try_into().unwrap()));
+        packet.meta_mut().set_overlay(true);
+        filter.process(std::iter::once(packet)).next().unwrap()
+    }
+
+    #[test]
+    fn a_client_is_admitted_to_the_load_balancer() {
+        let mut filter = flow_filter(config("gw2", lb_peering(None), false), true);
+        let packet = admit(&mut filter, "10.0.1.5", "144.100.0.5", 80);
+        assert!(!packet.is_done(), "{:?}", packet.get_done());
+        let id = LbIdAllocator::default()
+            .assign(["web"])
+            .unwrap()
+            .get("web")
+            .unwrap();
+        assert_eq!(
+            packet.meta().dst_vpcd,
+            Some(VpcDiscriminant::LoadBalancer(id))
+        );
+    }
+
+    #[test]
+    fn a_client_is_admitted_at_the_presented_address_only() {
+        let presented = Ipv4Addr::new(100, 64, 0, 1);
+        let mut filter = flow_filter(config("gw2", lb_peering(Some(presented)), false), true);
+        assert!(!admit(&mut filter, "10.0.1.5", "100.64.0.1", 80).is_done());
+        let vip = admit(&mut filter, "10.0.1.5", "144.100.0.5", 80);
+        assert_eq!(vip.get_done(), Some(DoneReason::Filtered));
+    }
+
+    #[test]
+    fn only_listeners_and_exposed_clients_are_admitted() {
+        let mut filter = flow_filter(config("gw2", lb_peering(None), false), true);
+        let other_port = admit(&mut filter, "10.0.1.5", "144.100.0.5", 81);
+        assert_eq!(other_port.get_done(), Some(DoneReason::Filtered));
+        let other_client = admit(&mut filter, "10.0.9.5", "144.100.0.5", 80);
+        assert_eq!(other_client.get_done(), Some(DoneReason::Filtered));
+    }
+
+    #[test]
+    fn a_load_balancer_without_an_id_admits_no_one() {
+        let mut filter = flow_filter(config("gw2", lb_peering(None), false), false);
+        let packet = admit(&mut filter, "10.0.1.5", "144.100.0.5", 80);
+        assert_eq!(packet.get_done(), Some(DoneReason::Filtered));
     }
 }

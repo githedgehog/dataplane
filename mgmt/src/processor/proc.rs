@@ -36,7 +36,7 @@ use nat::static_nat::setup::build_nat_configuration;
 use pipeline::PipelineData;
 
 use crate::processor::gwconfigdb::GwConfigDatabase;
-use crate::processor::lb::{LbIdAllocator, apply_lb_config};
+use crate::processor::lb::{LbIdAllocator, LbIds, apply_lb_config};
 use crate::processor::mgmt_client::{
     ConfigChannelRequest, ConfigClient, ConfigRequest, ConfigResponse,
 };
@@ -559,9 +559,10 @@ fn update_stats_vpc_mappings(
 
 fn apply_flow_filter_config(
     overlay: &ValidatedOverlay,
+    lb_ids: &LbIds,
     flow_filter_writer: &FlowFilterContextWriter,
 ) -> ConfigResult {
-    flow_filter_writer.store(FlowFilterContext::try_from(overlay)?);
+    flow_filter_writer.store(FlowFilterContext::new(overlay, lb_ids.as_map())?);
     debug!("Successfully updated flow-filter table");
     Ok(())
 }
@@ -750,7 +751,7 @@ impl ConfigProcessor {
             .map_err(|e| ConfigError::InvalidLoadBalancer(e.to_string()))?;
 
         /* apply flow-filter config */
-        apply_flow_filter_config(config.external().overlay(), flow_filter_writer)?;
+        apply_flow_filter_config(config.external().overlay(), &lb_ids, flow_filter_writer)?;
 
         /* apply ACL filter config */
         apply_acl_filter_config(overlay, aclfilterw)?;

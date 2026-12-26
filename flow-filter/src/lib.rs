@@ -324,6 +324,10 @@ impl FlowFilter {
             debug!("{nfi}: Outdated flow {flowkey} (static NAT requirement) will be invalidated.");
             return true;
         }
+        // The load balancer revalidates its flows against its own table.
+        if flow_summary.needs_load_balancing {
+            return false;
+        }
         // Without masquerade or port forwarding, we only keep flows that are still tracked.
         if !meta.requires_port_forwarding()
             && !meta.requires_masquerade()
@@ -412,6 +416,7 @@ struct FlowSummary {
     dst_vpcd: VpcDiscriminant,
     needs_masquerade: bool,
     needs_port_forwarding: bool,
+    needs_load_balancing: bool,
     needs_tracking: bool,
     flow_info: Arc<FlowInfo>,
 }
@@ -430,6 +435,7 @@ impl FlowSummary {
             dst_vpcd,
             needs_masquerade: locked_info.masquerade_data.is_some(),
             needs_port_forwarding: locked_info.port_fw_data.is_some(),
+            needs_load_balancing: locked_info.lb_data.is_some(),
             needs_tracking: locked_info.tracked_data.is_some()
                 || locked_info.static_nat_data.is_some(),
             flow_info: flow_info.clone(),

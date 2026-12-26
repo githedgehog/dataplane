@@ -242,9 +242,18 @@ fn dpdk_backend_matches_reference_on_generated_overlays() {
         .with_type::<(OverlaySpec, [ProbeSpec; 40])>()
         .for_each(|(overlay_spec, probe_specs)| {
             let built = overlay_spec.build();
-            let reference = FlowFilterContext::build(&built.overlay, Backend::Reference)
-                .expect("reference build");
-            let dpdk = FlowFilterContext::build(&built.overlay, Backend::Dpdk).expect("dpdk build");
+            let reference = FlowFilterContext::build(
+                &built.overlay,
+                &std::collections::BTreeMap::new(),
+                Backend::Reference,
+            )
+            .expect("reference build");
+            let dpdk = FlowFilterContext::build(
+                &built.overlay,
+                &std::collections::BTreeMap::new(),
+                Backend::Dpdk,
+            )
+            .expect("dpdk build");
 
             // Probes derived from the overlay's own structure route by construction. A full route
             // from random generation would be a rare random outcome (~1% of generated routes), and
@@ -352,8 +361,12 @@ fn batched_lookup_matches_single_lookup() {
         .with_type::<(OverlaySpec, [ProbeSpec; 40])>()
         .for_each(|(overlay_spec, probe_specs)| {
             let built = overlay_spec.build();
-            let tables = FlowFilterContext::build(&built.overlay, Backend::Reference)
-                .expect("reference build");
+            let tables = FlowFilterContext::build(
+                &built.overlay,
+                &std::collections::BTreeMap::new(),
+                Backend::Reference,
+            )
+            .expect("reference build");
 
             let probes: Vec<Probe> = built
                 .routing_probes
@@ -384,7 +397,7 @@ fn reference_lookup_matches_config_oracle() {
         .for_each(|(overlay_spec, probe_specs)| {
             let built = overlay_spec.build();
             let tables =
-                FlowFilterContext::build(&built.overlay, Backend::Reference).expect("reference build");
+                FlowFilterContext::build(&built.overlay, &std::collections::BTreeMap::new(), Backend::Reference).expect("reference build");
             let probes = built
                 .routing_probes
                 .iter()

@@ -8,6 +8,7 @@ use fixed_size::{FixedSize, MaskBits};
 use crate::ip::NextHeader;
 use crate::ipv4::UnicastIpv4Addr;
 use crate::ipv6::UnicastIpv6Addr;
+use crate::packet::VpcDiscriminant;
 use crate::tcp::{TcpFlags, TcpPort};
 use crate::udp::UdpPort;
 use crate::vxlan::Vni;
@@ -87,6 +88,20 @@ impl FixedSize for Vni {
     }
 }
 
+/// Four bytes, like [`Vni`]: a VPC keys on its VNI, a load balancer on its id with the top bit set.
+///
+/// VNIs take 24 bits and load-balancer ids 31, so a VPC and a load balancer never share a key.
+impl FixedSize for VpcDiscriminant {
+    const SIZE: usize = Vni::SIZE;
+    fn write_be(&self, out: &mut [u8]) {
+        match self {
+            VpcDiscriminant::VNI(vni) => vni.as_u32(),
+            VpcDiscriminant::LoadBalancer(id) => id.as_u32() | 1 << 31,
+        }
+        .write_be(out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::net::Ipv4Addr;
@@ -136,5 +151,22 @@ mod tests {
         let mut buf = [0u8; 4];
         Vni::new_checked(0x00AB_CDEF).unwrap().write_be(&mut buf);
         assert_eq!(buf, [0x00, 0xAB, 0xCD, 0xEF]);
+    }
+
+    #[test]
+    fn a_load_balancer_never_keys_like_a_vpc() {
+        use crate::packet::{LbId, VpcDiscriminant};
+
+        let key = |vpcd: VpcDiscriminant| {
+            let mut buf = [0u8; 4];
+            vpcd.write_be(&mut buf);
+            u32::from_be_bytes(buf)
+        };
+        let vni = Vni::new_checked(7).unwrap();
+        let lb = LbId::new_checked(7).unwrap();
+        assert_eq!(key(VpcDiscriminant::VNI(vni)), 7);
+        assert_eq!(key(VpcDiscriminant::LoadBalancer(lb)), 7 | 1 << 31);
+        let max = LbId::new_checked(LbId::MAX).unwrap();
+        assert_eq!(key(VpcDiscriminant::LoadBalancer(max)), u32::MAX);
     }
 }

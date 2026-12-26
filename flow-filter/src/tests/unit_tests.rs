@@ -1343,6 +1343,7 @@ fn invalidation_decision_matches_spec() {
                 },
                 needs_masquerade: case.flow_masquerade,
                 needs_port_forwarding: case.flow_port_forwarding,
+                needs_load_balancing: false,
                 needs_tracking: case.flow_tracking,
                 flow_info,
             });
