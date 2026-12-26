@@ -13,7 +13,7 @@ use lpm::prefix::Prefix;
 use crate::external::names::GroupName;
 use crate::external::overlay::acl::Acl;
 use crate::external::overlay::vpc::ValidatedVpcTable;
-use crate::external::overlay::vpcpeering::{ValidatedExpose, VpcExposeNatConfig, VpcManifest};
+use crate::external::overlay::vpcpeering::{ValidatedExpose, VpcManifest};
 use crate::{ConfigError, ConfigResult};
 
 /// What a health probe checks
@@ -254,14 +254,14 @@ impl LoadBalancerTable {
                     lb.name
                 )));
             }
+            // only the load balancer's address can be presented differently, never the client's
             let manifest = peering.client.validate()?;
-            if manifest.valexp().iter().any(|expose| {
-                matches!(
-                    expose.nat_config(),
-                    Some(VpcExposeNatConfig::Masquerade(_) | VpcExposeNatConfig::PortForwarding(_))
-                )
-            }) {
-                return Err(invalid(format!("client {client} can only use static NAT")));
+            if manifest
+                .valexp()
+                .iter()
+                .any(|expose| expose.nat_config().is_some())
+            {
+                return Err(invalid(format!("client {client} cannot use NAT")));
             }
 
             let address = peering.presented.unwrap_or(lb.vip);
@@ -625,10 +625,17 @@ mod tests {
             .unwrap()
             .as_range(v4("192.168.0.1/32"))
             .unwrap()]);
-        assert_invalid(
-            validate_peerings(vec![masquerade]),
-            "can only use static NAT",
-        );
+        assert_invalid(validate_peerings(vec![masquerade]), "cannot use NAT");
+
+        let mut static_nat = peering("p", "vpc-a", "web");
+        static_nat.client = VpcManifest::new("vpc-a");
+        static_nat.client.add_exposes([VpcExpose::empty()
+            .make_static_nat()
+            .unwrap()
+            .ip(v4("10.0.1.0/24"))
+            .as_range(v4("192.168.0.0/24"))
+            .unwrap()]);
+        assert_invalid(validate_peerings(vec![static_nat]), "cannot use NAT");
     }
 
     #[test]
