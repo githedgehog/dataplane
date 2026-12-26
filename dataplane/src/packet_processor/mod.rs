@@ -21,7 +21,7 @@ use rate_limit::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
-use lb::LbTableWriter;
+use lb::{LbTableReaderFactory, LbTableWriter, LoadBalancer};
 use nat::masquerade::{NatAllocatorReaderFactory, NatAllocatorWriter};
 use nat::portfw::{PortForwarder, PortFwTableReaderFactory, PortFwTableWriter};
 use nat::static_nat::NatTablesWriter;
@@ -85,6 +85,7 @@ pub(crate) struct PipelineIngredients {
     rate_limits: RateLimitReader<PeeringRules>,
     ingress: RateLimitReader<IngressRules>,
     portfw_factory: PortFwTableReaderFactory,
+    lb_factory: LbTableReaderFactory,
     stats_w: PacketStatsWriter,
     pkt_stats: Arc<PacketStats>,
     flow_table: Arc<FlowTable>,
@@ -168,6 +169,8 @@ impl PipelineIngredients {
             self.portfw_factory.handle(),
             flows.clone(),
         );
+        let load_balancer =
+            LoadBalancer::new("load-balancer", self.lb_factory.handle(), flows.clone());
 
         let flow_tracker = FlowTracker::new("flow-tracker", flows.clone());
         let flow_filter = FlowFilter::new("flow-filter", self.flow_filter_reader_factory.handle());
@@ -200,6 +203,9 @@ impl PipelineIngredients {
             // before NAT, where answering either end only takes swapping the addresses.
             .add_stage(syn_proxy)
             .add_stage(static_nat)
+            // After static NAT, which leaves load-balanced packets alone: the client is never
+            // translated, and the backend's VPC, which later stages need, is known from here on.
+            .add_stage(load_balancer)
             .add_stage(portfw)
             .add_stage(masquerade)
             .add_stage(flow_tracker)
@@ -336,6 +342,7 @@ pub(crate) fn start_router(
     let portfw_w = PortFwTableWriter::new();
     let portfw_factory = portfw_w.reader().factory();
     let lb_w = LbTableWriter::new();
+    let lb_factory = lb_w.reader_factory();
     let pdata = Arc::from(PipelineData::new(0));
     let pkt_stats = Arc::from(PacketStats::new());
     let capture = CaptureController::new();
@@ -392,6 +399,7 @@ pub(crate) fn start_router(
         rate_limits: rate_limits.reader(),
         ingress: ingress.reader(),
         portfw_factory,
+        lb_factory,
         stats_w,
         pkt_stats: pkt_stats.clone(),
         flow_table: flow_table.clone(),
