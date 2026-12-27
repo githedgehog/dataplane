@@ -57,6 +57,13 @@ in
   cargo-nextest = prev.cargo-nextest.override override-packages;
   just = prev.just.override override-packages;
   npins = prev.npins.override { inherit (override-packages) rustPlatform; };
+  # Cargo 1.100 changed the build script output directory layout.
+  # Remove this override once nixpkgs installs the Wasmtime C headers from the new location.
+  wasmtime = prev.wasmtime.overrideAttrs (orig: {
+    postInstall =
+      builtins.replaceStrings [ "wasmtime-c-api-impl-*/out" ] [ "wasmtime-c-api-impl/*/out" ]
+        orig.postInstall;
+  });
   gateway-crd =
     let
       p = "config/crd/bases/gwint.githedgehog.com_gatewayagents.yaml";

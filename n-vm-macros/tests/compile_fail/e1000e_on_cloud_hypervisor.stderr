@@ -11,6 +11,9 @@ error[E0080]: evaluation panicked: this NIC model is emulated only by QEMU, but 
 note: inside `VmConfigBuilder::build`
   --> $WORKSPACE/n-vm/src/config.rs
    |
+   | impl VmConfigBuilder {
+...
+   |     pub const fn build(self) -> VmConfig {
    |         self.0.assert_valid();
    |         ^^^^^^^^^^^^^^^^^^^^^
 note: inside `VmConfig::assert_valid`
@@ -21,6 +24,10 @@ note: inside `VmConfig::assert_valid`
    |
   ::: $WORKSPACE/n-vm/src/config.rs
    |
+   |   impl VmConfig {
+...
+   |       pub const fn assert_valid(&self) {
+...
    |               Err(ConfigProblem::NicRequiresQemu) => panic!(
    |  ____________________________________________________-
    | |                 "this NIC model is emulated only by QEMU, but the configuration pinned \
