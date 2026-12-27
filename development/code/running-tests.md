@@ -305,6 +305,13 @@ The summary also flags runs that did not end (`unfinished`), runs without a repo
 low generator validity, flat coverage and large late jumps. Threads share the coverage
 counters, so a late jump can come from a background task.
 
+### Fuzz in CI
+
+A campaign runs nightly on `main` and keeps its corpus for the next one. To run a short
+one on a PR, add the `ci:+fuzz/campaign` label. Inputs that crash or hang are in the
+`fuzz-findings` artifact. See the
+[workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.
+
 ### Replay corpora in ordinary test runs
 
 `just test`, `just test-each`, `just coverage` and `just coverage-archive` give each

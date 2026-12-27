@@ -72,6 +72,7 @@ jobs:
       concurrency: "${{ steps.concurrency.outputs.value }}"
       cross: "${{ steps.cross.outputs.value }}"
       cross_full: "${{ steps.cross-full.outputs.value }}"
+      fuzz: "${{ steps.fuzz.outputs.value }}"
       miri: "${{ steps.miri.outputs.value }}"
       sanitize: "${{ steps.sanitize.outputs.value }}"
       check_each: "${{ steps.check-each.outputs.value }}"
@@ -106,6 +107,20 @@ jobs:
         uses: *gate
         with:
           labels: "sanitize"
+
+      # Only the label runs a campaign. ci-gate would also run it on pushes and in
+      # the merge queue, where a new finding would block an unrelated change.
+      - id: "fuzz"
+        env:
+          LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}"
+        run: |
+          set -euo pipefail
+          value=false
+          if jq -e 'if type == "array" then index("ci:+fuzz/campaign") != null else false end' \
+               <<<"${LABELS:-[]}" >/dev/null; then
+            value=true
+          fi
+          printf 'value=%s\n' "${value}" >>"${GITHUB_OUTPUT}"
 
       - id: "cross"
         uses: *gate
@@ -650,6 +665,22 @@ jobs:
           recipe_args: "${{ matrix.sanitizer }}"
       - *tmate
 
+  # The steps fuzz.yml runs nightly, with a smaller budget and without saving.
+  fuzz:
+    if: "${{ needs.plan.outputs.fuzz == 'true' }}"
+    name: "fuzz"
+    needs:
+      - plan
+      - lint-rust
+    permissions: *test-perms
+    uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+    with:
+      time: "20s"
+      debug_enabled: "${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}"
+    secrets:
+      CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
+      CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
   check_each:
     if: "${{ needs.plan.outputs.check_each == 'true' }}"
     name: "check_each"
@@ -1024,6 +1055,7 @@ jobs:
       - concurrency
       - coverage
       - cross
+      - fuzz
       - lint-repo
       - lint-rust
       - miri
