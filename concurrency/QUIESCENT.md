@@ -293,7 +293,7 @@ sequenceDiagram
             D->>Cs: load() [Acquire]
             Cs-->>D: observed
             alt observed == 0 (registered, mid first snapshot, or idle)
-                D->>D: any_in_flight = true (forces Some(Version::INITIAL); pins all retired)
+                D->>D: any_in_flight = true (forces Some(Version::INITIAL), pins all retired)
             else observed > 0
                 D->>D: track min if observed < min
             end
