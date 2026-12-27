@@ -11,8 +11,8 @@ rustPlatform.buildRustPackage (final: {
   inherit version;
   src = fetchCrate {
     inherit (final) pname version;
-    hash = "sha256-TIvwWtNDwSwbYeAl+1ODaX19WhLSlxNGny0eODFHMJ0=";
+    hash = "sha256-NJD0Ip2p/LK8IRelE/4/MM3fQWaRPi5rSpy8qC6cUo8=";
   };
-  cargoHash = "sha256-mIQjRNBRddKMwPMpFZyIWX+wYDWxQK0eHnXoFaHG/H0=";
+  cargoHash = "sha256-4Rk+fGC751WHAwDeTl7rp7cnHOhjX7o5Q+G3C0JqAXo=";
   doCheck = false;
 })
