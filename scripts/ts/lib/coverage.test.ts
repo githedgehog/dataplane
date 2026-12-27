@@ -14,6 +14,7 @@ import {
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
+  splitProfiles,
 } from "./coverage.ts";
 import { Fatal } from "./main.ts";
 
@@ -123,4 +124,16 @@ test("VM tests' profiles move up to where cargo llvm-cov reads them", async (t) 
   // And again, with nothing left to move.
   await flattenProfiles(dir);
   assert.equal((await readdir(dir)).length, 3);
+});
+
+test("end-to-end tests' profiles, VM tiers included, are told apart from the rest", () => {
+  const focused = [
+    "/p/host-1.profraw",
+    "/p/vm/a-1/guest-9.profraw",
+    // Merely starts the same.
+    "/p/e2e-x.profraw",
+  ];
+  const e2e = ["/p/e2e/cov-7.profraw", "/p/e2e/vm/c-3/guest-9.profraw"];
+  assert.deepEqual(splitProfiles("/p", [...e2e, ...focused]), { focused, e2e });
+  assert.deepEqual(splitProfiles("/p", focused), { focused, e2e: [] });
 });

@@ -130,8 +130,11 @@ coverage run worth reading. To collect another profile locally, run, for example
 Reports are written to `./target/coverage`:
 
 - `lcov.info` — repository-relative LCOV report
+- `lcov.focused.info`, `lcov.e2e.info` — the same for the focused tests alone and
+  the [end-to-end tests](#end-to-end-tests) alone
 - `html/index.html` — browsable report with branch counts
-- `coverage.profdata` — merged LLVM profile
+- `coverage.profdata` — merged LLVM profile, with `coverage.focused.profdata` and
+  `coverage.e2e.profdata` for each set
 
 Both recipes count what VM tests run in their container and guest, not only on the
 host: n-vm gives each VM test a writable share for its coverage profiles,
@@ -140,6 +143,21 @@ beside the host's, whenever `LLVM_PROFILE_FILE` is set.
 The first run requires a full instrumented build. Reports include workspace
 sources only; host proc-macro crates and crates that produce no standalone code
 may be absent rather than shown at 0%.
+
+### End-to-end tests
+
+A few tests drive as much of the system as they can, typically by applying generated
+configurations to a whole pipeline under traffic. They spread their budget over the
+whole system, so they cannot test any part of it deeply, and code that only they reach
+still needs a focused test. `just coverage-archive` therefore reports the two sets
+apart as well as together. `just coverage` reports them only together. On
+Codecov, each set has a flag, `focused` and `e2e`.
+
+The filter of the `corpus-replay-e2e` wrapper in `.config/nextest.toml` lists the
+end-to-end tests: the packet processor's fuzz harness, two of mgmt's configuration tests
+and acl-filter's `end_to_end` module. It goes by what a test is for, not by how it runs.
+Running in a VM or building a pipeline does not make a test end-to-end. To add one,
+extend the filter and say why in the PR.
 
 ## Fuzz testing (bolero)
 

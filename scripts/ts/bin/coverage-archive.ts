@@ -19,6 +19,7 @@ import {
   objectArgs,
   rawProfiles,
   repoRelativeLcov,
+  splitProfiles,
 } from "../lib/coverage.ts";
 import { readJson } from "../lib/json.ts";
 import { fatal, runMain } from "../lib/main.ts";
@@ -72,6 +73,8 @@ await runMain("coverage-archive", async () => {
         ...testRootsEnv(settings),
         // Nextest changes cwd; `%m` also pools compatible profiles across tests.
         LLVM_PROFILE_FILE: `${profraw}/cov-%m.profraw`,
+        // Tells the `corpus-replay-e2e` wrapper to keep those tests' profiles apart.
+        COVERAGE_SPLIT_E2E: "1",
       })
       .noThrow();
 
@@ -82,12 +85,22 @@ await runMain("coverage-archive", async () => {
       `no raw profiles were written; was ${archive} built with instrument=coverage?`,
     );
   }
-  const profileList = `${out}/profraw.list`;
-  await writeFile(profileList, `${profiles.join("\n")}\n`);
+  // Merge the focused and the end-to-end tests' profiles apart, then together.
+  const sets = Object.entries(splitProfiles(profraw, profiles)).filter(
+    ([, set]) => set.length > 0,
+  );
+  const setData: string[] = [];
+  for (const [name, set] of sets) {
+    const list = `${out}/profraw.${name}.list`;
+    await writeFile(list, `${set.join("\n")}\n`);
+    const data = `${out}/coverage.${name}.profdata`;
+    // A test killed as it wrote its profile leaves a damaged one: skip it,
+    // with a warning, rather than lose the report of all the others.
+    await $`llvm-profdata merge -sparse --failure-mode=all ${`--input-files=${list}`} -o ${data}`;
+    setData.push(data);
+  }
   const profdata = `${out}/coverage.profdata`;
-  // A test killed as it wrote its profile leaves a damaged one: skip it, with
-  // a warning, rather than lose the report of all the others.
-  await $`llvm-profdata merge -sparse --failure-mode=all ${`--input-files=${profileList}`} -o ${profdata}`;
+  await $`llvm-profdata merge -sparse ${setData} -o ${profdata}`;
 
   const binaries = extractedBinaries(
     await readJson(
@@ -107,10 +120,24 @@ await runMain("coverage-archive", async () => {
   const scope = [`--compilation-dir=${REPO}`, ...objectArgs(binaries), REPO];
   const profile = `--instr-profile=${profdata}`;
 
+  const exportLcov = async (data: string, lcov: string) => {
+    const { stdout: raw } =
+      await $`llvm-cov export --format=lcov ${`--instr-profile=${data}`} ${scope}`.stdout(
+        "piped",
+      );
+    await writeFile(lcov, repoRelativeLcov(raw, REPO));
+  };
   const lcov = `${out}/lcov.info`;
-  const { stdout: raw } =
-    await $`llvm-cov export --format=lcov ${profile} ${scope}`.stdout("piped");
-  await writeFile(lcov, repoRelativeLcov(raw, REPO));
+  await exportLcov(profdata, lcov);
+  // In parallel: each takes about 45 seconds for the workspace, and under 3 GiB.
+  await Promise.all(
+    sets.map(([name]) =>
+      exportLcov(
+        `${out}/coverage.${name}.profdata`,
+        `${out}/lcov.${name}.info`,
+      ),
+    ),
+  );
 
   await $`llvm-cov show --format=html ${`--output-dir=${out}/html`} --show-branches=count ${profile} ${scope}`;
   await $`llvm-cov report ${profile} ${scope}`;

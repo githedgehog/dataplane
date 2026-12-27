@@ -159,6 +159,21 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 [test-groups]
 vm = { max-threads = 1 }
 
+# The end-to-end tests, whose coverage `just coverage-archive` reports apart from
+# that of the focused tests. Listed by intent, not by harness: see "End-to-end
+# tests" in development/code/running-tests.md. The first match wins, so keep this
+# ahead of `corpus-replay`.
+[[profile.default.scripts]]
+filter = '''
+    (binary_id(dataplane::bin/dataplane) & test(/^packet_processor::fuzz::/))
+  | (package(dataplane-mgmt) & (
+        test(=tests::mgmt::test::test_sample_config)
+      | test(=tests::mgmt::test::a_config_is_refused_when_the_taps_will_not_be_dressed)
+    ))
+  | (package(dataplane-acl-filter) & test(/^tests::unit_tests::end_to_end::/))
+'''
+run-wrapper = "corpus-replay-e2e"
+
 # Replay each property's fuzz corpus from the campaign that
 # `BOLERO_CAMPAIGN_REPLAY_ROOT` names, which the justfile sets from
 # `FUZZ_REPLAY_ROOT`. Without it, the wrapper only runs the test. Other
@@ -201,12 +216,31 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 failure-output = "immediate-final"
 
-# Both wrappers are bolero-campaign, from the bolero fork the workspace pins. It
+# The wrappers run bolero-campaign, from the bolero fork the workspace pins. It
 # is on the dev shell's PATH, and the justfile configures it with
 # BOLERO_CAMPAIGN_*. Keep the target runner inside the wrapper so emulated tests
 # use QEMU.
 [scripts.wrapper.corpus-replay]
 command = "bolero-campaign replay --"
+target-runner = "within-wrapper"
+
+# `corpus-replay`, but if `COVERAGE_SPLIT_E2E` is set, a coverage profile goes to
+# `<dir>/e2e/` instead of `<dir>/`. n-vm puts a VM test's guest profiles beside it.
+# Only `just coverage-archive` sets the variable, because `cargo llvm-cov` reads no
+# subdirectories and would leave these tests out.
+[scripts.wrapper.corpus-replay-e2e]
+command = { command-line = [
+  "/bin/sh",
+  "-c",
+  '''
+  p="${LLVM_PROFILE_FILE:-}"
+  if [ -n "${COVERAGE_SPLIT_E2E:-}" ] && [ "${p#*/}" != "$p" ]; then
+    export LLVM_PROFILE_FILE="${p%/*}/e2e/${p##*/}"
+  fi
+  exec bolero-campaign replay -- "$@"
+  ''',
+  "corpus-replay-e2e",
+] }
 target-runner = "within-wrapper"
 
 [scripts.wrapper.fuzz-corpus]
