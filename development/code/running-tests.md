@@ -159,7 +159,6 @@ Packet-processor coverage checks request fixed sample sizes with `.with_iteratio
 
 `BOLERO_RANDOM_TEST_TIME_MS` overrides the duration but retains iteration limits.
 Sanitized, emulated and feature-gated runs default to a four-second cap.
-CI also sets this cap for deep runs (push, merge queue, manual dispatch, `ci:+merge-ready` or `ci:+fuzz`).
 To set a longer time cap locally:
 
 ```bash
