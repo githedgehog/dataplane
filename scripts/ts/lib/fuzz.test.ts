@@ -11,6 +11,7 @@ import { parse as parseToml } from "smol-toml";
 
 import {
   calibrationRows,
+  campaignSummary,
   fuzzSeconds,
   lockRoot,
   mergeFindings,
@@ -149,4 +150,12 @@ test("inputs that failed in this campaign's merges are findings", async (t) => {
     `${root}/bin/failed/merge.artifacts/crash-1`,
     `${root}/bin/failed/merge.artifacts/oom-2`,
   ]);
+});
+
+test("a campaign's summary counts what this campaign ran", () => {
+  const row = (fuzz_execs: number | null, earlier = false) =>
+    JSON.stringify({ binary: "b", test: "t", earlier, fuzz_execs });
+  const jsonl = [row(7), row(1), row(0), row(null), row(9, true), ""];
+  const counts = campaignSummary(jsonl.join("\n")).match(/[0-9]+/g);
+  assert.deepEqual(counts, ["2", "1", "1", "4"]);
 });

@@ -809,6 +809,17 @@ _fuzz_args := "--corpus-root=" + quote(fuzz_corpus_root) \
     + " --new-factor=" + quote(fuzz_new_factor) \
     + " --merge-seconds=" + quote(fuzz_merge_seconds)
 
+# CI's cache upkeep after a campaign (`ci::fuzz-prune`, `ci::fuzz-calibrate`).
+# `--whole-suite` also drops what belongs to a binary that is gone, so use these
+# only on a campaign over `tests.all`.
+[private]
+fuzz-prune campaign:
+    @bolero-campaign prune {{ quote(campaign) }} --whole-suite
+
+[private]
+fuzz-calibrate campaign calibration:
+    @bolero-campaign calibrate {{ quote(campaign) }} {{ quote(calibration) }} --whole-suite
+
 # Regenerate the summary from the saved reports (bolero-campaign, from the
 # bolero fork, is on the dev shell's PATH).
 [doc("Summarise a fuzz-archive campaign per property. See development/code/running-tests.md")]
