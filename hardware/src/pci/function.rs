@@ -153,6 +153,14 @@ impl TryFrom<&str> for Function {
     }
 }
 
+impl std::str::FromStr for Function {
+    type Err = FunctionParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 /// Test contract support for property-based testing.
 #[cfg(any(test, feature = "bolero"))]
 mod contract {

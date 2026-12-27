@@ -5,7 +5,7 @@
 
 use colored::Colorize;
 use regex::Regex;
-use std::str::SplitWhitespace;
+use std::str::{FromStr, SplitWhitespace};
 
 #[derive(Debug, PartialEq)]
 pub enum FilterCode {
@@ -22,6 +22,14 @@ impl TryFrom<&str> for FilterCode {
             "high" => Ok(FilterCode::HighLight),
             _ => Err("Unknown filter"),
         }
+    }
+}
+
+impl FromStr for FilterCode {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
     }
 }
 

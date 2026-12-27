@@ -121,3 +121,11 @@ impl TryFrom<&str> for Domain {
         Ok(Domain(domain))
     }
 }
+
+impl std::str::FromStr for Domain {
+    type Err = PciDomainParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
