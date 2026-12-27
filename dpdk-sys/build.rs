@@ -127,7 +127,7 @@ fn main() {
         "hns",
         "mana",
         "ionic",
-        "bnxt_re-rdmav65",
+        "bnxt_re",
         "cxgb4-rdmav65",
         "erdma-rdmav65",
         "hfi1verbs-rdmav65",

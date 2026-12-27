@@ -410,11 +410,11 @@
         "owner": "githedgehog",
         "repo": "rdma-core"
       },
-      "branch": "fix-lto-65.0",
+      "branch": "fix-lto-66.0",
       "submodules": false,
-      "revision": "63bca17f7d009a7394ddff5bf2a0d5d9aa157e6c",
-      "url": "https://github.com/githedgehog/rdma-core/archive/63bca17f7d009a7394ddff5bf2a0d5d9aa157e6c.tar.gz",
-      "hash": "sha256-l3xmkXi2uvDZnmJ0ZyqffcMocpMppJU6QvKRQ/RP0tM="
+      "revision": "555bd69c6298a42320c8184bfa41bb786ca339d6",
+      "url": "https://github.com/githedgehog/rdma-core/archive/555bd69c6298a42320c8184bfa41bb786ca339d6.tar.gz",
+      "hash": "sha256-Cs0MCDj4X26xNdw/Td/E7NMvOvtyB+UfrSc/5fV14jU="
     },
     "rust": {
       "type": "GitRelease",
