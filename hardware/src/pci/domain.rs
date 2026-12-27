@@ -3,7 +3,7 @@
 
 //! PCI domain (segment) representation.
 //!
-//! This module provides the [`self::domain::Domain`] type for representing PCI domains,
+//! This module provides the [`Domain`] type for representing PCI domains,
 //! also known as PCI segments. Domains allow systems to have multiple independent
 //! PCI bus hierarchies.
 //!

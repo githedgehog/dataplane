@@ -144,6 +144,14 @@ in
     '';
   });
 
+  # leancrypto builds its FIPS integrity hasher for the build machine, even when cross-compiling.
+  # Remove this override once our nixpkgs pin includes https://github.com/NixOS/nixpkgs/pull/607043.
+  leancrypto =
+    if final.stdenv.buildPlatform == final.stdenv.hostPlatform then
+      prev.leancrypto
+    else
+      prev.leancrypto.overrideAttrs { depsBuildBuild = [ final.buildPackages.stdenv.cc ]; };
+
   # This is one of the two most important to optimize components of the whole build (along with dpdk itself).
   #
   # RDMA-core is the low level building block for many of the PMDs within DPDK including the mlx5 PMD.  It is a
@@ -158,7 +166,6 @@ in
       docutils = null;
       libnl = final.fancy.libnl;
       udev = null;
-      udevCheckHook = null;
     }).overrideAttrs
       (orig: {
         version = sources.rdma-core.branch;

@@ -11,10 +11,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "v0.19.1",
-      "revision": "8000fbd4e29cca2c0cb1e88b745af3ed2f436b66",
-      "url": "https://api.github.com/repos/KaTeX/KaTeX/tarball/refs/tags/v0.19.1",
-      "hash": "sha256-Pp+2YTmIZX39Qiu0bLKAxhFiybnwkHP5qJMACISg6tA="
+      "version": "v0.19.3",
+      "revision": "ba8142be5bec44d8e5e6d853750683b1073fe8cd",
+      "url": "https://api.github.com/repos/KaTeX/KaTeX/tarball/refs/tags/v0.19.3",
+      "hash": "sha256-9gBRBcX0PiGzjntcG9kXy0TEUQz7Ed8i4jNmQpl2ftQ="
     },
     "crane": {
       "type": "GitRelease",
@@ -345,9 +345,9 @@
     },
     "linux-fancy": {
       "type": "Url",
-      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz",
       "unpack": true,
-      "hash": "sha256-xo0ksaaSpJFvt9rburiBpRz8J8XVlxuHJv2lslpwXZc=",
+      "hash": "sha256-tLi6bm/vJFuQKn72U7C4KzRtvAZmNz/YWCaTUaG5P3Y=",
       "frozen": true
     },
     "mermaid": {
@@ -370,8 +370,8 @@
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1144026.1e69be93f906/nixexprs.tar.xz",
-      "hash": "sha256-TqYGLvvevR9E1EF4SG3Juq2yTNZ3bhzbSDR5BchNoX4="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1151133.c6886d43ba48/nixexprs.tar.xz",
+      "hash": "sha256-Pp3EfeqvOS99ah6ToPRxaZVO2Nim5IKTtqP9lajY4mE="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -399,9 +399,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "a4047d9e5695c6787cd7ba47cd44769367ee8284",
-      "url": "https://github.com/linux-rdma/perftest/archive/a4047d9e5695c6787cd7ba47cd44769367ee8284.tar.gz",
-      "hash": "sha256-B/9PnPYhhhNCDndPu+qjWgwCEr1hpvU22fUeO4Fk+oI="
+      "revision": "b24d0f0d0919c4e53ce89464bdc953084cc42ef0",
+      "url": "https://github.com/linux-rdma/perftest/archive/b24d0f0d0919c4e53ce89464bdc953084cc42ef0.tar.gz",
+      "hash": "sha256-Sn+CtWEuD5gp3ZCR4t938J8T1/O6juW6Rt5hoKgRzjY="
     },
     "rdma-core": {
       "type": "Git",
@@ -427,10 +427,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "1.100.1",
-      "revision": "cb66036c61403d002f3e093b9952d660eab7892c",
-      "url": "https://api.github.com/repos/rust-lang/rust/tarball/refs/tags/1.100.1",
-      "hash": "sha256-7yYqPtaOe47WOauVxPpJpHXrUutd/DTjN5o5AhXHjVQ="
+      "version": "1.101.0",
+      "revision": "cfbec056cdf4b17b769577b37d38d1d6be234a55",
+      "url": "https://api.github.com/repos/rust-lang/rust/tarball/refs/tags/1.101.0",
+      "hash": "sha256-V8dHn44vh41/jY7yDXLIxZ8r58xaWwpjENEwv7EaqxA="
     },
     "rust-overlay": {
       "type": "Git",
@@ -441,29 +441,29 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "61811966f23788444354669db4eaaa843e5a45fb",
-      "url": "https://github.com/oxalica/rust-overlay/archive/61811966f23788444354669db4eaaa843e5a45fb.tar.gz",
-      "hash": "sha256-7OztTGEjvu6ZBxzPvShvTuGO+hN85R8HHRMrDNWEkFQ="
+      "revision": "88bc42d9c5909c2ef279c8231f6f128805dae3a8",
+      "url": "https://github.com/oxalica/rust-overlay/archive/88bc42d9c5909c2ef279c8231f6f128805dae3a8.tar.gz",
+      "hash": "sha256-oU9IMC79Amgv5Jl6PtP6srMdS56c/ApC9rKzVBIEIxg="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-buildinfo-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-buildinfo-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-ifZPkcGmCrS8liY7a6VLTOplFCehC7LZR5balvtuyrM=",
+      "hash": "sha256-PWzxfDVewlf3BpsqEOqQIN3uuEj7zyP4fHdfb0OgIXc=",
       "frozen": true
     },
     "ubuntu-kernel-image": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-image-unsigned-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-yZWuEQMG0fdxSWIQVWr5CIUIC7hR0bmUPVzq1zkOtM0=",
+      "hash": "sha256-UV2zBqne03fbSJlhwGVLj1FtVbIcWNK5k1a/cw0GR/I=",
       "frozen": true
     },
     "ubuntu-kernel-modules": {
       "type": "Url",
-      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-modules-7.0.0-48-generic_7.0.0-48.48_amd64.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-modules-7.3.0-23-generic_7.3.0-23.23~26.04.1_amd64.deb",
       "unpack": false,
-      "hash": "sha256-D4fWLCpyBOTifnt/ejkV05uSD8H6wUX8MVVkstOg85s=",
+      "hash": "sha256-DhNf5KYN4/eKdexF1XjDkD3hw27anrQ0ghtxqaid8QY=",
       "frozen": true
     }
   },

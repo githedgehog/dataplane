@@ -3,7 +3,7 @@
 
 //! PCI bus representation.
 //!
-//! This module provides the [`self::bus::Bus`] type for representing PCI bus numbers.
+//! This module provides the [`Bus`] type for representing PCI bus numbers.
 //! PCI buses are identified by an 8-bit number (0x00-0xFF) within a domain.
 //!
 //! # Examples

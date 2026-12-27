@@ -1,6 +1,7 @@
 error[E0080]: evaluation panicked: a module parameter value must be non-empty and contain no whitespace; the kernel command line is split on whitespace, so one that does would silently become two parameters
  --> tests/compile_fail/module_param_value_with_whitespace.rs:7:22
   |
+6 | const _: n_vm::VmConfig = n_vm::VmConfigBuilder::default()
 7 |     .module_params(&[n_vm::ModuleParam::new("mlx5_core", "prof_sel", "2 3")])
   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed inside this call
   |
@@ -12,6 +13,10 @@ note: inside `ModuleParam::new`
   |
  ::: $WORKSPACE/n-vm/src/config.rs
   |
+  |   impl ModuleParam {
+...
+  |       pub const fn new(module: &'static str, key: &'static str, value: &'static str) -> Self {
+...
   | /         assert!(
   | |             is_cmdline_value(value),
   | |             "a module parameter value must be non-empty and contain no whitespace; \

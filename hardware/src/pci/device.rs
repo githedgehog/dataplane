@@ -4,8 +4,8 @@
 //! PCI device numbers and IDs.
 //!
 //! This module provides types for PCI device identification:
-//! - [`self::device::Device`]: The device number on a bus (5-bit value, 0-31)
-//! - [`self::device::DeviceId`]: The 16-bit device ID assigned by the vendor
+//! - [`Device`]: The device number on a bus (5-bit value, 0-31)
+//! - [`DeviceId`]: The 16-bit device ID assigned by the vendor
 //!
 //! # Device vs Device IDs
 //!
