@@ -264,7 +264,7 @@ impl<I: NatIpWithBitmap> Drop for FlowMapping<I> {
 #[derive(Debug)]
 pub(crate) struct Subscriber<I: NatIpWithBitmap> {
     /// Associated public addresses, ordered (first-used first).
-    addresses: RwLock<SmallVec<[Arc<AllocatedIp<I>>; 1]>>,
+    addresses: RwLock<SmallVec<Arc<AllocatedIp<I>>, 1>>,
     mappings: RwLock<HashMap<MappingKey<I>, Arc<Mapping<I>>>>,
 }
 
@@ -278,7 +278,7 @@ impl<I: NatIpWithBitmap> Default for Subscriber<I> {
 }
 
 impl<I: NatIpWithBitmap> Subscriber<I> {
-    fn pin_if_absent(addresses: &mut SmallVec<[Arc<AllocatedIp<I>>; 1]>, ip: &Arc<AllocatedIp<I>>) {
+    fn pin_if_absent(addresses: &mut SmallVec<Arc<AllocatedIp<I>>, 1>, ip: &Arc<AllocatedIp<I>>) {
         if !addresses.iter().any(|pinned| pinned.ip() == ip.ip()) {
             addresses.push(ip.clone());
         }
@@ -1374,5 +1374,43 @@ mod tests {
             "the subscriber drifted onto a reopened address it had never used instead of staying on its own still-open one: \
              Paired pooling has regressed to plain pool-wide reuse"
         );
+    }
+
+    #[test]
+    fn spilling_to_the_heap_preserves_pinned_address_order() {
+        let pool = narrow_budget_pool();
+        let subscriber = Subscriber::default();
+        let mut held = Vec::new();
+        for _ in 0..=BUDGET {
+            held.push(
+                subscriber
+                    .allocate_paired(&pool, false)
+                    .expect("room on one of the two addresses"),
+            );
+        }
+        let first = held[0].ip();
+        let second = held[usize::from(BUDGET)].ip();
+        assert_ne!(
+            first, second,
+            "sanity: the budget should force a second address"
+        );
+
+        let addresses = subscriber.addresses.read();
+        assert!(
+            addresses.spilled(),
+            "sanity: two addresses do not fit inline"
+        );
+        assert!(
+            addresses.iter().map(|ip| ip.ip()).eq([first, second]),
+            "pinned addresses should be kept in first-used order"
+        );
+        drop(addresses);
+
+        // Reopening the first address should restore its priority over the second.
+        drop(held.remove(0));
+        let redrawn = subscriber
+            .allocate_paired(&pool, false)
+            .expect("the released port on the first address");
+        assert_eq!(redrawn.ip(), first);
     }
 }
