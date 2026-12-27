@@ -734,14 +734,27 @@ jobs:
           recipe: "ci::coverage"
           recipe_args: "${{ matrix.profile }}"
 
-      # Preserve partial results and keep profiles separate in Codecov.
-      - name: "upload coverage to codecov"
-        if: "${{ always() }}"
+      # Preserve partial results. Codecov merges uploads that share a flag, so the
+      # profile's flag shows both sets together, and `focused` and `e2e` each alone.
+      - name: "upload focused-test coverage to codecov"
+        if: "${{ always() && hashFiles('target/coverage/lcov.focused.info') != '' }}"
         uses: "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5" # v7.1.1
         with:
-          files: "./target/coverage/lcov.info"
+          files: "./target/coverage/lcov.focused.info"
           report_type: "coverage"
-          flags: "${{ matrix.profile }}"
+          flags: "${{ matrix.profile }},focused"
+          disable_search: "true"
+          fail_ci_if_error: "false"
+          use_oidc: "true"
+          verbose: "true"
+
+      - name: "upload end-to-end-test coverage to codecov"
+        if: "${{ always() && hashFiles('target/coverage/lcov.e2e.info') != '' }}"
+        uses: "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5" # v7.1.1
+        with:
+          files: "./target/coverage/lcov.e2e.info"
+          report_type: "coverage"
+          flags: "${{ matrix.profile }},e2e"
           disable_search: "true"
           fail_ci_if_error: "false"
           use_oidc: "true"
