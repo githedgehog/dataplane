@@ -857,6 +857,11 @@ export GITHUB_OUTPUT := env("GITHUB_OUTPUT", "")
 bump-cargo-deps: _ts
     {{ _node }} scripts/ts/bin/bump-cargo.ts
 
+# Update only the crates that security advisories name, one commit each, in the
+# checkout at `dir`. Fails if an advisory is left.
+bump-advisories dir=".": _ts
+    {{ _node }} scripts/ts/bin/bump-advisories.ts {{ _ts_settings }} -- {{ quote(dir) }}
+
 # Bump the minor version in Cargo.toml and reset patch version to 0
 [script]
 bump_minor_version:

@@ -175,20 +175,29 @@ const Diagnostic = z.object({
     code: z.string().optional(),
     advisory: z.object({ id: z.string() }).nullish(),
     graphs: z
-      .array(z.object({ Krate: z.object({ name: z.string() }).optional() }))
+      .array(
+        z.object({
+          Krate: z
+            .object({ name: z.string(), version: z.string().optional() })
+            .optional(),
+        }),
+      )
       .optional(),
   }),
 });
 
-/**
- * Group cargo-deny errors by advisory or code and crate. Ignore versions
- * so a bump that leaves a crate vulnerable counts as the same failure.
- * Keep non-JSON lines for diagnostics.
- */
-export const denyErrors = (
+/** An error from cargo-deny: an advisory's ID or an error code, and a crate. */
+export interface Finding {
+  readonly id: string;
+  readonly crate: string;
+  readonly version: string;
+}
+
+/** The errors in cargo-deny's output. Keep non-JSON lines for diagnostics. */
+export const denyFindings = (
   output: string,
-): { errors: string[]; messages: string[] } => {
-  const errors = new Set<string>();
+): { findings: Finding[]; messages: string[] } => {
+  const findings = new Map<string, Finding>();
   const messages: string[] = [];
   for (const line of output.split("\n")) {
     if (line.trim() === "") {
@@ -215,13 +224,32 @@ export const denyErrors = (
       continue;
     }
     const id = fields.advisory?.id ?? fields.code ?? "null";
-    const crates = (fields.graphs ?? []).map((g) => g.Krate?.name ?? "-");
-    for (const crate of crates.length === 0 ? ["-"] : crates) {
-      errors.add(`${id} ${crate}`);
+    const crates = (fields.graphs ?? []).map((g) => g.Krate);
+    for (const crate of crates.length === 0 ? [undefined] : crates) {
+      const finding = {
+        id,
+        crate: crate?.name ?? "-",
+        version: crate?.version ?? "-",
+      };
+      findings.set(Object.values(finding).join(" "), finding);
     }
   }
-  return { errors: [...errors].sort(), messages };
+  return { findings: [...findings.values()], messages };
 };
+
+/**
+ * Group cargo-deny errors by advisory or code and crate. Ignore versions
+ * so a bump that leaves a crate vulnerable counts as the same failure.
+ */
+export const denyErrors = (
+  output: string,
+): { errors: string[]; messages: string[] } => {
+  const { findings, messages } = denyFindings(output);
+  return { errors: errorLines(findings), messages };
+};
+
+const errorLines = (findings: readonly Finding[]): string[] =>
+  [...new Set(findings.map(({ id, crate }) => `${id} ${crate}`))].sort();
 
 /** The errors in both lists and those only in `head`. */
 export const splitKnown = (
@@ -235,11 +263,14 @@ export const splitKnown = (
   };
 };
 
-/** Runs cargo-deny's advisories check in `dir`, offline. */
-const advisoryErrors = async (
+/**
+ * Runs cargo-deny's advisories check in `dir`, offline. Null if it failed
+ * without reporting an error of its own.
+ */
+export const reportedAdvisories = async (
   settings: Settings,
   dir: string,
-): Promise<string[] | null> => {
+): Promise<Finding[] | null> => {
   const fetched = await $`cargo fetch --locked`
     .cwd(dir)
     .stdout("null")
@@ -252,12 +283,20 @@ const advisoryErrors = async (
       .cwd(dir)
       .stderr("piped")
       .noThrow();
-  const { errors, messages } = denyErrors(stderr);
-  if (code !== 0 && errors.length === 0) {
+  const { findings, messages } = denyFindings(stderr);
+  if (code !== 0 && findings.length === 0) {
     console.error(messages.join("\n"));
     return null;
   }
-  return errors;
+  return findings;
+};
+
+const advisoryErrors = async (
+  settings: Settings,
+  dir: string,
+): Promise<string[] | null> => {
+  const findings = await reportedAdvisories(settings, dir);
+  return findings === null ? null : errorLines(findings);
 };
 
 /**
