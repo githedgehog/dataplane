@@ -226,6 +226,14 @@ impl TryFrom<&str> for PciAddress {
     }
 }
 
+impl std::str::FromStr for PciAddress {
+    type Err = InvalidPciAddress;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<String> for PciAddress {
     type Error = InvalidPciAddress;
 
@@ -360,6 +368,14 @@ impl TryFrom<&str> for PciEbdfString {
 
     fn try_from(s: &str) -> Result<Self, PciEbdfError> {
         Self::try_new(s)
+    }
+}
+
+impl std::str::FromStr for PciEbdfString {
+    type Err = PciEbdfError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
     }
 }
 
