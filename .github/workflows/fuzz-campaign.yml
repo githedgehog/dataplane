@@ -52,6 +52,8 @@ jobs:
         with:
           cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
           cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+      # dev.yml's test, sanitize and coverage jobs restore the corpus too. Keep the
+      # path and key prefix in sync.
       - name: "restore fuzz corpus"
         uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
         with:

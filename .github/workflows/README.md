@@ -241,6 +241,9 @@ property. Each campaign:
 The job summary counts the properties that tried new inputs, and those whose whole
 budget went to replaying their corpus.
 
+The `test`, `sanitize` and `coverage` jobs in `dev.yml` restore the corpus and
+[replay it](../../development/code/running-tests.md#replay-corpora-in-ordinary-test-runs).
+
 #### Triggers
 
 - Sunday through Friday at 05:00 UTC, 120 seconds per property
