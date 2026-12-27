@@ -1,0 +1,110 @@
+# Check one branch for security advisories, and open a pull request that updates
+# only the affected crates. advisories.yml calls it on a schedule.
+#
+# To cover another branch, add it to a caller's matrix, or write a caller with its
+# own schedule. The branch needs only Cargo manifests and deny.toml: the scripts
+# come from the caller's checkout.
+
+name: "bump-advisories.yml"
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: "string"
+        description: "Branch to check, and to open the pull request against"
+        required: true
+    secrets:
+      DP_APP_ID:
+        required: true
+      DP_PRIVATE_KEY:
+        required: true
+      CACHIX_SIGNING_KEY:
+        required: false
+      CACHIX_AUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: "read"
+
+jobs:
+  bump:
+    name: "${{ inputs.branch }}"
+    runs-on: "lab"
+    timeout-minutes: 60
+    # Each run replaces the pull request's branch.
+    concurrency:
+      group: "bump-advisories:${{ inputs.branch }}"
+      cancel-in-progress: false
+    env:
+      USER: "runner"
+      JUST_VARS: ""
+    steps:
+      # Use a GitHub App token so that the generated PR can trigger CI
+      - name: "Generate GitHub App token"
+        id: "app-token"
+        uses: "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc" # v3.4.0
+        with:
+          client-id: "${{ secrets.DP_APP_ID }}"
+          private-key: "${{ secrets.DP_PRIVATE_KEY }}"
+          permission-contents: "write"
+          permission-pull-requests: "write"
+
+      - name: "Checkout"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: "Checkout the branch to check"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+          ref: "refs/heads/${{ inputs.branch }}"
+          path: "target-branch"
+
+      - uses: "./.github/actions/nix-shell" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+        with:
+          cachix_signing_key: "${{ secrets.CACHIX_SIGNING_KEY }}"
+          cachix_auth_token: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      # Fails if an advisory is left, but the updates that helped still go into a
+      # pull request. The last step reports the failure.
+      - name: "bump-advisories"
+        id: "bump"
+        continue-on-error: true
+        # Not the `just` action, which does not pass on the `body` output.
+        run: |
+          set -euo pipefail
+          git -C target-branch config user.name "github-actions[bot]"
+          git -C target-branch config user.email "224724778+hedgehog-dataplane-update[bot]@users.noreply.github.com"
+          just bump-advisories target-branch
+
+      # With no commits to propose, this closes a pull request that is no longer
+      # needed. Skip it if the check itself failed, which says nothing about that.
+      - name: "Create Pull Request"
+        if: "${{ steps.bump.outcome == 'success' || steps.bump.outputs.body != '' }}"
+        # zizmor: ignore[superfluous-actions] -- as in bump.yml
+        uses: "peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1" # v8.1.3
+        with:
+          token: "${{ steps.app-token.outputs.token }}"
+          path: "target-branch"
+          base: "${{ inputs.branch }}"
+          branch: "bump/advisories/${{ inputs.branch }}"
+          delete-branch: "true"
+          title: "bump(cargo): fix security advisories on ${{ inputs.branch }}"
+          # A draft requests no reviewers until someone has looked at it.
+          draft: "true"
+          labels: |
+            automated
+            dependencies
+            ci:+merge-ready
+            ci:+fuzz/campaign
+          signoff: "true"
+          sign-commits: "true"
+          body: "${{ steps.bump.outputs.body }}"
+
+      - name: "Flag advisories without a compatible update"
+        if: "${{ steps.bump.outcome == 'failure' }}"
+        run: |
+          echo "::error::bump-advisories failed; see its log"
+          exit 1
