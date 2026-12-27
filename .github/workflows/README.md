@@ -64,7 +64,6 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 - `ci:+miri` - Run Miri checks
 - `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
-- `ci:+fuzz` - Set a four-second Bolero time cap; iteration limits still apply
 - `ci:+fuzz/campaign` - Run a [fuzz campaign](#fuzzing). A finding fails
   `Summary`. Nothing else triggers this job, not even `ci:+merge-ready`.
 - `ci:+cross` - Build all cross-platform containers
