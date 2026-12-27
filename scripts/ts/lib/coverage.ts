@@ -105,6 +105,22 @@ export const rawProfiles = async (dir: string): Promise<string[]> => {
 };
 
 /**
+ * Splits `profiles`, found under `dir`, into the end-to-end tests' and those of
+ * the rest, the focused tests. nextest's `corpus-replay-e2e` wrapper sends the
+ * former to `dir/e2e` when `COVERAGE_SPLIT_E2E` is set.
+ */
+export const splitProfiles = (
+  dir: string,
+  profiles: readonly string[],
+): { focused: string[]; e2e: string[] } => {
+  const e2e = `${join(dir, "e2e")}/`;
+  return {
+    focused: profiles.filter((p) => !p.startsWith(e2e)),
+    e2e: profiles.filter((p) => p.startsWith(e2e)),
+  };
+};
+
+/**
  * Moves VM tests' profiles from under `dir/vm` into `dir` itself, where cargo
  * llvm-cov looks for them (and only there, as it does when it cleans), named
  * for the test they came from; and drops what is left. Run before a report,
