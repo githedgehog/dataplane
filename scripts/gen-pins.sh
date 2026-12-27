@@ -30,11 +30,9 @@ npins add github oxalica rust-overlay --branch master
 # Will pick highest tag / release on pin bump.
 npins add github ipetkov crane
 
-# rdma-core has a trivially side-stepped problem with LTO due to symbol versioning in shared libraries.
-# You can work around it using `-ffat-lto-objects` but I consider that an obnoxious hack and avoid it wherever possible.
-# The much easier option is to simply apply a patch to the current version of rdma-core.
-# Thus, we keep rdma-core pinned to a version branch in our fork.
-npins add github githedgehog rdma-core --branch fix-lto-65.0 # Floats with branch on pin bump
+# Our fork supports Clang LTO and fixes librspreload symbol versioning on musl.
+# When upgrading, check the provider archive names in dpdk-sys/build.rs.
+npins add github githedgehog rdma-core --branch fix-lto-66.0
 
 # dpdk has a trivially side-stepped problem with cross compilation (it fails to identify the correct version of ar when
 # cross compiling due to a bug in their meson.build).  I hope to submit the fix to DPDK soon, at which point we can
