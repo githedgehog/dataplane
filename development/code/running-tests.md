@@ -307,7 +307,8 @@ counters, so a late jump can come from a background task.
 
 ### Fuzz in CI
 
-A campaign runs nightly on `main` and keeps its corpus for the next one. To run a short
+A campaign runs nightly on `main` and keeps its corpus for the next one. The `test`,
+`sanitize` and `coverage` jobs replay that corpus, as described below. To run a short
 one on a PR, add the `ci:+fuzz/campaign` label. Inputs that crash or hang are in the
 `fuzz-findings` artifact. See the
 [workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.

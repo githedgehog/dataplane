@@ -237,6 +237,9 @@ property. Each campaign:
 5. Uploads crash inputs, statistics and the JUnit report as the `fuzz-findings`
    artifact. Artifacts are public.
 
+The `test`, `sanitize` and `coverage` jobs in `dev.yml` restore the corpus and
+[replay it](../../development/code/running-tests.md#replay-corpora-in-ordinary-test-runs).
+
 #### Triggers
 
 - Sunday through Friday at 05:00 UTC, 120 seconds per property
