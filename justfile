@@ -514,8 +514,8 @@ check-dependencies advisories="true":
 #
 # Unlike the other cargo-deny checks, advisories change over time: a new RUSTSEC entry for a
 # crate already used on main would otherwise fail every PR and merge queue run. Advisories
-# already present on the base are reported as warnings, and passed as output "result" in GitHub
-# Actions. With "--all", fail on all advisories instead, without comparing with the base.
+# already present on the base are reported as warnings. With "--all", fail on all advisories
+# instead, without comparing with the base.
 [arg("all", long="all", value="true")]
 check-advisories base="origin/main" all="false": _ts
     {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- advisories {{ quote(base) }} {{ quote(all) }}

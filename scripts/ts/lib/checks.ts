@@ -303,8 +303,7 @@ const advisoryErrors = async (
  * Checks security advisories, failing only on those not already reported on
  * `base`'s fork point (or on all of them, without `base`), so that a new
  * RUSTSEC entry for a crate main already uses does not fail every PR.
- * Advisories already on the base are warnings, and go to the GitHub output
- * `result`.
+ * Advisories already on the base are warnings.
  */
 export const checkAdvisories = async (
   settings: Settings,
@@ -358,7 +357,6 @@ export const checkAdvisories = async (
   for (const line of known) {
     ci.warning(`${advisory(line)} is already reported on ${base}`);
   }
-  await ci.setOutput("result", known.join("\n"));
   for (const line of added) {
     ci.error(
       fork === null
