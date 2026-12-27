@@ -146,7 +146,7 @@ ahash = { version = "0.8.17", default-features = false, features = [] }
 anyhow = { version = "1.0.105", default-features = false, features = [] }
 arc-swap = { version = "1.9.5", default-features = false, features = [] }
 arrayvec = { version = "0.7.9", default-features = false, features = [] }
-async-trait = { version = "0.1.92", default-features = false, features = [] }
+async-trait = { version = "0.1.95", default-features = false, features = [] }
 atomic-instant-full = { version = "0.1.1", default-features = false, features = [] }
 axum = { version = "0.8.9", default-features = false, features = [] }
 axum-server = { version = "0.9.2", default-features = false, features = [] }
