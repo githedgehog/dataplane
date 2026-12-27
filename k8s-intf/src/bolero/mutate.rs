@@ -89,24 +89,6 @@ fn sibling(cidr: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod sibling_tests {
-    use super::sibling;
-
-    #[test]
-    fn a_default_route_has_no_sibling() {
-        assert_eq!(sibling("0.0.0.0/0"), None);
-        assert_eq!(sibling("::/0"), None);
-    }
-
-    #[test]
-    fn a_sibling_shares_a_parent() {
-        assert_eq!(sibling("10.0.0.0/8").as_deref(), Some("11.0.0.0/8"));
-        assert_eq!(sibling("11.0.0.0/8").as_deref(), Some("10.0.0.0/8"));
-        assert_eq!(sibling("0.0.0.0/1").as_deref(), Some("128.0.0.0/1"));
-    }
-}
-
 fn exposes_mut(agent: &mut GatewayAgent) -> Vec<&mut GatewayAgentPeeringsPeeringExpose> {
     agent
         .spec
@@ -510,5 +492,23 @@ impl ValueGenerator for MutatedAgents {
         let mutation = crate::bolero::support::choose(d, Mutation::ALL)?;
         let bit = apply(d, &mut agent, mutation)?;
         Some((mutation, bit, agent))
+    }
+}
+
+#[cfg(test)]
+mod sibling_tests {
+    use super::sibling;
+
+    #[test]
+    fn a_default_route_has_no_sibling() {
+        assert_eq!(sibling("0.0.0.0/0"), None);
+        assert_eq!(sibling("::/0"), None);
+    }
+
+    #[test]
+    fn a_sibling_shares_a_parent() {
+        assert_eq!(sibling("10.0.0.0/8").as_deref(), Some("11.0.0.0/8"));
+        assert_eq!(sibling("11.0.0.0/8").as_deref(), Some("10.0.0.0/8"));
+        assert_eq!(sibling("0.0.0.0/1").as_deref(), Some("128.0.0.0/1"));
     }
 }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::convert::TryFrom;
 use std::fmt::{Debug, Display, Formatter};
 use std::num::NonZero;
+use std::str::FromStr;
 
 pub mod address;
 mod bridge;
@@ -206,6 +207,14 @@ impl TryFrom<&str> for InterfaceName {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Self::try_from(value.to_string())
+    }
+}
+
+impl FromStr for InterfaceName {
+    type Err = IllegalInterfaceName;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
     }
 }
 

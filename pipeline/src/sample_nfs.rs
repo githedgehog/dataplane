@@ -124,7 +124,7 @@ impl<Buf: PacketBufferMut> NetworkFunction<Buf> for PacketDumper<Buf> {
         let filter = self.filter.load_full();
         for packet in burst.iter() {
             // if there is no filter, dump the packet. If there is, let it decide.
-            if enabled && filter.as_ref().map_or_else(|| true, |x| x.deref()(packet)) {
+            if enabled && filter.as_ref().is_none_or(|x| x.deref()(packet)) {
                 tdebug!(
                     PKT_DUMP_TARGET,
                     "@{}, packet ({})\n{}",

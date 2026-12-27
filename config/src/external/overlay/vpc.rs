@@ -8,6 +8,7 @@
 use net::vxlan::Vni;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::str::FromStr;
 #[allow(unused)]
 use tracing::{debug, error, warn};
 
@@ -232,6 +233,14 @@ impl TryFrom<&str> for VpcId {
         Ok(VpcId::new(
             [(); 5].map(|()| chars.next().unwrap_or_else(|| unreachable!())),
         ))
+    }
+}
+
+impl FromStr for VpcId {
+    type Err = ConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
     }
 }
 

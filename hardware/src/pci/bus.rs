@@ -126,3 +126,11 @@ impl TryFrom<&str> for Bus {
         Ok(Bus(bus))
     }
 }
+
+impl std::str::FromStr for Bus {
+    type Err = BusParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}

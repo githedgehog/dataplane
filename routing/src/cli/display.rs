@@ -452,13 +452,13 @@ fn fmt_vrf_summary(f: &mut std::fmt::Formatter<'_>, vrf: &Vrf) -> std::fmt::Resu
             VRF_TBL_FMT!(),
             vrf.name,
             vrf.vrfid,
-            vrf.vni.map_or_else(|| 0, Vni::as_u32),
+            vrf.vni.map_or(0, Vni::as_u32),
             vrf.routesv4.len(),
             vrf.routesv6.len(),
             vrf.status.to_string(),
             vrf.tableid
                 .map_or_else(|| "--".to_owned(), |t| t.to_string()),
-            &vrf.vpcname.as_ref().map_or_else(|| "", |t| t.as_str())
+            &vrf.vpcname.as_ref().map_or("", |t| t.as_str())
         )
     )
 }
@@ -1026,7 +1026,7 @@ impl Display for CpiStats {
         let last_msg_rx_t = &self
             .last_msg_rx
             .map_or_else(|| "--".to_string(), |t| fmt_time(&t));
-        let pid = self.last_pid.map_or_else(|| empty, |pid| pid.to_string());
+        let pid = self.last_pid.map_or(empty, |pid| pid.to_string());
         let peer = match &self.peer {
             Some(a) => fmt_socketaddr(a),
             None => "--".to_string(),

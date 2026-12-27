@@ -229,6 +229,14 @@ impl TryFrom<&str> for Device {
     }
 }
 
+impl std::str::FromStr for Device {
+    type Err = DeviceParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 /// Test contract support for property-based testing.
 #[cfg(any(test, feature = "bolero"))]
 mod contract {
