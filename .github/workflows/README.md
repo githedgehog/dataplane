@@ -191,6 +191,31 @@ Runs inside `nix-shell` for access to the nix-managed toolchain.
 6. Run `cargo deny check` again (post-upgrade, must pass)
 7. Create a Pull Request with all upgrade commits
 
+### Security Advisories (`advisories.yml`)
+
+#### Purpose
+
+Find crates on `main` with a [RustSec](https://rustsec.org) advisory, and open a draft
+Pull Request that updates only those. The steps are in `bump-advisories.yml`, which takes
+the branch to check as its input.
+
+Pull Requests run the same check in `dev.yml`, but fail only for advisories that their
+target branch does not have.
+
+#### Triggers
+
+- Nightly schedule: 3:48 AM UTC
+- Manual dispatch (workflow_dispatch)
+
+#### Main steps
+
+1. Run `just bump-advisories`, which runs `cargo update` on each affected crate and
+   commits the updates that fix something
+2. Create or replace the Pull Request from `bump/advisories/main`, labeled to run the
+   full matrix and a [fuzz campaign](#fuzzing). Close it if nothing is left to fix
+3. Fail if an advisory has no compatible update. It then needs a new requirement in
+   `Cargo.toml`, a patch, or an entry in `deny.toml`
+
 ---
 
 ## Version Management

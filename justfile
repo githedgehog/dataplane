@@ -514,8 +514,8 @@ check-dependencies advisories="true":
 #
 # Unlike the other cargo-deny checks, advisories change over time: a new RUSTSEC entry for a
 # crate already used on main would otherwise fail every PR and merge queue run. Advisories
-# already present on the base are reported as warnings, and passed as output "result" in GitHub
-# Actions. With "--all", fail on all advisories instead, without comparing with the base.
+# already present on the base are reported as warnings. With "--all", fail on all advisories
+# instead, without comparing with the base.
 [arg("all", long="all", value="true")]
 check-advisories base="origin/main" all="false": _ts
     {{ _node }} scripts/ts/bin/check.ts {{ _ts_settings }} -- advisories {{ quote(base) }} {{ quote(all) }}
@@ -856,6 +856,11 @@ export GITHUB_OUTPUT := env("GITHUB_OUTPUT", "")
 # Update Cargo.lock, then commit each changed package's upgrades together.
 bump-cargo-deps: _ts
     {{ _node }} scripts/ts/bin/bump-cargo.ts
+
+# Update only the crates that security advisories name, one commit each, in the
+# checkout at `dir`. Fails if an advisory is left.
+bump-advisories dir=".": _ts
+    {{ _node }} scripts/ts/bin/bump-advisories.ts {{ _ts_settings }} -- {{ quote(dir) }}
 
 # Bump the minor version in Cargo.toml and reset patch version to 0
 [script]

@@ -1,0 +1,32 @@
+# Check main for security advisories every night. The steps are in
+# bump-advisories.yml.
+#
+# On pull requests, dev.yml fails only for advisories that the change brings in.
+# New advisories against crates that main already uses are this workflow's job.
+
+name: "advisories.yml"
+
+on:
+  schedule:
+    - cron: "48 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: "read"
+
+jobs:
+  bump:
+    name: "advisories"
+    strategy:
+      fail-fast: false
+      matrix:
+        branch:
+          - "main"
+    uses: "./.github/workflows/bump-advisories.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
+    with:
+      branch: "${{ matrix.branch }}"
+    secrets:
+      DP_APP_ID: "${{ secrets.DP_APP_ID }}"
+      DP_PRIVATE_KEY: "${{ secrets.DP_PRIVATE_KEY }}"
+      CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
+      CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
