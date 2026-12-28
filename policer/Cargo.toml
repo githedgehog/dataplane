@@ -9,6 +9,7 @@ version.workspace = true
 loom = ["concurrency/loom"]
 shuttle = ["concurrency/shuttle"]
 shuttle_dfs = ["concurrency/shuttle_dfs", "shuttle"]
+silence_clippy = ["concurrency/silence_clippy"] # Do not manually enable this feature, let --all-features do it for you
 
 [dependencies]
 concurrency = { workspace = true }
