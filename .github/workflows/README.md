@@ -31,14 +31,14 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 What a run does depends on what started it. `scripts/ts/lib/ci-plan.ts` holds the
 rules, and its tests spell out the jobs of each phase.
 
-| Phase   | Runs on                                       | Jobs                                                                                    |
-| ------- | --------------------------------------------- | --------------------------------------------------------------------------------------- |
-| draft   | Every Pull Request, draft or not              | `coverage/debug`, `fuzz`, `wasm32-wasip1`, debug image                                  |
-| gate    | Merge queue                                   | The above without `fuzz`; `sanitize`, `concurrency`, `check/each`, release images, VLAB |
-| main    | Pushes to `main`                              | `coverage/debug`, debug and release images                                              |
-| nightly | `main`, Monday to Saturday at 01:22 UTC       | `test/debug`, `test/miri`, `cross`, `wasm32-wasip1`                                     |
-| weekly  | `main`, Sunday at 01:22 UTC                   | The nightly jobs, `test/release` and `test/each`                                        |
-| release | Pushes to `release/v*` branches and `v*` tags | All of these except `fuzz` and `test/each`                                              |
+| Phase   | Runs on                                       | Jobs                                                                                             |
+| ------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| draft   | Every Pull Request, draft or not              | `coverage/debug`, `fuzz`, `wasm32-wasip1`, debug image                                           |
+| gate    | Merge queue                                   | `coverage/debug`, `wasm32-wasip1`, `sanitize`, `concurrency`, `check/each`, release images, VLAB |
+| main    | Pushes to `main`                              | `coverage/debug`, debug and release images                                                       |
+| nightly | `main`, Monday to Saturday at 01:22 UTC       | `test/debug`, `test/miri`, `cross`                                                               |
+| weekly  | `main`, Sunday at 01:22 UTC                   | The nightly jobs, `test/release` and `test/each`                                                 |
+| release | Pushes to `release/v*` branches and `v*` tags | All of these except `fuzz` and `test/each`                                                       |
 
 `lint/repo` and `lint/rust` always run. A manual run (`workflow_dispatch`) runs
 everything, except HLAB unless asked for.
@@ -53,6 +53,28 @@ everything, except HLAB unless asked for.
 - `main` repeats little, because the merge queue has tested the same commit.
 - `scheduled-failures.yml` opens an issue when a scheduled run fails, of this workflow or
   of the fuzz, advisory or bump workflows. It closes the issue once one succeeds.
+
+### Order
+
+Solid arrows carry something the next job uses. Dotted ones only hold the slow jobs back
+until `lint/rust` passes, to save runners.
+
+```mermaid
+flowchart LR
+  plan --> fuzz & coverage & wasm
+  plan --> images --> vlab --> Summary --> publish
+  plan --> slow["sanitize, concurrency, check/each,<br/>test, test/each, miri, cross"]
+  lint-rust["lint/rust"] -.-> slow
+  lint-repo["lint/repo"]
+```
+
+`Summary` waits for every job, which the diagram leaves out.
+
+- Before adding an arrow, weigh the runner time it saves against the delay. `lint/rust`
+  takes about five minutes and rarely fails.
+- `fuzz` waits for nothing but the plan, so that a finding shows early.
+- VLAB takes the longest, so nothing should delay the images it tests. It waits for every
+  image of the run, so the merge queue builds no debug image.
 
 ### Main steps
 
@@ -124,10 +146,8 @@ If those queue failures stop being rare, the phasing is worth revisiting.
 
 ### Job matrix
 
-- `lint/repo` checks repository policy and workflows on every run. Image builds wait for it.
+- `lint/repo` checks repository policy and workflows on every run.
 - `lint/rust` runs formatting, Clippy, doctests and API docs on every run.
-  Sanitizers, Miri, cross builds, concurrency tests, check-each, fuzzing and WASM wait
-  for it.
 - `coverage/debug` skips the gateway VM tests. In the merge queue, the sanitizer jobs run
   them.
 - `test/miri` gives each property three times as long in scheduled runs.

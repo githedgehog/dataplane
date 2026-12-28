@@ -87,7 +87,6 @@ test("each phase runs its jobs", () => {
     "check-each",
     "concurrency",
     "coverage/debug",
-    "image/debug",
     "image/release",
     "sanitize",
     "vlab",
@@ -100,13 +99,7 @@ test("each phase runs its jobs", () => {
     "image/release",
   ]);
   const nightly = plannedJobs(trigger("schedule", { schedule: NIGHTLY }));
-  assert.deepEqual(nightly, [
-    "cross",
-    "cross/full",
-    "miri",
-    "test/debug",
-    "wasm",
-  ]);
+  assert.deepEqual(nightly, ["cross", "cross/full", "miri", "test/debug"]);
   assert.deepEqual(
     plannedJobs(trigger("schedule", { schedule: WEEKLY })),
     [...nightly, "test/each", "test/release"].sort(),
@@ -210,10 +203,9 @@ test("no job is planned without the jobs it waits for", async () => {
       if (jobs.some((job) => job === "hlab" || job.startsWith("vlab"))) {
         assert.ok(jobs.includes("image/release"));
       }
-      // GitHub skips a job if one that it needs was skipped.
+      // The qemu-user tests are a step of the cross job.
       if (jobs.some((job) => job.startsWith("cross"))) {
         assert.ok(jobs.includes("cross"));
-        assert.ok(jobs.includes("wasm"));
       }
     }),
   );
@@ -238,7 +230,7 @@ test("a manual run chooses its lab tests by input", () => {
 
 test("matrices take their profiles from the plan", () => {
   assert.deepEqual(profilesOf("test", queue), []);
-  assert.deepEqual(profilesOf("image", queue), ["debug", "release"]);
+  assert.deepEqual(profilesOf("image", queue), ["release"]);
   assert.deepEqual(profilesOf("image", pullRequest()), ["debug"]);
 });
 

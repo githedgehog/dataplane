@@ -82,7 +82,8 @@ const RULES = {
   // in the queue, where it would eject one; the sanitizer and coverage jobs
   // replay the saved corpus there.
   fuzz: { phases: ["draft"], labels: [] },
-  "image/debug": { phases: ["draft", "gate", "main", "release"], labels: [] },
+  // Not in the queue, where vlab would wait for it without using it.
+  "image/debug": { phases: ["draft", "main", "release"], labels: [] },
   "image/release": {
     phases: ["gate", "main", "release"],
     labels: ["vlab", "hlab"],
@@ -101,11 +102,7 @@ const RULES = {
     phases: ["weekly", "release"],
     labels: ["test/all-profiles"],
   },
-  // Cross waits for WASM to limit runner load, so it runs wherever cross does.
-  wasm: {
-    phases: ["draft", "gate", "nightly", "release"],
-    labels: ["wasm", "cross", "cross/full"],
-  },
+  wasm: { phases: ["draft", "gate", "release"], labels: ["wasm"] },
 } as const satisfies Record<string, Rule>;
 
 /** The lab tests, whose rules depend on more than a phase. */
@@ -205,8 +202,8 @@ export const profilesOf = (
   );
 
 /**
- * How many legs of a matrix may run at once. Runs that hold up a merge finish
- * quickly; pull requests and scheduled runs must not crowd them out.
+ * How many legs of a test matrix may run at once. Runs that hold up a merge
+ * finish quickly; pull requests and scheduled runs must not crowd them out.
  */
 export const parallelism = ({ event }: Trigger): number =>
   event === "merge_group" || event === "push" ? 4 : 1;

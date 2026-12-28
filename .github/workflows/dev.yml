@@ -78,6 +78,8 @@ jobs:
       tests: "${{ steps.plan.outputs.tests }}"
       # `strategy` cannot read `env`, so matrices take their limit from here.
       parallel: "${{ steps.plan.outputs.parallel }}"
+      # The tag of the images that vlab tests.
+      version: "${{ steps.version.outputs.version }}"
     steps:
       - name: "Checkout"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
@@ -103,32 +105,12 @@ jobs:
           RUN_HLAB: "${{ inputs.run_hlab_tests }}"
         run: "node scripts/ts/bin/ci-plan.ts"
 
-  version:
-    name: "Generate temp artifact version"
-    runs-on: lab
-
-    permissions:
-      contents: read
-
-    outputs:
-      version: "${{ steps.version-gen.outputs.version }}"
-      ref: "${{ steps.version-gen.outputs.ref }}"
-
-    steps:
-      - &checkout
-        name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Generate temp artifacts version
-        id: version-gen
+      - name: "version"
+        id: "version"
         env:
-          commit_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+          COMMIT: "${{ github.event.pull_request.head.sha || github.sha }}"
         run: |
-          echo "version=v0-${commit_sha::9}" >> "$GITHUB_OUTPUT"
-          echo "ref=${commit_sha}" >> "$GITHUB_OUTPUT"
+          echo "version=v0-${COMMIT::9}" >> "$GITHUB_OUTPUT"
 
   # lint/rust handles debug checks. Release builds still need their own
   # Clippy, doctest and API documentation checks.
@@ -138,6 +120,7 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
+      - lint-rust
     permissions: &test-perms
       contents: "read"
     env: &ci-env
@@ -168,7 +151,12 @@ jobs:
         # Not `checked`: the sanitizer and concurrency jobs exercise that profile.
         profile: "${{ fromJSON(needs.plan.outputs.tests) }}"
     steps:
-      - *checkout
+      - &checkout
+        name: "Checkout repository"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: "false"
+          fetch-depth: 0
 
       - &nix-setup
         uses: "./.github/actions/nix-setup" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
@@ -237,7 +225,6 @@ jobs:
         with:
           limit-access-to-actor: true
 
-  # Gate image builds on repository policy so they can start while Rust checks run.
   lint-repo:
     name: "lint/repo"
     runs-on: "lab"
@@ -251,10 +238,10 @@ jobs:
       - *checkout
       - *nix-setup
 
-      # `build` (and therefore `publish`, which pushes to our container
-      # registry) depends on this whole job, so a check-dependencies failure
-      # here still blocks a container push -- it's just no longer a separate,
-      # uncoupled workflow that could pass or get skipped independently.
+      # `publish` waits for `summary`, and so for this whole job: a
+      # check-dependencies failure here still blocks a release. `build` does
+      # not wait, so the images it pushes for vlab may come from a commit that
+      # fails here.
       #
       # These would be good candidates for the new `parallel:` step keyword
       # (none are compute-heavy or depend on each other), but actionlint
@@ -436,7 +423,9 @@ jobs:
 
       - *tmate
 
-  # Optional jobs need a prerequisite that runs even when the test matrix is skipped.
+  # The slow jobs wait for this one, so that code that fails here costs little.
+  # Not those that give a pull request its first results, nor the images, which
+  # the slowest job of all waits for.
   lint-rust:
     name: "lint/rust"
     runs-on: "lab"
@@ -510,15 +499,13 @@ jobs:
     runs-on: lab
     needs:
       - plan
-      - version
-      - lint-repo
     permissions:
       contents: "read"
       packages: "write" # nix-setup logs into ghcr.io; this job pushes images via `just push-container`
     env: *ci-env
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
+      # No `max-parallel`: vlab waits for every image.
       matrix:
         nix-target:
           - dataplane
@@ -536,7 +523,7 @@ jobs:
         uses: *just
         with:
           recipe: "ci::push-container"
-          recipe_args: "${{ matrix.nix-target }} ${{ matrix.profile }} ${{ needs.version.outputs.version }}"
+          recipe_args: "${{ matrix.nix-target }} ${{ matrix.profile }} ${{ needs.plan.outputs.version }}"
       - *verify-clean-tree
       - *tmate
 
@@ -571,9 +558,9 @@ jobs:
   fuzz:
     if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'fuzz') }}"
     name: "fuzz"
+    # Not lint-rust: a finding blocks the pull request, so it should show early.
     needs:
       - plan
-      - lint-rust
     permissions: *test-perms
     uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
     with:
@@ -810,7 +797,6 @@ jobs:
     runs-on: "lab"
     needs:
       - plan
-      - lint-rust
     permissions: *test-perms
     env: *ci-env
     steps:
@@ -829,7 +815,6 @@ jobs:
     needs:
       - plan
       - lint-rust
-      - wasm
     permissions: *test-perms
     # The anchor, not a copy of it: `cross-test` starts n-vm containers, so it
     # needs `N_VM_HOST_SHARE_DIR` like every other job that runs tests. A
@@ -907,7 +892,6 @@ jobs:
 
   vlab:
     needs:
-      - version
       - build
       - plan
 
@@ -923,7 +907,7 @@ jobs:
           )
         }}
       fabricatorref: master
-      prebuild: "just bump dataplane ${{ needs.version.outputs.version }}-release"
+      prebuild: "just bump dataplane ${{ needs.plan.outputs.version }}-release"
       fabricmode: spine-leaf
       mesh: ${{ !!matrix.mesh }}
       gateway: ${{ !!matrix.gateway }}
@@ -967,7 +951,6 @@ jobs:
       - sanitize
       - test
       - test-each
-      - version
       - vlab
       - wasm
     # Aggregate failures while allowing phased jobs to be skipped.
