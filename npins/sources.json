@@ -158,6 +158,20 @@
       "hash": "sha256-2+t79vfKhlxWQtutYl9WziTQSbVPu63tNbkCPCf2iPk=",
       "frozen": true
     },
+    "crate-parking_lot": {
+      "type": "Git",
+      "repository": {
+        "type": "GitHub",
+        "owner": "githedgehog",
+        "repo": "parking_lot"
+      },
+      "branch": "hh/core-0.9.12-futex-fix",
+      "submodules": false,
+      "revision": "093e28ed23e91267c4a2b4f67d6cc908d0392c78",
+      "url": "https://github.com/githedgehog/parking_lot/archive/093e28ed23e91267c4a2b4f67d6cc908d0392c78.tar.gz",
+      "hash": "sha256-tvS/5SdzeBJfz28RMG2pz6wi2iz6OoIUTEziZDWXLj0=",
+      "frozen": true
+    },
     "crate-rtnetlink": {
       "type": "Git",
       "repository": {
