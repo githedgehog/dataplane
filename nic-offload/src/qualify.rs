@@ -664,7 +664,12 @@ fn coverage() {
         .with_iterations(COVERAGE_CASES)
         .with_type::<([RawMeter; 4], Vec<RawRule>, RawAcls, Vec<RawFrame>)>()
         .for_each(|(meters, rules, acls, frames)| {
-            drawn.set(drawn.get() + 1);
+            // A replayed fuzz corpus is chosen for coverage, not drawn from the generator, so
+            // only generated inputs count toward the ratios below.
+            let generated = bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true);
+            if generated {
+                drawn.set(drawn.get() + 1);
+            }
             let rules = &rules[..rules.len().min(6)];
             let case = Case::new(meters, rules, &hardware_acls(acls));
             let mut stats = stats.borrow_mut();
@@ -708,7 +713,9 @@ fn coverage() {
                         "other"
                     }
                 };
-                *stats.entry(why).or_default() += 1;
+                if generated {
+                    *stats.entry(why).or_default() += 1;
+                }
             }
         });
     let stats = stats.0.into_inner();
