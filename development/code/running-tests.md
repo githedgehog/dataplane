@@ -84,8 +84,9 @@ cargo clippy --all-targets
 
 Every PR runs `lint/rust` and `coverage/debug`. Coverage skips the gateway
 VM tests. To run them before entering the merge queue, add
-`ci:+test/all-profiles` or `ci:+merge-ready` to your PR. Both labels enable
-`test/debug` and `test/release`.
+`ci:+test/all-profiles` or `ci:+merge-ready` to your PR. The first enables
+`test/debug` and `test/release`, which otherwise run only nightly and weekly.
+The second enables the merge queue's jobs, whose sanitizer runs include them.
 
 ## Code Coverage (llvm-cov)
 
@@ -325,8 +326,8 @@ counters, so a late jump can come from a background task.
 ### Fuzz in CI
 
 A campaign runs nightly on `main` and keeps its corpus for the next one. The `test`,
-`sanitize` and `coverage` jobs replay that corpus, as described below. To run a short
-one on a PR, add the `ci:+fuzz/campaign` label. Inputs that crash or hang are in the
+`sanitize` and `coverage` jobs replay that corpus, as described below. Every PR
+also runs a short campaign, and a finding blocks it. Inputs that crash or hang are in the
 `fuzz-findings` artifact. See the
 [workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.
 

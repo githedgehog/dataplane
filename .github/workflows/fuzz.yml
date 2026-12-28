@@ -1,7 +1,7 @@
 # The scheduled fuzz campaign, and the only one that saves the shared corpus and
 # calibration. The steps are in fuzz-campaign.yml.
 #
-# Not part of dev.yml, whose plan would treat a scheduled run as a deep one.
+# Not part of dev.yml, since campaigns that save must run one at a time.
 
 name: "fuzz.yml"
 

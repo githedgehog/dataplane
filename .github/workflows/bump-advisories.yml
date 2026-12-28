@@ -98,7 +98,7 @@ jobs:
             automated
             dependencies
             ci:+merge-ready
-            ci:+fuzz/campaign
+            ci:+nightly
           signoff: "true"
           sign-commits: "true"
           body: "${{ steps.bump.outputs.body }}"

@@ -21,6 +21,12 @@ on:
       - "v*"
   merge_group:
     types: ["checks_requested"]
+  # What each run does is in scripts/ts/lib/ci-plan.ts, by cron expression.
+  schedule:
+    # Monday through Saturday: the nightly jobs.
+    - cron: "22 1 * * 1-6"
+    # Sunday: the weekly jobs too.
+    - cron: "22 1 * * 0"
   workflow_dispatch:
     inputs:
       debug_enabled:
@@ -50,7 +56,7 @@ on:
         default: false
 
 concurrency:
-  group: "${{ github.workflow }}:${{ github.event.pull_request.number || github.event.after || github.event.merge_group && github.run_id }}"
+  group: "${{ github.workflow }}:${{ github.event.pull_request.number || github.event.after || github.run_id }}"
   cancel-in-progress: true
 
 permissions:
@@ -77,13 +83,22 @@ jobs:
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: "false"
+          # Every commit, but no file contents beyond the checkout's: enough to
+          # list what a merge group changes.
+          fetch-depth: 0
+          filter: "blob:none"
 
       # The runner's own Node, without the npm packages.
       - name: "plan"
         id: "plan"
         env:
           EVENT: "${{ github.event_name }}"
+          REF: "${{ github.ref }}"
+          SCHEDULE: "${{ github.event.schedule }}"
           LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}"
+          # What the changes are relative to. A pull request is checked out
+          # merged into its base, the merge commit's first parent.
+          BASE: "${{ github.event.merge_group.base_sha || github.event_name == 'pull_request' && 'HEAD^1' || '' }}"
           SKIP_VLAB: "${{ inputs.skip_vlab_tests }}"
           RUN_HLAB: "${{ inputs.run_hlab_tests }}"
         run: "node scripts/ts/bin/ci-plan.ts"
@@ -490,6 +505,7 @@ jobs:
       - *tmate
 
   build:
+    if: "${{ needs.plan.outputs.images != '[]' }}"
     name: "${{ matrix.nix-target }}/${{ matrix.profile }}"
     runs-on: lab
     needs:
@@ -710,6 +726,8 @@ jobs:
     permissions: *test-perms
     env:
       USER: "runner"
+      # Per property. Nobody waits for a scheduled run.
+      BOLERO_TEST_TIME_MS: "${{ github.event_name == 'schedule' && '30000' || '10000' }}"
     strategy:
       fail-fast: false
       max-parallel: 1
