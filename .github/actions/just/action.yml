@@ -49,6 +49,12 @@ runs:
       env:
         RECIPE: "${{ inputs.recipe }}"
         RECIPE_ARGS: "${{ inputs.recipe_args }}"
+      # Every recipe runs under scripts/ci-mem.sh, which reports the step's peak memory in its log
+      # and the job summary; `scripts/ci-mem-trend.sh` reads those back across runs.  The EXIT
+      # trap reports after a failure too.  Both calls end in `|| true`: a reporting failure must
+      # neither stop the recipe from running nor replace its exit status.
       run: |
         set -euo pipefail
+        "${GITHUB_WORKSPACE}/scripts/ci-mem.sh" start "${RECIPE} ${RECIPE_ARGS}" || true
+        trap '"${GITHUB_WORKSPACE}/scripts/ci-mem.sh" stop || true' EXIT
         just ${JUST_VARS} "${RECIPE}" ${RECIPE_ARGS}
