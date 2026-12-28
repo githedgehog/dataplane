@@ -460,7 +460,7 @@ fn build_fs_config(active: &[config::ActiveShare]) -> Vec<FsConfig> {
         ..Default::default()
     }];
 
-    // One further share per writable window, each served by its own daemon.
+    // One further device per guest share, each served by its own daemon.
     shares.extend(active.iter().map(|active| FsConfig {
         tag: active.share.tag.into(),
         socket: active.share.socket_path.into(),
