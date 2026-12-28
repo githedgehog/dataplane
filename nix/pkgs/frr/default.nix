@@ -187,7 +187,10 @@ stdenv.mkDerivation (finalAttrs: {
     "--enable-watchfrr=yes"
 
     "--enable-shared"
-    "--enable-static"
+    # No static archives: nothing links FRR statically (`dplane-plugin` finds
+    # `libfrr.so`), and an archive installed into `$out` ships in the image
+    # carrying its objects' debug info.  See the guard in `installPhase`.
+    "--disable-static"
     "--enable-static-bin"
 
     # routing protocols
@@ -255,6 +258,23 @@ stdenv.mkDerivation (finalAttrs: {
     # so nothing downstream misses these; `dplane-plugin`, the only thing in
     # this tree that links FRR, builds without them.
     rm -f $out/lib/*.la
+
+    # Static archives are the same hazard with a worse fuse.  Their objects
+    # keep debug info, whose include directories name every `-dev` output the
+    # build read headers from -- and not always as a whole `/nix/store/<hash>-`
+    # path, which is all `nuke-refs` matches, while nix's reference scanner
+    # needs only the bare hash.  That is how, in v0.39.0, `libfrr.a` pulled
+    # libyang-dev, and through `libyang.a` the whole clang/LLVM/gcc toolchain,
+    # into the gateway image (about 2 GiB of its 2.3): the references there
+    # read `store/<hash>-...`, with no `/nix/`.
+    #
+    # `--disable-static` keeps them from being built; this keeps a configure
+    # default or an overlay from quietly bringing them back.
+    if archives=$(find "$out" -name '*.a' -print) && [ -n "$archives" ]; then
+      echo "FRR installed static archives into \$out; nothing links them and they ship:" >&2
+      echo "$archives" >&2
+      exit 1
+    fi
     runHook postInstall
   '';
 

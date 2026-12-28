@@ -90,7 +90,7 @@ let
             + " -Wl,--pop-state";
           configureFlags = orig.configureFlags ++ [
             "--enable-shared"
-            "--enable-static"
+            "--disable-static"
             # FRR's build system has an ODR violation when static bins are enabled;
             # this overrides the base package's --enable-static-bin.
             "--disable-static-bin"
@@ -139,6 +139,11 @@ let
           # which pkgset it came from, so no equivalent fix is needed there.
           nativeBuildInputs = (orig.nativeBuildInputs or [ ]) ++ [ final.buildPackages.nukeReferences ];
           # disallowedReferences = (orig.disallowedReferences or []) ++ [ final.stdenv'.cc ];
+          #
+          # Kept: what FRR loads at runtime.  `fancy.libxcrypt` is not among them -- it is
+          # static-only and linked in, so the only things still naming it are the configure line
+          # FRR records as text (`version.h`, `libfrr.so`).  Keeping that reference shipped its
+          # `libcrypt.a`, whose debug info in turn named glibc's `dev` output.
           preFixup = ''
             find "$out" \
                 -type f \
@@ -147,7 +152,6 @@ let
                 -e ${final.stdenv'.cc.libc} \
                 -e ${final.python3Minimal} \
                 -e ${final.fancy.readline} \
-                -e ${final.fancy.libxcrypt} \
                 -e ${final.fancy.json_c} \
                 ${if libc == "gnu" && !drop-libatomic then "-e ${final.fancy.libatomic}" else ""} \
                 ${if libc == "musl" then "-e ${final.stdenv.cc.cc.lib}" else ""} \
@@ -218,15 +222,15 @@ in
           '';
         })
     );
+    # json-c and readline are shared-only.  FRR loads `libjson-c.so` and `libreadline.so` at
+    # runtime, so both ship in the image -- and so would any static archive installed beside them,
+    # carrying debug info that names the `dev` outputs (glibc's, ncurses') it was compiled against.
+    # Nothing links either statically.  ncurses ships too, and keeps its archives elsewhere.
     json_c =
       (dep prev.json_c).overrideAttrs (orig: {
-        cmakeFlags = (orig.cmakeFlags or [ ]) ++ [
-          "-DENABLE_STATIC=1"
-        ];
+        # json-c's CMake builds and installs a static library unless told not to.
+        cmakeFlags = (orig.cmakeFlags or [ ]) ++ [ "-DBUILD_STATIC_LIBS=OFF" ];
         postInstall = (orig.postInstall or "") + ''
-          mkdir -p $dev/lib
-          $RANLIB libjson-c.a;
-          cp libjson-c.a $out/lib;
           find "$out" \
               -type f \
               -exec remove-references-to -t ${final.stdenv'.cc} '{}' +;
@@ -255,12 +259,24 @@ in
         ];
       })
     );
+    # Static-only, and linked into `libreadline.so`.  `$out` still ships: readline names its
+    # `share/terminfo` as the default terminfo directory.  So the archives -- LTO bitcode whose
+    # debug metadata names glibc's `dev` output -- move to `static`, where only readline's build
+    # sees them, as `fancy.libmd` does for DPDK.  The compatibility links nixpkgs makes beside them
+    # (`libncurses.a -> libncursesw.a`) are relative, so they move intact.
     ncurses = dep (
-      prev.ncurses.override {
+      (prev.ncurses.override {
         stdenv = final.stdenv';
         enableStatic = true;
         withCxx = false;
-      }
+      }).overrideAttrs
+        (orig: {
+          outputs = orig.outputs ++ [ "static" ];
+          postInstall = (orig.postInstall or "") + ''
+            mkdir -p "$static/lib"
+            mv "$out"/lib/*.a "$static/lib/"
+          '';
+        })
     );
     readline = dep (
       (prev.readline.override {
@@ -269,9 +285,11 @@ in
       }).overrideAttrs
         (orig: {
           nativeBuildInputs = (orig.nativeBuildInputs or [ ]) ++ [ prev.removeReferencesTo ];
+          # ncurses' archives, which this links into `libreadline.so`; see `ncurses`.
+          buildInputs = (orig.buildInputs or [ ]) ++ [ final.fancy.ncurses.static ];
           disallowedReferences = (orig.disallowedReferences or [ ]) ++ [ final.stdenv'.cc ];
           configureFlags = (orig.configureFlags or [ ]) ++ [
-            "--enable-static"
+            "--disable-static"
             "--enable-shared"
           ];
           postInstall = (orig.postInstall or "") + ''
