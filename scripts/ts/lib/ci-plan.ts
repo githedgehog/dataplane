@@ -94,6 +94,8 @@ const RULES = {
     phases: ["nightly", "release"],
     labels: ["test/all-profiles"],
   },
+  // Each package's tests, built on its own. Slow, as little is shared.
+  "test/each": { phases: ["weekly"], labels: ["test/each"] },
   // vlab tests the release image itself.
   "test/release": {
     phases: ["weekly", "release"],

@@ -34,11 +34,11 @@ rules, and its tests spell out the jobs of each phase.
 | Phase   | Runs on                                       | Jobs                                                                                    |
 | ------- | --------------------------------------------- | --------------------------------------------------------------------------------------- |
 | draft   | Every Pull Request, draft or not              | `coverage/debug`, `fuzz`, `wasm32-wasip1`, debug image                                  |
-| gate    | Merge queue                                   | The above without `fuzz`; `sanitize`, `concurrency`, `check_each`, release images, VLAB |
+| gate    | Merge queue                                   | The above without `fuzz`; `sanitize`, `concurrency`, `check/each`, release images, VLAB |
 | main    | Pushes to `main`                              | `coverage/debug`, debug and release images                                              |
 | nightly | `main`, Monday to Saturday at 01:22 UTC       | `test/debug`, `test/miri`, `cross`, `wasm32-wasip1`                                     |
-| weekly  | `main`, Sunday at 01:22 UTC                   | The nightly jobs and `test/release`                                                     |
-| release | Pushes to `release/v*` branches and `v*` tags | All of these except `fuzz`                                                              |
+| weekly  | `main`, Sunday at 01:22 UTC                   | The nightly jobs, `test/release` and `test/each`                                        |
+| release | Pushes to `release/v*` branches and `v*` tags | All of these except `fuzz` and `test/each`                                              |
 
 `lint/repo` and `lint/rust` always run. A manual run (`workflow_dispatch`) runs
 everything, except HLAB unless asked for.
@@ -81,6 +81,7 @@ everything, except HLAB unless asked for.
 - `ci:+test/all-profiles` - Add `test/debug` and `test/release`
 - `ci:+sanitize` - Run address and thread sanitizer tests
 - `ci:+check-each` - Check each workspace package independently (all targets)
+- `ci:+test/each` - Run each package's tests, built on their own
 - `ci:+miri` - Run Miri checks
 - `ci:+concurrency` - Run Shuttle and Loom tests
 - `ci:+cross` - Build all cross-platform containers

@@ -76,6 +76,11 @@ sanitize san profile="checked":
 check-each profile="debug":
     just {{ _lab }} profile={{ profile }} check-each-target
 
+# Each package's tests, built and run on their own, so that none passes only
+# thanks to another package's features. `check-each` covers whether they build.
+test-each profile="debug":
+    just {{ _lab }} profile={{ profile }} test-each
+
 # An instrumented link of the whole program is the heaviest the lab runs with or without LTO, so
 # every profile gets the smaller link budget.
 coverage profile="debug":

@@ -109,15 +109,15 @@ test("each phase runs its jobs", () => {
   ]);
   assert.deepEqual(
     plannedJobs(trigger("schedule", { schedule: WEEKLY })),
-    [...nightly, "test/release"].sort(),
+    [...nightly, "test/each", "test/release"].sort(),
   );
 });
 
-test("release branches and tags run all but the fuzz campaign", () => {
+test("release branches and tags run all but fuzzing and test-each", () => {
   for (const ref of ["refs/heads/release/v0.41", "refs/tags/v0.42.0"]) {
     assert.deepEqual(
       plannedJobs(trigger("push", { ref })),
-      jobNames.filter((job) => job !== "fuzz" && job !== "hlab"),
+      jobNames.filter((job) => !["fuzz", "hlab", "test/each"].includes(job)),
     );
   }
 });
@@ -265,6 +265,8 @@ test("dev.yml asks only for jobs that the plan knows", () => {
   ].flatMap(([, names = ""]) =>
     [...names.matchAll(/'([^']*)'/g)].map(([, name = ""]) => name),
   );
-  const matrices = jobNames.filter((job) => /^(image|test)\//.test(job));
+  const matrices = jobNames.filter((job) =>
+    /^(image|test)\/(debug|release)$/.test(job),
+  );
   assert.deepEqual([...new Set([...asked, ...matrices])].sort(), jobNames);
 });

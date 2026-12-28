@@ -583,9 +583,9 @@ jobs:
       CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
       CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
-  check_each:
+  check-each:
     if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'check-each') }}"
-    name: "check_each"
+    name: "check/each"
     runs-on: "lab"
     needs:
       - plan
@@ -599,6 +599,25 @@ jobs:
         uses: *just
         with:
           recipe: "ci::check-each"
+      - *tmate
+
+  test-each:
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'test/each') }}"
+    name: "test/each"
+    runs-on: "lab"
+    needs:
+      - plan
+      - lint-rust
+    permissions: *test-perms
+    env: *ci-env
+    steps:
+      - *checkout
+      - *nix-setup
+      - *restore-fuzz-corpus
+      - name: "test-each"
+        uses: *just
+        with:
+          recipe: "ci::test-each"
       - *tmate
 
   coverage:
@@ -944,9 +963,10 @@ jobs:
       - miri
       # Include prerequisites so dependent skips cannot hide their failures.
       - plan
-      - check_each
+      - check-each
       - sanitize
       - test
+      - test-each
       - version
       - vlab
       - wasm
