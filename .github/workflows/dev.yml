@@ -66,119 +66,27 @@ jobs:
       contents: "read"
     runs-on: "ubuntu-latest"
     outputs:
-      container_profiles: "${{ steps.container-profiles.outputs.value }}"
-      parallel: "${{ steps.parallel.outputs.value }}"
-      profiles: "${{ steps.profiles.outputs.value }}"
-      concurrency: "${{ steps.concurrency.outputs.value }}"
-      cross: "${{ steps.cross.outputs.value }}"
-      cross_full: "${{ steps.cross-full.outputs.value }}"
-      fuzz: "${{ steps.fuzz.outputs.value }}"
-      miri: "${{ steps.miri.outputs.value }}"
-      sanitize: "${{ steps.sanitize.outputs.value }}"
-      check_each: "${{ steps.check-each.outputs.value }}"
-      test: "${{ steps.test.outputs.value }}"
-      wasm: "${{ steps.wasm.outputs.value }}"
+      # The phased jobs to run, and the profiles of those with a profile matrix.
+      jobs: "${{ steps.plan.outputs.jobs }}"
+      images: "${{ steps.plan.outputs.images }}"
+      tests: "${{ steps.plan.outputs.tests }}"
+      # `strategy` cannot read `env`, so matrices take their limit from here.
+      parallel: "${{ steps.plan.outputs.parallel }}"
     steps:
       - name: "Checkout"
         uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           persist-credentials: "false"
 
-      # Let merge-gating runs finish quickly without allowing pull requests to
-      # crowd them out. `strategy` cannot read `env`, so expose this via `plan`.
-      - id: "parallel"
+      # The runner's own Node, without the npm packages.
+      - name: "plan"
+        id: "plan"
         env:
           EVENT: "${{ github.event_name }}"
-        run: |
-          set -euo pipefail
-          case "${EVENT}" in
-            merge_group | push) value="4" ;;
-            *) value="1" ;;
-          esac
-          printf 'value=%s\n' "${value}" >>"${GITHUB_OUTPUT}"
-
-      - id: "miri"
-        uses: &gate "./.github/actions/ci-gate" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
-        with:
-          labels: "miri"
-
-      - id: "sanitize"
-        uses: *gate
-        with:
-          labels: "sanitize"
-
-      # Only the label runs a campaign. ci-gate would also run it on pushes and in
-      # the merge queue, where a new finding would block an unrelated change.
-      - id: "fuzz"
-        env:
           LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}"
-        run: |
-          set -euo pipefail
-          value=false
-          if jq -e 'if type == "array" then index("ci:+fuzz/campaign") != null else false end' \
-               <<<"${LABELS:-[]}" >/dev/null; then
-            value=true
-          fi
-          printf 'value=%s\n' "${value}" >>"${GITHUB_OUTPUT}"
-
-      - id: "cross"
-        uses: *gate
-        with:
-          labels: "cross cross/full"
-
-      - id: "cross-full"
-        uses: *gate
-        with:
-          labels: "cross/full"
-
-      - id: "concurrency"
-        uses: *gate
-        with:
-          labels: "concurrency"
-
-      - id: "check-each"
-        uses: *gate
-        with:
-          labels: "check-each"
-
-      # Coverage runs most debug tests. Keep the gateway VM tests in the
-      # uninstrumented runs because they require the full gateway image.
-      - id: "test"
-        uses: *gate
-        with:
-          labels: "test/all-profiles"
-
-      - id: "profiles"
-        uses: *gate
-        with:
-          labels: "test/all-profiles"
-          on-value: '["debug", "release", "checked"]'
-          off-value: '["debug"]'
-
-      # Lab jobs require release images but not other release/fuzz checks.
-      - id: "container-profiles"
-        uses: *gate
-        with:
-          labels: "test/all-profiles"
-          # The build matrix has no fuzz container targets.
-          on-value: '["debug", "release"]'
-          # Pull-request lab labels require both debug and release images.
-          off-value: >-
-            ${{
-              github.event_name == 'pull_request'
-              && (
-                contains(github.event.pull_request.labels.*.name, 'ci:+vlab')
-                || contains(github.event.pull_request.labels.*.name, 'ci:+hlab')
-              )
-              && '["debug", "release"]'
-              || '["debug"]'
-            }}
-
-      - id: "wasm"
-        uses: *gate
-        with:
-          # Cross waits for WASM to limit runner load.
-          labels: "wasm cross cross/full"
+          SKIP_VLAB: "${{ inputs.skip_vlab_tests }}"
+          RUN_HLAB: "${{ inputs.run_hlab_tests }}"
+        run: "node scripts/ts/bin/ci-plan.ts"
 
   version:
     name: "Generate temp artifact version"
@@ -210,7 +118,7 @@ jobs:
   # lint/rust handles debug checks. Release builds still need their own
   # Clippy, doctest and API documentation checks.
   test:
-    if: "${{ needs.plan.outputs.test == 'true' }}"
+    if: "${{ needs.plan.outputs.tests != '[]' }}"
     name: "test/${{ matrix.profile }}"
     runs-on: "lab"
     needs:
@@ -242,11 +150,8 @@ jobs:
       # Each entry gets its own runner; this limits shared-pool occupancy.
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
-        profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
-        exclude:
-          # `checked` repeats the release compile here; the sanitizer and
-          # concurrency jobs already exercise that profile.
-          - profile: "checked"
+        # Not `checked`: the sanitizer and concurrency jobs exercise that profile.
+        profile: "${{ fromJSON(needs.plan.outputs.tests) }}"
     steps:
       - *checkout
 
@@ -603,7 +508,7 @@ jobs:
           - dataplane
           - validator
         # TODO: enable cfi and safe-stack on release when possible
-        profile: "${{ fromJSON(needs.plan.outputs.container_profiles) }}"
+        profile: "${{ fromJSON(needs.plan.outputs.images) }}"
         exclude:
           - nix-target: validator
             profile: debug
@@ -620,7 +525,7 @@ jobs:
       - *tmate
 
   sanitize:
-    if: "${{ needs.plan.outputs.sanitize == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'sanitize') }}"
     name: "sanitize/${{ matrix.sanitizer }}"
     runs-on: "lab"
     needs:
@@ -648,7 +553,7 @@ jobs:
 
   # The steps fuzz.yml runs nightly, with a smaller budget and without saving.
   fuzz:
-    if: "${{ needs.plan.outputs.fuzz == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'fuzz') }}"
     name: "fuzz"
     needs:
       - plan
@@ -663,7 +568,7 @@ jobs:
       CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
   check_each:
-    if: "${{ needs.plan.outputs.check_each == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'check-each') }}"
     name: "check_each"
     runs-on: "lab"
     needs:
@@ -681,6 +586,7 @@ jobs:
       - *tmate
 
   coverage:
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'coverage/debug') }}"
     name: "coverage/${{ matrix.profile }}"
     runs-on: "lab"
     # Coverage depends only on the plan and can run alongside both lint jobs.
@@ -693,16 +599,10 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
-      # Fuzz provides optimized coverage while retaining safety checks.
       matrix:
-        profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
-        exclude:
-          - profile: release
-          # The sanitizer jobs already run every test at `checked`, and its
-          # report would match the debug one region for region.
-          - profile: checked
-          # Temporarily disabled: coverage/fuzz exhausts runner memory.
-          - profile: fuzz
+        # The sanitizer jobs already run every test at `checked`, and its report
+        # would match the debug one region for region.
+        profile: ["debug"]
     steps:
       - *checkout
       - *nix-setup
@@ -801,7 +701,7 @@ jobs:
       - *tmate
 
   miri:
-    if: "${{ needs.plan.outputs.miri == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'miri') }}"
     name: "test/miri/${{ matrix.cpu }}"
     runs-on: "lab"
     needs:
@@ -868,7 +768,7 @@ jobs:
       - *tmate
 
   wasm:
-    if: "${{ needs.plan.outputs.wasm == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'wasm') }}"
     name: "wasm32-wasip1"
     runs-on: "lab"
     needs:
@@ -886,7 +786,7 @@ jobs:
       - *tmate
 
   cross:
-    if: "${{ needs.plan.outputs.cross == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'cross') }}"
     name: "cross/${{ matrix.target }}/${{ matrix.platform }}/${{ matrix.libc }}"
     runs-on: "lab"
     needs:
@@ -920,7 +820,7 @@ jobs:
       - name: "test"
         if: >-
           ${{
-            needs.plan.outputs.cross_full == 'true'
+            contains(fromJSON(needs.plan.outputs.jobs), 'cross/full')
             && matrix.target == 'dataplane'
             && matrix.libc == 'musl'
           }}
@@ -947,7 +847,7 @@ jobs:
       - *tmate
 
   concurrency:
-    if: "${{ needs.plan.outputs.concurrency == 'true' }}"
+    if: "${{ contains(fromJSON(needs.plan.outputs.jobs), 'concurrency') }}"
     name: "concurrency"
     runs-on: "lab"
     needs:
@@ -978,34 +878,12 @@ jobs:
 
     uses: githedgehog/fabricator/.github/workflows/run-vlab.yaml@master
     with:
-      # ci:+hlab is required to enable hybrid lab tests on PR
-      # ci:+vlab is required to enable virtual lab tests on PR
-      # ci:-vlab opts back out, including for ci:+merge-ready
-      # ci:-upgrade disables upgrade tests on PR
-      # hlab is disabled for main and merge_queue till we have gateway tests for it
-      # ci:+merge-ready mirrors the merge queue, which skips HLAB.
       skip: >-
         ${{
-          github.event_name == 'pull_request'
-          && (
-            contains(github.event.pull_request.labels.*.name, 'ci:-vlab')
-            || matrix.hybrid && !contains(github.event.pull_request.labels.*.name, 'ci:+hlab')
-            || !matrix.hybrid
-               && !contains(github.event.pull_request.labels.*.name, 'ci:+vlab')
-               && !contains(github.event.pull_request.labels.*.name, 'ci:+merge-ready')
-            || matrix.upgradefrom
-               && contains(github.event.pull_request.labels.*.name, 'ci:-upgrade')
-               && !contains(github.event.pull_request.labels.*.name, 'ci:+merge-ready')
+          !contains(
+            fromJSON(needs.plan.outputs.jobs),
+            matrix.hybrid && 'hlab' || matrix.upgradefrom && 'vlab/upgrade' || 'vlab'
           )
-
-          || github.event_name == 'workflow_dispatch'
-          && (
-            matrix.hybrid && inputs.run_hlab_tests != true
-            || !matrix.hybrid && inputs.skip_vlab_tests == true
-          )
-
-          || (github.event_name == 'push' || github.event_name == 'merge_group')
-          && !!matrix.hybrid
         }}
       fabricatorref: master
       prebuild: "just bump dataplane ${{ needs.version.outputs.version }}-release"
