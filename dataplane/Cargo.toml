@@ -12,6 +12,7 @@ default = []
 loom = ["capture/loom", "concurrency/loom", "nat/loom"]
 shuttle = ["capture/shuttle", "concurrency/shuttle", "nat/shuttle", "flow-entry/shuttle", "routing/shuttle"]
 shuttle_dfs = ["concurrency/shuttle_dfs", "shuttle"]
+silence_clippy = ["concurrency/silence_clippy"] # Do not manually enable this feature, let --all-features do it for you
 
 # Without Loom, this target would link an empty test binary.
 [[test]]

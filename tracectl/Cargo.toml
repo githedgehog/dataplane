@@ -10,6 +10,7 @@ evidence = []
 # Forward model-checker features so evidence tests and capture use the correct backend.
 loom = ["concurrency/loom"]
 shuttle = ["concurrency/shuttle"]
+silence_clippy = ["concurrency/silence_clippy"] # Do not manually enable this feature, let --all-features do it for you
 
 [dependencies]
 backtrace = { workspace = true, features = ["std"] }
