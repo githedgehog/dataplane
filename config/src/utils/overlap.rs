@@ -370,7 +370,26 @@ mod tests {
 #[cfg(test)]
 mod bolero_tests {
     use super::*;
+    use lpm::prefix::PortRange;
     use std::ops::Bound::{Excluded, Unbounded};
+
+    // The first and last address of `prefix`, each with its first and last port.
+    fn corners(prefix: &PrefixWithOptionalPorts) -> Vec<PrefixWithOptionalPorts> {
+        let ports = prefix.ports().unwrap_or(PortRange::new_max_range());
+        let length = if prefix.prefix().is_ipv4() {
+            Prefix::MAX_LEN_IPV4
+        } else {
+            Prefix::MAX_LEN_IPV6
+        };
+        [prefix.prefix().network(), prefix.prefix().last_address()]
+            .into_iter()
+            .flat_map(|address| {
+                let host = Prefix::try_from((address, length)).unwrap();
+                [ports.start(), ports.end()]
+                    .map(|port| PrefixWithOptionalPorts::new(host, Some(PortRange::single(port))))
+            })
+            .collect()
+    }
 
     #[test]
     fn test_merge_overlapping_prefixes() {
@@ -383,6 +402,13 @@ mod bolero_tests {
                     for prefix_right in set_clone.range((Excluded(prefix_left), Unbounded)) {
                         assert!(!prefix_left.overlaps(prefix_right));
                     }
+                }
+                // Merging neither drops nor adds addresses and ports.
+                for corner in set.iter().flat_map(corners) {
+                    assert!(set_clone.iter().any(|merged| merged.overlaps(&corner)));
+                }
+                for merged in &set_clone {
+                    assert!(set.iter().any(|prefix| prefix.covers(merged)));
                 }
             });
     }

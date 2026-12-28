@@ -151,7 +151,6 @@ impl IpRangeWithPorts for PrefixWithPorts {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(any(test, feature = "bolero"), derive(bolero::TypeGenerator))]
 pub struct PrefixPortsSet(BTreeSet<PrefixWithOptionalPorts>);
 
 impl PrefixPortsSet {
@@ -793,7 +792,7 @@ impl L4Protocol {
 
 #[cfg(any(test, feature = "bolero"))]
 mod contract {
-    use super::{PortRange, Prefix, PrefixWithOptionalPorts};
+    use super::{PortRange, Prefix, PrefixPortsSet, PrefixWithOptionalPorts};
     use bolero::{Driver, TypeGenerator};
 
     impl TypeGenerator for PortRange {
@@ -809,6 +808,15 @@ mod contract {
             let prefix: Prefix = driver.produce()?;
             let ports: Option<PortRange> = driver.produce()?;
             Some(PrefixWithOptionalPorts::new(prefix, ports))
+        }
+    }
+
+    impl TypeGenerator for PrefixPortsSet {
+        fn generate<D: Driver>(driver: &mut D) -> Option<Self> {
+            // Through a `Vec`: Bolero rejects a `BTreeSet` that draws an entry twice, as it does
+            // once the input runs out.
+            let entries: Vec<PrefixWithOptionalPorts> = driver.produce()?;
+            Some(entries.into_iter().collect())
         }
     }
 }
