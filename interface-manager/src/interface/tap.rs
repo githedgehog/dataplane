@@ -78,6 +78,7 @@ mod helper {
     unsafe impl Send for InterfaceRequest {}
 
     use super::TapDevice;
+    use net::eth::mac::SourceMac;
     use net::interface::{InterfaceIndex, InterfaceName};
     use nix::libc;
     use std::os::fd::{AsRawFd, RawFd};
@@ -94,6 +95,13 @@ mod helper {
     );
 
     nix::ioctl_write_ptr_bad!(
+        /// Set the hardware address of a (tap) device
+        set_hwaddr,
+        libc::SIOCSIFHWADDR,
+        libc::ifreq
+    );
+
+    nix::ioctl_write_ptr_bad!(
         /// Set the carrier flag of a tap device
         set_tap_carrier,
         libc::TUNSETCARRIER,
@@ -105,6 +113,27 @@ mod helper {
         let value = libc::c_int::from(on);
         #[allow(unsafe_code)]
         unsafe { set_tap_carrier(fd, &raw const value) }?;
+        Ok(())
+    }
+
+    /// Set the mac of the tap device on `fd` to `mac`
+    fn set_mac(fd: RawFd, name: &InterfaceName, mac: SourceMac) -> Result<(), std::io::Error> {
+        let mut ifreq = InterfaceRequestInner::new(name).0;
+        let mut sa_data = [0; 14];
+        for (i, byte) in mac.inner().0.iter().enumerate() {
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                sa_data[i] = *byte as libc::c_char;
+            }
+        }
+        ifreq.ifr_ifru = libc::__c_anonymous_ifr_ifru {
+            ifru_hwaddr: libc::sockaddr {
+                sa_family: libc::ARPHRD_ETHER,
+                sa_data,
+            },
+        };
+        #[allow(unsafe_code)]
+        unsafe { set_hwaddr(fd, &raw const ifreq) }?;
         Ok(())
     }
 
@@ -166,6 +195,14 @@ mod helper {
                 warn!("failed to create tap device {name}: {err}");
                 return Err(err);
             }
+
+            // Start the tap with a well-known mac to be later replaced with the port's one.
+            // This is to ease knowing if the mac of an interface (tap) has been dressed.
+            // As this is hygiene rather than a requirement, we don't fail if setting the mac fails.
+            if let Err(e) = set_mac(tap_file.as_raw_fd(), &name, SourceMac::TAP_UNDRESSED) {
+                warn!("Failed to set initial MAC for tap {name}: {e}. Moving on...");
+            }
+
             // Asked for now, on the thread that created the device: the lookup resolves in the
             // calling thread's network namespace, which is the one the device was created in.
             let index = nix::net::if_::if_nametoindex(name.as_ref())
@@ -478,6 +515,7 @@ impl TapRegistry {
 mod tests {
     use super::TapDevice;
     use futures::StreamExt;
+    use net::eth::mac::SourceMac;
     use net::interface::InterfaceName;
     use nix::libc;
     use rtnetlink::LinkUnspec;
@@ -556,6 +594,38 @@ mod tests {
             .expect("the frame reached the tap");
             assert_eq!(read, frame.len());
             assert_eq!(buf[..read], frame[..]);
+        });
+    }
+
+    /// A new tap has the undressed mac
+    #[n_vm::test]
+    fn a_new_tap_has_the_undressed_mac() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let tap = TapDevice::open(&InterfaceName::try_from("tap-mac0").unwrap()).unwrap();
+            let (connection, handle, _) = rtnetlink::new_connection().unwrap();
+            tokio::spawn(connection);
+            let link = handle
+                .link()
+                .get()
+                .match_index(tap.index().to_u32())
+                .execute()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
+            let mac = link
+                .attributes
+                .into_iter()
+                .find_map(|attr| match attr {
+                    LinkAttribute::Address(addr) => Some(SourceMac::try_from(&addr).unwrap()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(mac.is_tap_undressed(), "{mac}");
         });
     }
 

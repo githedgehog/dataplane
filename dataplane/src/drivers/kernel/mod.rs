@@ -151,9 +151,8 @@ impl DriverKernel {
             .block_on(kif::configure_interfaces(&config, cp_ends.is_some()))?;
 
         // Tell the control plane what each interface turned out to be, so its tap can wear the
-        // same MAC and MTU. Without the MAC, ARP for this interface resolves to the tap's random
-        // address and the peer's frames arrive with a destination this interface will not accept.
-        if let Some(ends) = &mut cp_ends {
+        // same MAC and MTU. A tap that is not given its interface's MAC gets no carrier.
+        if let Some(ends) = &cp_ends {
             for kif in &interfaces {
                 let name = InterfaceName::try_from(kif.name.as_str());
                 let mac = kif.mac.map(SourceMac::new);
@@ -169,13 +168,11 @@ impl DriverKernel {
                 } else {
                     warn!(
                         "the kernel reports no usable name and unicast MAC for {} ({:?}), so its \
-                         tap keeps the MAC it was given and ARP for this interface will not resolve",
+                         tap will not be dressed and will have no carrier",
                         kif.name, kif.mac
                     );
                 }
             }
-            // Management waits for the taps to be dressed before applying configurations.
-            ends.finish_reporting();
         }
 
         let links: Vec<(Kif, watch::Sender<Link>)> = match cp_ends.as_mut() {

@@ -8,13 +8,12 @@ use crate::processor::k8s_less_client::{K8sLess, K8sLessError};
 use crate::processor::mgmt_client::ConfigClient;
 use crate::processor::proc::ConfigProcessor;
 use crate::processor::proc::ConfigProcessorParams;
-use interface_manager::monitor::{EthEvent, InterfaceMonitor};
+use interface_manager::monitor::InterfaceMonitor;
 
 use clock::Duration;
 use concurrency::sync::Arc;
 use lifecycle::{CancellationToken, Subsystem};
 use net::interface::InterfaceName;
-use routing::RouterCtlSender;
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, thiserror::Error)]
@@ -27,11 +26,6 @@ pub enum LaunchError {
     K8LessError(#[from] K8sLessError),
     #[error("Mgmt init cancelled before completion")]
     Cancelled,
-    /// The interface monitor stopped before it subscribed to link events.
-    ///
-    /// Mgmt does not start without it: the router would miss changes of link state.
-    #[error("The interface monitor stopped before subscribing to link events")]
-    InterfaceMonitor,
     /// The k8s init task did not run to completion -- it panicked, or its runtime went away.
     ///
     /// Distinct from a k8s error: nothing was learned about the API server, so the message says so
@@ -99,32 +93,6 @@ async fn k8s_mgmt_init(
     Ok(())
 }
 
-async fn interface_event_notify(
-    mut rx: tokio::sync::broadcast::Receiver<EthEvent>,
-    rtr_ctl: RouterCtlSender,
-) {
-    use tokio::sync::broadcast::error::RecvError;
-    loop {
-        tokio::select! {
-            sig = rx.recv() => match sig {
-                Ok(ev) => {
-                    debug!("Notifying router about interface event...");
-                    if rtr_ctl.send_ifevent(ev).await.is_err() {
-                        warn!("Failed to relay interface event to router")
-                    }
-                }
-                Err(RecvError::Lagged(n)) => {
-                    warn!("Dropped {n} interface events (rx lag)");
-                }
-                Err(RecvError::Closed) => {
-                    warn!("Interface monitor channel was closed. Will no longer relay interface events");
-                    break;
-                }
-            },
-        }
-    }
-}
-
 /// Init mgmt synchronously on `handle`, then spawn the long-lived tasks
 /// (config processor, status updater, config watcher) tracked under
 /// `mgmt`. Init observes `mgmt.root_token()` so SIGINT during init returns
@@ -139,31 +107,12 @@ pub fn run_mgmt(
     mgmt: &Subsystem,
     params: MgmtParams,
 ) -> Result<(), LaunchError> {
-    // start interface monitor
+    // Start the interface monitor. The router learns the interfaces from it: the links that exist
+    // when it starts, and every change after.
     let ifmonitor = Arc::new(InterfaceMonitor::new(mgmt.cancel_token()));
-    let if_subsc = ifmonitor.subscribe();
-    let mut monitor_ready = ifmonitor.readiness();
     mgmt.spawn_fatal_on_exit(
         "interface monitor",
-        InterfaceMonitor::run(ifmonitor),
-        handle,
-    );
-    // The router reads the operational state of an interface from the kernel when a config adds
-    // it, and relies on the monitor for the changes after that. The datapath brings its ports up
-    // only once this returns, so no change of carrier comes before the monitor listens.
-    let root = mgmt.root_token();
-    handle.block_on(async {
-        tokio::select! {
-            ready = monitor_ready.wait_for(|ready| *ready) => {
-                // its task is fatal on exit too, so shutdown follows either way
-                ready.map(|_| ()).map_err(|_| LaunchError::InterfaceMonitor)
-            }
-            () = root.cancelled() => Err(LaunchError::Cancelled),
-        }
-    })?;
-    mgmt.spawn_fatal_on_exit(
-        "interface event relay",
-        interface_event_notify(if_subsc, params.processor_params.router_ctl.clone()),
+        InterfaceMonitor::run(ifmonitor, params.processor_params.router_ctl.clone()),
         handle,
     );
 

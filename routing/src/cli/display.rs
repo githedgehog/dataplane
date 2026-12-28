@@ -31,8 +31,8 @@ use crate::rib::vrf::{RouteV4Filter, RouteV6Filter};
 
 use crate::interfaces::iftable::IfTable;
 use crate::interfaces::interface::Attachment;
-use crate::interfaces::interface::{IfDataDot1q, IfDataEthernet};
-use crate::interfaces::interface::{IfState, IfType, Interface};
+use crate::interfaces::interface::IfDataDot1q;
+use crate::interfaces::interface::{IfState, IfType, Interface, RouterInterfaceSpec};
 
 use crate::evpn::rmac::RmacFilter;
 use crate::evpn::{RmacEntry, RmacStore, Vtep};
@@ -43,6 +43,7 @@ use jiff::tz::TimeZone;
 
 use lpm::prefix::IpPrefix;
 use lpm::trie::{PrefixMapTrie, TrieMap};
+use net::eth::mac::SourceMac;
 use net::interface::InterfaceIndex;
 use net::vxlan::Vni;
 use std::borrow::Cow;
@@ -509,35 +510,32 @@ impl Display for IfState {
         f.pad(s)
     }
 }
-impl Display for IfDataEthernet {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "mac:{}", self.mac)
-    }
-}
 impl Display for IfDataDot1q {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "mac:{} vlanid:{}", self.mac, self.vlanid)
+        write!(f, "vlanid:{}", self.vlanid)
     }
-}
-
-fn fmt_iftype_name(f: &mut std::fmt::Formatter<'_>, t: &str) -> std::fmt::Result {
-    write!(f, "{:width$}", t, width = 16)
 }
 
 impl Display for IfType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IfType::Unknown => fmt_iftype_name(f, "Unknown"),
-            IfType::Loopback => fmt_iftype_name(f, "Loopback"),
-            IfType::Ethernet(e) => {
-                fmt_iftype_name(f, "Ethernet")?;
-                e.fmt(f)
-            }
-            IfType::Dot1q(e) => {
-                fmt_iftype_name(f, "802.1q")?;
-                e.fmt(f)
-            }
+            IfType::Unknown => write!(f, "Unknown"),
+            IfType::Loopback => write!(f, "Loopback"),
+            IfType::Ethernet => write!(f, "Ethernet"),
+            IfType::Dot1q(e) => write!(f, "802.1q {e}"),
         }
+    }
+}
+impl Display for RouterInterfaceSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ifindex:{} type:{}", self.ifindex, self.iftype)?;
+        if let Some(mac) = self.mac {
+            write!(f, " mac:{mac}")?;
+        }
+        if let Some(mtu) = self.mtu {
+            write!(f, " mtu:{mtu}")?;
+        }
+        write!(f, " admin:{} oper:{}", self.admin_state, self.oper_state)
     }
 }
 impl Display for Interface {
@@ -548,6 +546,16 @@ impl Display for Interface {
             "---".to_string()
         };
         let mtu = self.mtu.map_or_else(|| "--".to_string(), |m| m.to_string());
+        let undressed = if self.mac.is_some_and(SourceMac::is_tap_undressed) {
+            " (temporary)"
+        } else {
+            ""
+        };
+
+        let iftype = match self.mac {
+            Some(mac) => format!("{:<16} mac:{mac}{undressed}", self.iftype.to_string()),
+            None => self.iftype.to_string(),
+        };
         write!(
             f,
             "{}",
@@ -559,7 +567,7 @@ impl Display for Interface {
                 self.admin_state,
                 self.oper_state,
                 attachment,
-                self.iftype,
+                iftype,
             )
         )?;
 
@@ -600,15 +608,32 @@ fn fmt_interface_addr_heading(f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
     )
 }
 fn fmt_interface_addresses(f: &mut std::fmt::Formatter<'_>, iface: &Interface) -> std::fmt::Result {
-    write!(
-        f,
-        "{}",
-        format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, "")
-    )?;
-    for ifaddr in &iface.addresses {
-        write!(f, " {ifaddr}")?;
+    // ifname and status are only shown for first address
+    for (n, address) in iface.addresses.iter().enumerate() {
+        if n == 0 {
+            writeln!(
+                f,
+                "{}",
+                format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, address)
+            )?;
+        } else {
+            writeln!(
+                f,
+                "{}",
+                format_args!(INTERFACE_ADDR_FMT!(), "", "", address)
+            )?;
+        }
     }
-    writeln!(f)
+
+    // show the interface if it has no address
+    if iface.addresses.is_empty() {
+        return writeln!(
+            f,
+            "{}",
+            format_args!(INTERFACE_ADDR_FMT!(), iface.name, iface.oper_state, "")
+        );
+    }
+    Ok(())
 }
 impl Display for IfTableAddress<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

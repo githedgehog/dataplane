@@ -154,11 +154,8 @@ mod tests {
 
         for (name, ips) in ifaces {
             let ifname = InterfaceName::try_from(*name).expect("Bad interface name");
-            let mut iface = InterfaceConfig::new(
-                ifname,
-                InterfaceType::Ethernet(IfEthConfig { mac: None }),
-                false,
-            );
+            let mut iface =
+                InterfaceConfig::new(ifname, InterfaceType::Ethernet(IfEthConfig { mac: None }));
             for ip in *ips {
                 let (addr, len) = ip.split_once('/').expect("test address needs a mask");
                 iface = iface.add_address(
