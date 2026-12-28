@@ -1529,7 +1529,7 @@ mod tests {
         check!()
             .with_generator(Sequence::default())
             .for_each(|ops: &Vec<Op>| {
-                drawn.fetch_add(1, Relaxed);
+                crate::external::overlay::count_generated(&drawn);
                 let mut draft = Draft::new();
                 for op in ops {
                     let footprint = op.writes(&draft);
@@ -1680,7 +1680,7 @@ mod tests {
         check!()
             .with_generator(Sequence::default())
             .for_each(|ops| {
-                SEQUENCES.fetch_add(1, Relaxed);
+                crate::external::overlay::count_generated(&SEQUENCES);
                 let mut draft = Draft::new();
                 for (index, op) in ops.iter().enumerate() {
                     record(*op);
@@ -1990,7 +1990,7 @@ mod tests {
         check!()
             .with_generator(Sequence::default())
             .for_each(|ops| {
-                drawn.fetch_add(1, Relaxed);
+                crate::external::overlay::count_generated(&drawn);
                 let mut draft = Draft::new();
                 for op in ops {
                     if let Op::RemoveVpc(handle) = *op {

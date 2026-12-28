@@ -1851,7 +1851,7 @@ mod embedded_view_properties {
                 bolero::check!()
                     .with_generator(ShapedIcmpError)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let licensed = h
                             .as_view::<$outer>()
                             .is_some_and(|w| w.as_embedded::<$inner>().is_some());
@@ -1888,7 +1888,7 @@ mod embedded_view_properties {
                     .with_generator(ShapedIcmpError)
                     .for_each(|h: &Headers| {
                         let mut owned = h.clone();
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let licensed = match owned.as_view_mut::<$outer>() {
                             Some(w) => w.as_embedded_mut::<$inner>().is_some(),
                             None => false,
@@ -2063,7 +2063,7 @@ mod embedded_view_properties {
             .with_generator(ShapedIcmpError)
             .for_each(|h: &Headers| {
                 let mut owned = h.clone();
-                SEEN.fetch_add(1, Ordering::Relaxed);
+                crate::headers::count_generated(&SEEN);
                 let licensed = match owned.as_view_mut::<O4V4>() {
                     Some(w) => w.as_embedded_mut::<(&Net, &EmbeddedTransport)>().is_some(),
                     None => false,
@@ -2165,7 +2165,7 @@ mod embedded_view_properties {
                     .with_generator($gen)
                     .for_each(|h: &Headers| {
                         let mut owned = h.clone();
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let immutable = {
                             let Some(outer) = owned.as_view::<$outer>() else {
                                 return;

@@ -764,3 +764,13 @@ async fn test_nat_combination_static_portfwd_icmp_error() {
     assert_eq!(embedded_udp.source().as_u16(), orig_src_port);
     assert_eq!(embedded_udp.destination().as_u16(), orig_dst_port);
 }
+
+/// Adds one to `counter` if bolero generated this input.
+///
+/// A replayed fuzz corpus is chosen for the coverage it reaches, not drawn from the generator, so
+/// it says nothing about the generator's rates, nor counts toward a sample of them.
+pub(crate) fn count_generated(counter: &concurrency::process_global::atomic::AtomicUsize) {
+    if bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true) {
+        counter.fetch_add(1, concurrency::process_global::atomic::Ordering::Relaxed);
+    }
+}

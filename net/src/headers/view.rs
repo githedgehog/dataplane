@@ -2749,7 +2749,7 @@ mod view_mut_properties {
                 bolero::check!()
                     .with_generator($gen)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let licensed = h.as_view::<Shape>().is_some();
                         if licensed {
                             HIT.fetch_add(1, Ordering::Relaxed);
@@ -2793,7 +2793,7 @@ mod view_mut_properties {
                     .with_generator($gen)
                     .for_each(|h: &Headers| {
                         let mut owned = h.clone();
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let licensed = owned.as_view_mut::<Shape>().is_some();
                         if licensed {
                             HIT.fetch_add(1, Ordering::Relaxed);

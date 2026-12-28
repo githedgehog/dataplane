@@ -162,11 +162,11 @@ macro_rules! drive_round_trip {
 
     bolero::check!().with_generator($scenario).cloned().for_each(
         |(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let mut nf = fabric.nf();
 
             for spec in &probes {
@@ -188,7 +188,7 @@ macro_rules! drive_round_trip {
                     "{source}:{sport} translated to {translated}:{translated_port} on the way out, \
                      and the reply came back to {returned}:{returned_port}"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         },
     );
@@ -213,11 +213,11 @@ macro_rules! drive_injectivity {
 
     bolero::check!().with_generator($scenario).cloned().for_each(
         |(exposes, _probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let mut nf = fabric.nf();
 
             let sources = fabric.every_source();
@@ -243,7 +243,7 @@ macro_rules! drive_injectivity {
                          is not one to one for {exposes:#?}"
                     );
                 }
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         },
     );
@@ -271,11 +271,11 @@ macro_rules! drive_frame {
             .with_generator($scenario)
             .cloned()
             .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let mut nf = fabric.nf();
 
                 for spec in &probes {
@@ -311,7 +311,7 @@ macro_rules! drive_frame {
                             "source translation rewrote the source port, which no expose asked for"
                         );
                     }
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
 
@@ -338,11 +338,11 @@ macro_rules! drive_permission {
             .with_generator($scenario)
             .cloned()
             .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let mut nf = fabric.nf();
 
                 for spec in &probes {
@@ -361,7 +361,7 @@ macro_rules! drive_permission {
                         "static NAT translated {source}:{sport} although {stray:?} forbade it; the \
                      packet arrived as {arrival:?}"
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
 
@@ -385,11 +385,11 @@ macro_rules! drive_attribution {
 
     bolero::check!().with_generator($scenario).cloned().for_each(
         |(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let mut nf = fabric.nf();
 
             for spec in &probes {
@@ -417,7 +417,7 @@ macro_rules! drive_attribution {
                     "a packet with {stray:?} was dropped for {reason:?}, which does not describe \
                      what happened to it"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         },
     );
@@ -452,11 +452,11 @@ macro_rules! drive_marking {
 
     bolero::check!().with_generator($scenario).cloned().for_each(
         |(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let mut nf = fabric.nf();
 
             for spec in &probes {
@@ -489,7 +489,7 @@ macro_rules! drive_marking {
                          its checksum does not match a recompute -- so it goes out wrong"
                     );
                 }
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         },
     );
@@ -542,11 +542,11 @@ macro_rules! drive_flow_key_translation {
             .with_generator($scenario)
             .cloned()
             .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let mut nf = fabric.nf();
                 let reader = fabric.tables();
                 let tables = reader
@@ -567,7 +567,7 @@ macro_rules! drive_flow_key_translation {
                     let port = translated.src_port().map_or(0, NonZero::get);
                     let reply = probe.reply(translated.src_ip(), port);
                     check_flow_key_translation(&tables, &mut nf, reply);
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
 

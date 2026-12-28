@@ -98,6 +98,16 @@ fn judged(drawn: usize) -> bool {
     !cfg!(instrumented) && !cfg!(emulated) && !cfg!(sanitized) && drawn >= ENOUGH_PROBES
 }
 
+/// Adds one to `counter` if bolero generated this input.
+///
+/// A replayed fuzz corpus is chosen for the coverage it reaches, not drawn from the generator, so
+/// it says nothing about the generator's rates, nor counts toward a sample of them.
+fn count_generated(counter: &concurrency::process_global::atomic::AtomicUsize) {
+    if bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true) {
+        counter.fetch_add(1, concurrency::process_global::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     drawn: AtomicUsize,
@@ -164,7 +174,7 @@ fn the_stage_agrees_with_the_configuration() {
             let mut acl = filter(&built);
 
             for probe_spec in probe_specs {
-                tally.drawn.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.drawn);
                 let summary = probe_spec.resolve(&built);
                 let Some(packet) = packet_for(&summary) else {
                     continue;
@@ -183,7 +193,7 @@ fn the_stage_agrees_with_the_configuration() {
                             "the configuration denies {summary:?} and the stage let it through \
                              with {got:?}\nspec: {overlay_spec:?}"
                         );
-                        tally.denied.fetch_add(1, Ordering::Relaxed);
+                        count_generated(&tally.denied);
                     }
                     AclAction::Allow => {
                         assert_eq!(
@@ -193,7 +203,7 @@ fn the_stage_agrees_with_the_configuration() {
                         );
                     }
                 }
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.reached);
             }
         });
 
@@ -210,7 +220,7 @@ fn the_summary_survives_the_round_trip_through_a_packet() {
             let built = overlay_spec.build();
 
             for probe_spec in probe_specs {
-                tally.drawn.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.drawn);
                 let summary = probe_spec.resolve(&built);
                 let Some(packet) = packet_for(&summary) else {
                     continue;
@@ -242,7 +252,7 @@ fn the_summary_survives_the_round_trip_through_a_packet() {
                     read.tcp_flags, expected.tcp_flags,
                     "TCP flags came back wrong\nspec: {overlay_spec:?}"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.reached);
             }
         });
 
@@ -260,7 +270,7 @@ fn a_packet_with_no_discriminants_is_dropped() {
             let mut acl = filter(&built);
 
             for probe_spec in probe_specs {
-                tally.drawn.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.drawn);
                 let summary = probe_spec.resolve(&built);
                 let Some(mut packet) = packet_for(&summary) else {
                     continue;
@@ -273,7 +283,7 @@ fn a_packet_with_no_discriminants_is_dropped() {
                     Some(DoneReason::Unroutable),
                     "a packet with no destination vpc was not refused\nspec: {overlay_spec:?}"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.reached);
             }
         });
 
@@ -291,7 +301,7 @@ fn underlay_traffic_is_not_judged() {
             let mut acl = filter(&built);
 
             for probe_spec in probe_specs {
-                tally.drawn.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.drawn);
                 let summary = probe_spec.resolve(&built);
                 let Some(mut packet) = packet_for(&summary) else {
                     continue;
@@ -305,7 +315,7 @@ fn underlay_traffic_is_not_judged() {
                     "a packet that is not overlay traffic was judged by an overlay acl\nspec: \
                      {overlay_spec:?}"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                count_generated(&tally.reached);
             }
         });
 
