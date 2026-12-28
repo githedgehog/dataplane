@@ -231,9 +231,9 @@ regex = { version = "1.13.2", default-features = false, features = [] }
 rkyv = { version = "0.8.18", default-features = false, features = [] }
 roaring = { version = "0.12.0", default-features = false, features = [] }
 # Devlink reload accepts a namespace descriptor for moving mlx5 devices.
-devlink = { git = "https://github.com/githedgehog/devlink.git", rev = "11bb53b4a60fe1fbc206b5f48e65ec8127a47216", default-features = false, features = ["tokio_socket"] }
+devlink = { git = "https://github.com/githedgehog/devlink.git", rev = "1cf6bcbac2cd055d96c27ff955800c4c2088de04", default-features = false, features = ["tokio_socket"] }
 rtnetlink = { git = "https://github.com/githedgehog/rtnetlink.git", rev = "93f43a949f83d771d6635acc80d83b24587555d9", default-features = false, features = [] }
-ethtool2 = { git = "https://github.com/githedgehog/ethtool2.git", rev = "4138b66a334e17e145bcff89edd0b5133a03f645", default-features = false, features = ["tokio_socket"] }
+ethtool2 = { git = "https://github.com/githedgehog/ethtool2.git", rev = "9d0cfc028d7b0009f9b3f4259dcbaea124d090b9", default-features = false, features = ["tokio_socket"] }
 rustls = { version = "0.23.49", default-features = false, features = [] }
 schemars = { version = "1", default-features = false, features = [] }
 serde = { version = "1.0.230", default-features = false, features = [] }
@@ -328,16 +328,18 @@ lto = false
 # does not record one. To move a dependency to its branch head:
 #   npins update --frozen crate-<repo>
 #   then set every `rev` for that repository in this file to the pin's new `revision` and run `cargo update -w`.
-# Not covered: git dependencies of our forks (netlink-packet-{route,devlink,ethtool}, via rtnetlink, devlink and
-# ethtool2) are named by branch in the forks' manifests, and Cargo refuses a `[patch]` to the same repository, so
-# `cargo update` can still move those. Fixing that takes `rev` in the forks.
+# The manifests of devlink and ethtool2 pin netlink-packet-{devlink,ethtool} by `rev`. To move one, change it there first.
+# Not covered: rtnetlink's manifest names netlink-packet-route by branch, and Cargo refuses a `[patch]` to the same
+# repository, so `cargo update` can still move it. Fixing that takes `rev` in rtnetlink.
 [workspace.metadata.git-branches]
 bolero = "hh/v0.14.0"
-devlink = "main"
+devlink = "hh/netlink-packet-core-0.9"
 dplane-rpc = "hh-master-10.7"
-ethtool2 = "main"
+ethtool2 = "hh/netlink-packet-core-0.9"
 fixin = "main"
 left-right = "hh/shuttle"
+netlink-packet-devlink = "hh/netlink-packet-core-0.9"
+netlink-packet-ethtool = "hh/netlink-packet-core-0.9"
 rtnetlink = "hh/tc-actions5"
 stacker = "psm-0.1.24-miri"
 

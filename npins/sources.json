@@ -53,11 +53,11 @@
         "owner": "githedgehog",
         "repo": "devlink"
       },
-      "branch": "main",
+      "branch": "hh/netlink-packet-core-0.9",
       "submodules": false,
-      "revision": "11bb53b4a60fe1fbc206b5f48e65ec8127a47216",
-      "url": "https://github.com/githedgehog/devlink/archive/11bb53b4a60fe1fbc206b5f48e65ec8127a47216.tar.gz",
-      "hash": "sha256-wa/dm8G2AvRp12pjUrQI8BowB55IPkZq4sNcg7NGqnk=",
+      "revision": "1cf6bcbac2cd055d96c27ff955800c4c2088de04",
+      "url": "https://github.com/githedgehog/devlink/archive/1cf6bcbac2cd055d96c27ff955800c4c2088de04.tar.gz",
+      "hash": "sha256-5Z+xzcONnBfH07D7EvGMka09wTMiuEsuKcunHRJflN8=",
       "frozen": true
     },
     "crate-dplane-rpc": {
@@ -81,11 +81,11 @@
         "owner": "githedgehog",
         "repo": "ethtool2"
       },
-      "branch": "main",
+      "branch": "hh/netlink-packet-core-0.9",
       "submodules": false,
-      "revision": "4138b66a334e17e145bcff89edd0b5133a03f645",
-      "url": "https://github.com/githedgehog/ethtool2/archive/4138b66a334e17e145bcff89edd0b5133a03f645.tar.gz",
-      "hash": "sha256-X/VXF+oDCbn75SmrFp0Dw4l3lccj0ROPlKoY4FUPO/I=",
+      "revision": "9d0cfc028d7b0009f9b3f4259dcbaea124d090b9",
+      "url": "https://github.com/githedgehog/ethtool2/archive/9d0cfc028d7b0009f9b3f4259dcbaea124d090b9.tar.gz",
+      "hash": "sha256-KZxdAJjcvKSNMwVoC96NGKEIPv74zx7voswbZaGHfQs=",
       "frozen": true
     },
     "crate-fixin": {
@@ -123,11 +123,11 @@
         "owner": "githedgehog",
         "repo": "netlink-packet-devlink"
       },
-      "branch": "main",
+      "branch": "hh/netlink-packet-core-0.9",
       "submodules": false,
-      "revision": "4c920fa98461432a7386dc98463e846f8902ba1a",
-      "url": "https://github.com/githedgehog/netlink-packet-devlink/archive/4c920fa98461432a7386dc98463e846f8902ba1a.tar.gz",
-      "hash": "sha256-7hFrrFUtoz0exuxgGgVuWiFMP+1Pi76eHOhd2Ga9AUI=",
+      "revision": "c08e840cb8237b26ad43c2a020a7371c859359a1",
+      "url": "https://github.com/githedgehog/netlink-packet-devlink/archive/c08e840cb8237b26ad43c2a020a7371c859359a1.tar.gz",
+      "hash": "sha256-g2TlF3UUuuRVeBlVl2YYt7Rq9MS8Iy8yOQqp+t8bXTQ=",
       "frozen": true
     },
     "crate-netlink-packet-ethtool": {
@@ -137,11 +137,11 @@
         "owner": "githedgehog",
         "repo": "netlink-packet-ethtool"
       },
-      "branch": "main",
+      "branch": "hh/netlink-packet-core-0.9",
       "submodules": false,
-      "revision": "67be0e19672d3bcb9305d1e414660409fa47afb0",
-      "url": "https://github.com/githedgehog/netlink-packet-ethtool/archive/67be0e19672d3bcb9305d1e414660409fa47afb0.tar.gz",
-      "hash": "sha256-FF/ulMf+nfw4j3dl3jBml8l5xBAreT/lS0pLj1NDtC4=",
+      "revision": "745517e86e0f9dfa112769b236476b513d1e6225",
+      "url": "https://github.com/githedgehog/netlink-packet-ethtool/archive/745517e86e0f9dfa112769b236476b513d1e6225.tar.gz",
+      "hash": "sha256-97UGFhL175EcyNZRbNFlDoI3Xwo3nXibyE2fG7hCDIM=",
       "frozen": true
     },
     "crate-netlink-packet-route": {
