@@ -51,6 +51,8 @@ everything, except HLAB unless asked for.
   nightly campaigns on `main` should keep that rare. The merge queue only replays the
   [saved corpus](#fuzzing).
 - `main` repeats little, because the merge queue has tested the same commit.
+- `scheduled-failures.yml` opens an issue when a scheduled run fails, of this workflow or
+  of the fuzz, advisory or bump workflows. It closes the issue once one succeeds.
 
 ### Main steps
 
