@@ -405,12 +405,7 @@ mod contract {
 
     impl TypeGenerator for PciEbdfString {
         fn generate<D: Driver>(driver: &mut D) -> Option<Self> {
-            let domain = driver.produce::<u16>()?;
-            let bus = driver.produce::<u8>()?;
-            let device = driver.produce::<u8>()?;
-            let function = driver.produce::<u8>()?;
-            let s = format!("{domain:04x}:{bus:02x}:{device:02x}.{function:02x}");
-            PciEbdfString::try_new(s).ok()
+            Some(driver.produce::<PciAddress>()?.as_ebdf())
         }
     }
 
