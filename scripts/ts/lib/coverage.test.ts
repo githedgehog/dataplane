@@ -18,6 +18,7 @@ import { type TestContext, test } from "node:test";
 import {
   checkSourcePrefix,
   flattenProfiles,
+  holds,
   llvmCovTargetDir,
   mergeProfiles,
   objectArgs,
@@ -213,4 +214,22 @@ test("a damaged profile is skipped if it is a VM test's, and otherwise an error"
   const pooled = await damaged(`${dir}/other.profraw`);
   await assert.rejects(mergeProfiles([host, pooled, guest], out));
   await assert.rejects(mergeProfiles([host, pooled], out));
+});
+
+test("a directory holds itself and what is in it, through links too", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "coverage-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(`${dir}/out/a`, { recursive: true });
+  await mkdir(`${dir}/out2`);
+  await mkdir(`${dir}/..b`);
+  await symlink("out/a", `${dir}/link`);
+  const out = `${dir}/out`;
+  for (const path of [out, `${out}/a`, `${dir}/link`, `${dir}/link/..`]) {
+    assert.ok(await holds(out, path), path);
+  }
+  assert.ok(await holds(dir, `${dir}/..b`));
+  for (const path of [dir, `${dir}/out2`, `${out}/missing`]) {
+    assert.ok(!(await holds(out, path)), path);
+  }
+  assert.ok(!(await holds(`${dir}/missing`, out)));
 });

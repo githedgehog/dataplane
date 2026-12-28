@@ -2978,7 +2978,7 @@ mod opt_properties {
                 bolero::check!()
                     .with_generator(ThinHeaders)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let strict = h.pat()$(.$pre())*.$strict().done().is_some();
                         let opt = h.pat()$(.$pre())*.$opt().done().is_some();
                         assert!(
@@ -3012,7 +3012,7 @@ mod opt_properties {
                 bolero::check!()
                     .with_generator(ThinHeaders)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let mut owned = h.clone();
                         let strict = owned.pat_mut()$(.$pre())*.$strict().done().is_some();
                         let opt = owned.pat_mut()$(.$pre())*.$opt().done().is_some();
@@ -3137,7 +3137,7 @@ mod opt_properties {
                 bolero::check!()
                     .with_generator(ShapedIcmpError)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let strict = h.pat()$(.$o())*.embedded()$(.$i())*.$strict()
                             .done().is_some();
                         let opt = h.pat()$(.$o())*.embedded()$(.$i())*.$opt()
@@ -3173,7 +3173,7 @@ mod opt_properties {
                 bolero::check!()
                     .with_generator(ShapedIcmpError)
                     .for_each(|h: &Headers| {
-                        SEEN.fetch_add(1, Ordering::Relaxed);
+                        crate::headers::count_generated(&SEEN);
                         let mut owned = h.clone();
                         let strict = owned.pat_mut()$(.$o())*.embedded()$(.$i())*.$strict()
                             .done().is_some();

@@ -225,11 +225,11 @@ fn a_masqueraded_flow_comes_back() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut masq) = fabric.stages();
 
                 for spec in &probes {
@@ -259,7 +259,7 @@ fn a_masqueraded_flow_comes_back() {
                         before,
                         destination_of(&back[0])
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });
@@ -276,11 +276,11 @@ fn a_flow_keeps_its_translation() {
     .with_generator(Scenario { strays: false })
     .cloned()
     .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| settled(||     {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let (mut lookup, mut masq) = fabric.stages();
 
             for spec in &probes {
@@ -300,7 +300,7 @@ fn a_flow_keeps_its_translation() {
                     source_of(&first[0]),
                     source_of(&second[0])
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         }));
     tally.report("stability");
@@ -323,11 +323,11 @@ fn an_internal_endpoint_keeps_one_public_address() {
     .with_generator(Scenario { strays: false })
     .cloned()
     .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| settled(||     {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let (mut lookup, mut masq) = fabric.stages();
 
             for spec in &probes {
@@ -367,7 +367,7 @@ fn an_internal_endpoint_keeps_one_public_address() {
                     source_of(&second[0]),
                     (elsewhere.destination, elsewhere.dport)
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         }));
     tally.report("address pairing");
@@ -421,7 +421,7 @@ fn check_policy_scoped_reuse(
         "under {policy:?}, {before:?} talking to {before_dst:?} got {before_tuple:?}, and talking to {after_dst:?} got {after_tuple:?}; \
          reuse should have been {expected_reuse}"
     );
-    tally.reached.fetch_add(1, Ordering::Relaxed);
+    crate::test::count_generated(&tally.reached);
 }
 
 //= https://www.rfc-editor.org/rfc/rfc4787#section-4.1
@@ -438,11 +438,11 @@ fn mapping_reuse_matches_the_configured_policy() {
             .cloned()
             .for_each(
                 |(exposes, probes, policy): (Vec<VpcExpose>, Vec<ProbeSpec>, MappingPolicy)| {
-                    tally.seen.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.seen);
                     let Some(fabric) = fabric(&exposes) else {
                         return;
                     };
-                    tally.built.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.built);
                     let (mut lookup, mut masq) = fabric.stages();
 
                     for spec in &probes {
@@ -535,11 +535,11 @@ fn a_config_update_never_leaves_two_flows_on_one_tuple() {
             // Endpoint-Independent merges them onto one.
             const SHARED_SPORT: u16 = 1024;
 
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(mut fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
 
             {
                 let (mut lookup, mut masq) = fabric.stages();
@@ -580,7 +580,7 @@ fn a_config_update_never_leaves_two_flows_on_one_tuple() {
                 let before = (probe.source, probe.sport);
                 let out = run(&mut lookup, &mut masq, vec![probe.packet()], probe.arrival.dst_vpcd);
                 if record(before, &out) {
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             }
 
@@ -591,7 +591,7 @@ fn a_config_update_never_leaves_two_flows_on_one_tuple() {
                 let before = (probe.source, probe.sport);
                 let out = run(&mut lookup, &mut masq, vec![probe.packet()], probe.arrival.dst_vpcd);
                 if record(before, &out) {
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             }
         });
@@ -618,11 +618,11 @@ fn distinct_flows_do_not_share_a_translation() {
     .with_generator(Scenario { strays: false })
     .cloned()
     .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| settled(||     {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let (mut lookup, mut masq) = fabric.stages();
 
             let mut taken: BTreeMap<(IpAddr, u16), (IpAddr, u16)> = BTreeMap::new();
@@ -643,7 +643,7 @@ fn distinct_flows_do_not_share_a_translation() {
                          so a reply can only reach one of them"
                     );
                 }
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         }));
     tally.report("exclusivity");
@@ -660,11 +660,11 @@ fn a_translation_stays_inside_the_public_range() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut masq) = fabric.stages();
 
                 for spec in &probes {
@@ -686,7 +686,7 @@ fn a_translation_stays_inside_the_public_range() {
                         "{before:?} was masqueraded to {addr}:{port}, which no expose offers; the \
                      fabric has no route back to it"
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });
@@ -703,11 +703,11 @@ fn nothing_is_masqueraded_without_permission() {
     .with_generator(Scenario { strays: true })
     .cloned()
     .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| settled(||     {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let (mut lookup, mut masq) = fabric.stages();
 
             for spec in &probes {
@@ -733,7 +733,7 @@ fn nothing_is_masqueraded_without_permission() {
                     "masquerade translated {before:?} although {stray:?} forbade it; the packet \
                      arrived as {arrival:?}"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         }));
     tally.report("permission");
@@ -749,11 +749,11 @@ fn a_flow_that_cannot_be_masqueraded_says_so() {
     .with_generator(Scenario { strays: true })
     .cloned()
     .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| settled(||     {
-            tally.seen.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.seen);
             let Some(fabric) = fabric(&exposes) else {
                 return;
             };
-            tally.built.fetch_add(1, Ordering::Relaxed);
+            crate::test::count_generated(&tally.built);
             let (mut lookup, mut masq) = fabric.stages();
 
             for spec in &probes {
@@ -775,7 +775,7 @@ fn a_flow_that_cannot_be_masqueraded_says_so() {
                     "a flow from {before:?} with {stray:?} passed masquerade with no verdict, so \
                      a private address reaches the fabric untranslated"
                 );
-                tally.reached.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.reached);
             }
         }));
     tally.report("attribution");

@@ -3389,6 +3389,17 @@ mod test {
     }
 }
 
+/// Adds one to `counter` if bolero generated this input.
+///
+/// A replayed fuzz corpus is chosen for the coverage it reaches, not drawn from the generator, so
+/// it says nothing about the generator's rates, nor counts toward a sample of them.
+#[cfg(test)]
+pub(crate) fn count_generated(counter: &concurrency::process_global::atomic::AtomicUsize) {
+    if bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true) {
+        counter.fetch_add(1, concurrency::process_global::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod fragment_upper_layer_proto {
     use super::{Headers, Net, NetExt, Transport, UpperLayerProto};

@@ -155,11 +155,11 @@ fn a_forwarded_packet_answers_as_the_published_tuple() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 for spec in &probes {
@@ -182,7 +182,7 @@ fn a_forwarded_packet_answers_as_the_published_tuple() {
                          as {:?} instead of the tuple the client used",
                         source_of(&back[0])
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });
@@ -198,11 +198,11 @@ fn a_forwarded_packet_lands_inside_the_published_target() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 for spec in &probes {
@@ -217,7 +217,7 @@ fn a_forwarded_packet_lands_inside_the_published_target() {
                         "{published:?} was forwarded to {addr}:{port}, outside the matched \
                          rule's backend range"
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });
@@ -234,11 +234,11 @@ fn distinct_published_tuples_reach_distinct_targets() {
         .cloned()
         .for_each(|(exposes, _probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 let mut taken: BTreeMap<(IpAddr, u16), (IpAddr, u16)> = BTreeMap::new();
@@ -270,7 +270,7 @@ fn distinct_published_tuples_reach_distinct_targets() {
                                 (addr, port)
                             );
                         }
-                        tally.reached.fetch_add(1, Ordering::Relaxed);
+                        crate::test::count_generated(&tally.reached);
                     }
                 }
             });
@@ -287,11 +287,11 @@ fn nothing_is_forwarded_that_was_not_published() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 for spec in &probes {
@@ -314,7 +314,7 @@ fn nothing_is_forwarded_that_was_not_published() {
                             "a packet to {before:?} was forwarded although {stray:?} meant no rule \
                              published it"
                         );
-                        tally.reached.fetch_add(1, Ordering::Relaxed);
+                        crate::test::count_generated(&tally.reached);
                     }
                 }
             });
@@ -331,11 +331,11 @@ fn forwarding_touches_only_the_destination() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 for spec in &probes {
@@ -356,7 +356,7 @@ fn forwarding_touches_only_the_destination() {
                         expected,
                         "destination forwarding rewrote the source, so the reply has nowhere to go"
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });
@@ -372,11 +372,11 @@ fn a_forwarded_flow_keeps_its_target() {
         .cloned()
         .for_each(|(exposes, probes): (Vec<VpcExpose>, Vec<ProbeSpec>)| {
             settled(|| {
-                tally.seen.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.seen);
                 let Some(fabric) = fabric(&exposes) else {
                     return;
                 };
-                tally.built.fetch_add(1, Ordering::Relaxed);
+                crate::test::count_generated(&tally.built);
                 let (mut lookup, mut pfw) = fabric.stages();
 
                 for spec in &probes {
@@ -398,7 +398,7 @@ fn a_forwarded_flow_keeps_its_target() {
                          split across two backends",
                         probe.destination
                     );
-                    tally.reached.fetch_add(1, Ordering::Relaxed);
+                    crate::test::count_generated(&tally.reached);
                 }
             });
         });

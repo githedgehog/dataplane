@@ -1,7 +1,7 @@
 # This is the default config used by nextest. It is embedded in the binary at
 # build time. It may be used as a template for .config/nextest.toml.
 
-# `just fuzz-archive` runs each test through a wrapper.
+# Wrappers replay fuzz corpora in ordinary runs and run fuzz campaigns.
 experimental = ["wrapper-scripts"]
 
 [store]
@@ -159,6 +159,14 @@ slow-timeout = { period = "10s", terminate-after = 3 }
 [test-groups]
 vm = { max-threads = 1 }
 
+# Replay each property's fuzz corpus from the campaign that
+# `BOLERO_CAMPAIGN_REPLAY_ROOT` names, which the justfile sets from
+# `FUZZ_REPLAY_ROOT`. Without it, the wrapper only runs the test. Other
+# profiles inherit this; `fuzz` replaces it with its own wrapper.
+[[profile.default.scripts]]
+filter = "all()"
+run-wrapper = "corpus-replay"
+
 # Find hung tests by stopping each test after 10 seconds and the run after five minutes. These
 # limits can also stop valid, slow tests. Rerun reported tests with a normal profile.
 [profile.scratch]
@@ -193,9 +201,14 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 failure-output = "immediate-final"
 
-# bolero-campaign, from the bolero fork the workspace pins, is on the dev
-# shell's PATH; `just fuzz-archive` configures it with BOLERO_CAMPAIGN_*.
+# Both wrappers are bolero-campaign, from the bolero fork the workspace pins. It
+# is on the dev shell's PATH, and the justfile configures it with
+# BOLERO_CAMPAIGN_*. Keep the target runner inside the wrapper so emulated tests
+# use QEMU.
+[scripts.wrapper.corpus-replay]
+command = "bolero-campaign replay --"
+target-runner = "within-wrapper"
+
 [scripts.wrapper.fuzz-corpus]
 command = "bolero-campaign wrap --"
-# Keep the target runner inside the wrapper so emulated tests use QEMU.
 target-runner = "within-wrapper"

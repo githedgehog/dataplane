@@ -597,9 +597,14 @@ impl Sample {
     }
 
     /// Record a successful draw at the start of the `for_each` body.
+    ///
+    /// A replayed fuzz corpus is chosen for the coverage it reaches, not drawn from the generator,
+    /// so it does not count toward the sample.
     pub(crate) fn draw(&self) {
-        self.drawn
-            .fetch_add(1, concurrency::process_global::atomic::Ordering::Relaxed);
+        if bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true) {
+            self.drawn
+                .fetch_add(1, concurrency::process_global::atomic::Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn assert_covered(&self, covered: bool, what: &str) {

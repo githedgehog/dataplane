@@ -457,7 +457,10 @@ macro_rules! survey_drawn {
             .with_generator(Sequence::default())
             .with_iterations(CASES)
             .for_each(|ops| {
-                counter.set(counter.get() + 1);
+                // Only what the generator drew is a sample of it, not a replayed corpus.
+                if bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true) {
+                    counter.set(counter.get() + 1);
+                }
                 let overlay = Sequence::fold(ops)
                     .overlay()
                     .unwrap_or_else(|e| panic!("{ops:?} does not assemble: {e}"));

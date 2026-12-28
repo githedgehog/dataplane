@@ -64,6 +64,14 @@ fuzz_max_input_length := env("FUZZ_MAX_INPUT_LENGTH", "65536")
 
 fuzz_corpus_root := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus")
 
+# The campaign whose corpora the test and coverage recipes replay, through
+# nextest's corpus-replay wrapper. Set it empty to replay none.
+_fuzz_replay_default := fuzz_corpus_root / "tests.all"
+fuzz_replay_root := env("FUZZ_REPLAY_ROOT", _fuzz_replay_default)
+# Absolute, since nextest runs each test in its package's directory. By realpath,
+# because absolute_path() drops `link/..`, which is not where `link` is.
+_replay_env := "BOLERO_CAMPAIGN_REPLAY_ROOT=" + if fuzz_replay_root == "" { "''" } else { '"$(realpath -m -- ' + quote(fuzz_replay_root) + ')"' }
+
 fuzz_jobs := env("FUZZ_JOBS", `echo $(( ($(nproc) + 1) / 2 ))`)
 
 fuzz_len_control := env("FUZZ_LEN_CONTROL", "0")
@@ -235,9 +243,22 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     {{ _just_debuggable_ }}
     echo "pre flight checks pass"
 
+# The default campaign may not have run yet, but one asked for by name must be
+# there: replaying nothing would look the same as replaying it.
+[private]
+[script]
+_check-replay-root:
+    {{ _just_debuggable_ }}
+    root={{ quote(fuzz_replay_root) }}
+    if [[ -n "${root}" && "${root}" != {{ quote(_fuzz_replay_default) }} && ! -d "${root}" ]]; then
+      echo "error: fuzz_replay_root (FUZZ_REPLAY_ROOT) names no directory: ${root}" >&2
+      exit 1
+    fi
+
 # Run nextest on a package or the full suite. Extra arguments go to Nix.
-test package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+[positional-arguments]
+test package="tests.all" *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} {{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- "$@"
 
 # List the bolero targets `just fuzz` can run. Args go to `cargo bolero list`
 [script]
@@ -399,8 +420,9 @@ check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
 # Run each package's test archive with nextest. Pass extra arguments to Nix.
-test-each *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- {{ args }}
+[positional-arguments]
+test-each *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} {{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- "$@"
 
 [script]
 docs package="" *args: (build (if package == "" { "docs.all" } else { "docs.pkg." + package }) args)
@@ -685,9 +707,10 @@ doctest package="" *args: (build (if package == "" { "doctests.all" } else { "do
 
 # Run instrumented tests and report coverage. Args are forwarded to nextest; for example,
 # `just coverage -p dataplane-nat` scopes the run to this crate.
-coverage *args: _ts (setup-roots)
-    BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
-        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- {{ args }}
+[positional-arguments]
+coverage *args: _ts _check-replay-root (setup-roots)
+    {{ _replay_env }} BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
+        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- "$@"
 
 serve_host := "127.0.0.1"
 
@@ -758,9 +781,15 @@ duvet-summary *args: _ts
     {{ _just_debuggable_ }}
     {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-# Run a test archive with coverage and write reports to target/coverage.
-coverage-archive package="tests.all" *args: _ts (setup-roots)
-    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
+# Replays every input of each property's fuzz corpus, not only those that fit its
+# budget. n-vm cannot tell how long that takes, so VM tests get a longer deadline:
+# mgmt's reconcile_fuzz took over four minutes for 520 inputs, instrumented and
+# unoptimized, where the default allows one.
+[doc("Run a test archive with coverage and write reports to target/coverage")]
+[positional-arguments]
+coverage-archive package="tests.all" *args: _ts _check-replay-root (setup-roots)
+    @{{ _replay_env }} BOLERO_CORPUS_REPLAY="${BOLERO_CORPUS_REPLAY:-all}" N_VM_OVERHEAD_SCALE="${N_VM_OVERHEAD_SCALE:-8}" \
+        {{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- "$@"
 
 # Nix instruments Rust and native dependencies such as DPDK. Nextest runs
 # each property in its own process because Bolero exits after fuzzing.
