@@ -159,7 +159,6 @@ Packet-processor coverage checks request fixed sample sizes with `.with_iteratio
 
 `BOLERO_RANDOM_TEST_TIME_MS` overrides the duration but retains iteration limits.
 Sanitized, emulated and feature-gated runs default to a four-second cap.
-CI also sets this cap for deep runs (push, merge queue, manual dispatch, `ci:+merge-ready` or `ci:+fuzz`).
 To set a longer time cap locally:
 
 ```bash
@@ -308,6 +307,14 @@ The summary also flags runs that did not end (`unfinished`), runs without a repo
 (`no-report`), runs whose seed replay took the whole budget (`replay-only`), slow runs,
 low generator validity, flat coverage and large late jumps. Threads share the coverage
 counters, so a late jump can come from a background task.
+
+### Fuzz in CI
+
+A campaign runs nightly on `main` and keeps its corpus for the next one. The `test`,
+`sanitize` and `coverage` jobs replay that corpus, as described below. To run a short
+one on a PR, add the `ci:+fuzz/campaign` label. Inputs that crash or hang are in the
+`fuzz-findings` artifact. See the
+[workflow guide](../../.github/workflows/README.md#fuzzing) for schedules and budgets.
 
 ### Replay corpora in ordinary test runs
 

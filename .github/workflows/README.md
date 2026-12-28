@@ -10,6 +10,7 @@ management, and validate changes before they are merged.
 - [Linting and Validation Workflows](#linting-and-validation-workflows-for-pull-requests)
 - [Dependency Management](#dependency-management)
 - [Version Management](#version-management)
+- [Fuzzing](#fuzzing)
 - [License and Security Scanning](#license-and-security-scanning)
 - [Merge Control](#merge-control)
 
@@ -63,7 +64,8 @@ Production artifacts are produced via nix builds in a separate CI workflow.
 - `ci:+miri` - Run Miri checks
 - `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
-- `ci:+fuzz` - Set a four-second Bolero time cap; iteration limits still apply
+- `ci:+fuzz/campaign` - Run a [fuzz campaign](#fuzzing). A finding fails
+  `Summary`. Nothing else triggers this job, not even `ci:+merge-ready`.
 - `ci:+cross` - Build all cross-platform containers
 - `ci:+cross/full` - Also run the workspace test suite under qemu-user, on the
   two aarch64 musl legs. Gated like every other job, so the merge queue and
@@ -208,6 +210,48 @@ change. Runs inside `nix-shell` for access to the nix-managed toolchain.
 
 - `new_version` - Explicit version string (e.g. `0.15.0`). If not provided,
   the minor version is bumped automatically.
+
+---
+
+## Fuzzing
+
+### Fuzz Campaign (`fuzz.yml`)
+
+#### Purpose
+
+Fuzz every property in the workspace and keep the inputs that reach new code. See
+[Running tests](../../development/code/running-tests.md#fuzz-a-nix-test-archive) for
+how a campaign works.
+
+The steps are in `fuzz-campaign.yml`, a reusable workflow. `fuzz.yml` calls it on a
+schedule, and `dev.yml` calls it on PRs labeled `ci:+fuzz/campaign`, with 20 seconds per
+property. Each campaign:
+
+1. Restores the corpus and the calibration, which holds earlier campaigns' statistics.
+   New properties and those with earlier findings get four times the budget.
+2. Runs `just ci::fuzz`. A property stops early once its coverage plateaus.
+3. Runs `just ci::fuzz-prune` to drop the corpora of tests that no longer exist, and
+   `just ci::fuzz-calibrate` to update the calibration.
+4. Saves the corpus and the calibration, but only in `fuzz.yml` on `main`.
+5. Uploads failing inputs, statistics and the JUnit report as the `fuzz-findings`
+   artifact. Artifacts are public. An input that fails only as its corpus is merged
+   fails the campaign too, and is in its property's `merge.artifacts`.
+
+The job summary counts the properties that tried new inputs, and those whose whole
+budget went to replaying their corpus.
+
+The `test`, `sanitize` and `coverage` jobs in `dev.yml` restore the corpus and
+[replay it](../../development/code/running-tests.md#replay-corpora-in-ordinary-test-runs).
+
+#### Triggers
+
+- Sunday through Friday at 05:00 UTC, 120 seconds per property
+- Saturday at 09:00 UTC, 240 seconds per property
+- Manual dispatch (`workflow_dispatch`) on any branch
+
+#### Manual dispatch options
+
+- `time` - Budget for each property (default `120s`)
 
 ---
 

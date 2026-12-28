@@ -81,6 +81,28 @@ check-each profile="debug":
 coverage profile="debug":
     just {{ _lab-lto }} profile={{ profile }} instrument=coverage coverage-archive
 
+# With a cached calibration, new properties and those with earlier findings get
+# FUZZ_NEW_FACTOR times as long.
+[doc("Run a libFuzzer campaign over every bolero property, for `time` each")]
+fuzz time="20s" profile="checked":
+    just {{ _lab }} profile={{ profile }} fuzz-archive tests.all {{ time }}
+
+_fuzz_root := env("FUZZ_CORPUS_ROOT", justfile_directory() / ".fuzz-corpus")
+_fuzz_campaign := _fuzz_root / "tests.all"
+# Outside the campaign, so that pruning cannot remove it.
+_fuzz_calibration := _fuzz_root / "calibration" / "tests.all.jsonl"
+
+# Goes by the archive's test list, so an interrupted campaign keeps the inputs of
+# tests it never reached.
+[doc("Drop the corpora of tests that no longer exist, before caching the rest")]
+fuzz-prune:
+    just fuzz-prune {{ quote(_fuzz_campaign) }}
+
+# A property that this campaign did not reach keeps the row it has.
+[doc("Keep this campaign's statistics as the next campaigns' calibration")]
+fuzz-calibrate:
+    just fuzz-calibrate {{ quote(_fuzz_campaign) }} {{ quote(_fuzz_calibration) }}
+
 # Optimized fuzz builds let schedule explorers cover more interleavings.
 shuttle profile="checked":
     just {{ if profile == "debug" { _lab } else { _lab-lto } }} profile={{ profile }} features=shuttle test

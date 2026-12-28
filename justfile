@@ -49,8 +49,8 @@ sanitize := ""
 
 # Native runs use each property's duration or iteration count.
 # A time cap overrides `.with_test_time` and can truncate `.with_iterations`.
-# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime;
-# CI also requests this cap for deep runs. Explicit numeric values take precedence.
+# Sanitized, emulated and feature-gated runs default to four seconds to bound runtime.
+# Explicit numeric values take precedence.
 # Empty or nonnumeric values select the defaults below.
 _bolero_test_time_ms := env("BOLERO_RANDOM_TEST_TIME_MS", "")
 export BOLERO_RANDOM_TEST_TIME_MS := if _bolero_test_time_ms =~ "^[0-9]+$" { _bolero_test_time_ms } else if sanitize != "" { "4000" } else if features != "" { "4000" } else if platform !~ "^x86-64" { "4000" } else { "" }
@@ -808,6 +808,17 @@ _fuzz_args := "--corpus-root=" + quote(fuzz_corpus_root) \
     + " --calibration=" + quote(fuzz_calibration) \
     + " --new-factor=" + quote(fuzz_new_factor) \
     + " --merge-seconds=" + quote(fuzz_merge_seconds)
+
+# CI's cache upkeep after a campaign (`ci::fuzz-prune`, `ci::fuzz-calibrate`).
+# `--whole-suite` also drops what belongs to a binary that is gone, so use these
+# only on a campaign over `tests.all`.
+[private]
+fuzz-prune campaign:
+    @bolero-campaign prune {{ quote(campaign) }} --whole-suite
+
+[private]
+fuzz-calibrate campaign calibration:
+    @bolero-campaign calibrate {{ quote(campaign) }} {{ quote(calibration) }} --whole-suite
 
 # Regenerate the summary from the saved reports (bolero-campaign, from the
 # bolero fork, is on the dev shell's PATH).

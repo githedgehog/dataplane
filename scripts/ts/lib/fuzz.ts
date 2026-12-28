@@ -27,6 +27,7 @@ import * as z from "zod";
 import * as ci from "./ci.ts";
 import { parseJson } from "./json.ts";
 import { fatal } from "./main.ts";
+import { type Markdown, markup } from "./markdown.ts";
 import {
   fetchCrates,
   onlyArchive,
@@ -142,6 +143,33 @@ export const calibrationRows = (jsonl: string): number =>
       }
       return parsed.data;
     }).length;
+
+/** The fields of a stats.jsonl row that the job summary counts. */
+const CampaignRow = z.object({
+  earlier: z.boolean(),
+  fuzz_execs: z.number().nullable(),
+});
+
+/**
+ * What a campaign tried, from its stats.jsonl. Replaying a corpus counts
+ * against a property's budget, so a slow one can leave no time for new inputs.
+ */
+export const campaignSummary = (jsonl: string): Markdown => {
+  const rows = jsonl
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line, i) => parseJson(CampaignRow, line, `stats.jsonl line ${i + 1}`))
+    .filter((row) => !row.earlier);
+  const count = (of: (execs: number | null) => boolean) =>
+    rows.filter((row) => of(row.fuzz_execs)).length;
+  return markup`| Properties | Count |
+| --- | ---: |
+| tried new inputs | ${count((n) => n !== null && n > 0)} |
+| only replayed their corpus | ${count((n) => n === 0)} |
+| left no statistics | ${count((n) => n === null)} |
+| **all** | **${rows.length}** |
+`;
+};
 
 /**
  * nextest's tool config for a campaign: the backstop timeout. It goes in a
@@ -363,8 +391,12 @@ const campaign = async (
   // A report that fails must not hide nextest's status. It also lists the
   // inputs that failed.
   const stats = await $`bolero-campaign stats ${root}`.noThrow();
-  if (stats.code !== 0)
+  if (stats.code === 0) {
+    const jsonl = await readFile(join(root, "stats.jsonl"), "utf8");
+    await ci.summary(campaignSummary(jsonl));
+  } else {
     ci.warning(`bolero-campaign stats could not summarise ${root}`);
+  }
   const failed = await mergeFindings(root);
   for (const input of failed) {
     ci.error(`an input failed as its corpus was merged: ${input}`);
