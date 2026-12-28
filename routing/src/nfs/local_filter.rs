@@ -58,9 +58,6 @@ pub fn admits(headers: &Headers) -> bool {
             .or_else(|| headers.eth().map(Eth::ether_type));
         return ether_type.is_some_and(|t| t == EthType::ARP || t == EthType::LLDP);
     };
-    if headers.is_non_first_fragment() {
-        return false;
-    }
     match (net, headers.transport()) {
         (Net::Ipv4(_), Some(Transport::Icmp4(_))) | (Net::Ipv6(_), Some(Transport::Icmp6(_))) => {
             true

@@ -1353,8 +1353,8 @@ fn static_nat_leaves_a_checksum_a_full_recompute_would_agree_with() {
     );
 }
 
-/// A non-first fragment carries payload where the parser may read a transport header. Static NAT
-/// translates its addresses and leaves those octets alone: they are no ports and no checksum.
+/// A non-first fragment carries no transport header. Static NAT translates its addresses and
+/// leaves the fragment body alone, even where it looks like ports.
 #[test]
 fn static_nat_leaves_the_payload_of_a_non_first_fragment_alone() {
     use net::headers::{TryHeaders, TryTransport};
@@ -1403,15 +1403,20 @@ fn static_nat_leaves_the_payload_of_a_non_first_fragment_alone() {
             .try_ipv4_mut()
             .unwrap()
             .set_fragment_offset(FragOffset::new(185).unwrap());
-        let body = packet.headers().try_transport().cloned();
+        // Reparse: the parser stops at a non-first fragment, so the transport bytes become payload.
+        let meta = packet.meta().clone();
+        let mut packet = Packet::new(packet.serialize().unwrap()).unwrap();
+        *packet.meta_mut() = meta;
+        assert_eq!(packet.headers().try_transport(), None);
+        let body = packet.payload().as_ref().to_vec();
 
         let mut out = nat.process([packet]);
         let pkt_out = out.next().expect("one packet out");
         assert_matches!(out.next(), None, "expected only one packet");
 
         assert_eq!(
-            pkt_out.headers().try_transport().cloned(),
-            body,
+            pkt_out.payload().as_ref(),
+            body.as_slice(),
             "static NAT rewrote the payload of a non-first fragment from {src} ({proto:?})"
         );
         if src.octets()[1] == 1 {

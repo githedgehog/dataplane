@@ -2365,7 +2365,9 @@ mod tests {
     #[test]
     fn ipv4_tcp_consistent() {
         bolero::check!().with_type().cloned().for_each(
-            |(eth, ipv4, tcp, payload): (Eth, Ipv4, Tcp, Vec<u8>)| {
+            |(eth, mut ipv4, tcp, payload): (Eth, Ipv4, Tcp, Vec<u8>)| {
+                // A transport header is parsed only from a first fragment.
+                ipv4.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
                 if payload.len() > MAX_PAYLOAD_LEN {
                     return;
                 }
@@ -2723,7 +2725,7 @@ mod tests {
     #[test]
     fn fuzz_built_packets_have_valid_checksums() {
         bolero::check!().with_type().cloned().for_each(
-            |(eth, ipv4, ipv6, tcp, udp, payload, v6, use_tcp): (
+            |(eth, mut ipv4, ipv6, tcp, udp, payload, v6, use_tcp): (
                 Eth,
                 Ipv4,
                 Ipv6,
@@ -2733,6 +2735,8 @@ mod tests {
                 bool,
                 bool,
             )| {
+                // A transport header is parsed only from a first fragment.
+                ipv4.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
                 // A UDP payload to the VXLAN port would be parsed as VXLAN.
                 if payload.len() > MAX_FUZZ_PAYLOAD
                     || (!use_tcp && udp.destination() == Vxlan::PORT)
@@ -2771,7 +2775,7 @@ mod tests {
         use crate::headers::TryHeaders;
 
         bolero::check!().with_type().cloned().for_each(
-            |(outer4, inner4, outer6, inner6, tcp, udp, v6, use_tcp): (
+            |(mut outer4, inner4, outer6, inner6, tcp, udp, v6, use_tcp): (
                 Ipv4,
                 Ipv4,
                 Ipv6,
@@ -2781,6 +2785,8 @@ mod tests {
                 bool,
                 bool,
             )| {
+                // A transport header is parsed only from a first fragment.
+                outer4.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
                 let (tcp_src, tcp_dst) = (tcp.source(), tcp.destination());
                 let (udp_src, udp_dst) = (udp.source(), udp.destination());
                 let quote = move |inner: EmbeddedAssembler| {
@@ -2890,7 +2896,13 @@ mod tests {
 
     #[test]
     fn fuzz_round_trips_through_parse() {
-        let generator = ChainBase::new().eth(|_| {}).ipv4(|_| {}).tcp(|_| {});
+        // A transport header is parsed only from a first fragment.
+        let generator = ChainBase::new()
+            .eth(|_| {})
+            .ipv4(|ip| {
+                ip.set_fragment_offset(crate::ipv4::frag_offset::FragOffset::MIN);
+            })
+            .tcp(|_| {});
 
         bolero::check!()
             .with_generator(generator)

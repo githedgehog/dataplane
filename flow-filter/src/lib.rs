@@ -160,7 +160,7 @@ impl FlowFilter {
         let proto = match upper {
             UpperLayerProto::Carried(proto) => proto,
             // Allow unrestricted exposes to match without inferring a transport.
-            UpperLayerProto::NonFirstFragment => NextHeader::FRAGMENT,
+            UpperLayerProto::NonFirstFragment(_) => NextHeader::FRAGMENT,
             UpperLayerProto::Indeterminate => {
                 debug!("{nfi}: Could not determine the upper-layer protocol, dropping packet");
                 packet.done(DoneReason::Malformed);
@@ -174,11 +174,7 @@ impl FlowFilter {
             src_ip: net.src_addr(),
             dst_ip: net.dst_addr(),
             proto,
-            // The parser may have read ports from fragment payload.
-            ports: match upper {
-                UpperLayerProto::NonFirstFragment => None,
-                _ => transport.and_then(|t| t.src_port().zip(t.dst_port())),
-            },
+            ports: transport.and_then(|t| t.src_port().zip(t.dst_port())),
             gate: revalidation_gate,
         };
         Classification::Lookup {
