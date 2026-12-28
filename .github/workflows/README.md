@@ -26,19 +26,61 @@ toolchain matching what developers use locally.
 
 Production artifacts are produced via nix builds in a separate CI workflow.
 
-### Triggers
+### Phases
 
-- Pull Requests
-- Pushes to `main` branch
-- Tag pushes (`v*`)
-- Merge group checks
-- Manual dispatch (workflow_dispatch)
+What a run does depends on what started it. `scripts/ts/lib/ci-plan.ts` holds the
+rules, and its tests spell out the jobs of each phase.
+
+| Phase   | Runs on                                       | Jobs                                                                                             |
+| ------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| draft   | Every Pull Request, draft or not              | `coverage/debug`, `fuzz`, `wasm32-wasip1`, debug image                                           |
+| gate    | Merge queue                                   | `coverage/debug`, `wasm32-wasip1`, `sanitize`, `concurrency`, `check/each`, release images, VLAB |
+| main    | Pushes to `main`                              | `coverage/debug`, debug and release images                                                       |
+| nightly | `main`, Monday to Saturday at 01:22 UTC       | `test/debug`, `test/miri`, `cross`                                                               |
+| weekly  | `main`, Sunday at 01:22 UTC                   | The nightly jobs, `test/release` and `test/each`                                                 |
+| release | Pushes to `release/v*` branches and `v*` tags | All of these except `fuzz` and `test/each`                                                       |
+
+`lint/repo` and `lint/rust` always run. A manual run (`workflow_dispatch`) runs
+everything, except HLAB unless asked for.
+
+- Put a job in the gate if what it finds must not reach `main`, and later if it rarely
+  fails for the time it takes. A nightly failure has already been merged.
+- Pull Requests and merge groups that change what everything is built from, such as
+  `nix/`, the justfile or `Cargo.lock`, also run the `cross` builds.
+- `fuzz` may find what an earlier change broke, and still blocks the Pull Request. The
+  nightly campaigns on `main` should keep that rare. The merge queue only replays the
+  [saved corpus](#fuzzing).
+- `main` repeats little, because the merge queue has tested the same commit.
+- `scheduled-failures.yml` opens an issue when a scheduled run fails, of this workflow or
+  of the fuzz, advisory or bump workflows. It closes the issue once one succeeds.
+
+### Order
+
+Solid arrows carry something the next job uses. Dotted ones only hold the slow jobs back
+until `lint/rust` passes, to save runners.
+
+```mermaid
+flowchart LR
+  plan --> fuzz & coverage & wasm
+  plan --> images --> vlab --> Summary --> publish
+  plan --> slow["sanitize, concurrency, check/each,<br/>test, test/each, miri, cross"]
+  lint-rust["lint/rust"] -.-> slow
+  lint-repo["lint/repo"]
+```
+
+`Summary` waits for every job, which the diagram leaves out.
+
+- Before adding an arrow, weigh the runner time it saves against the delay. `lint/rust`
+  takes about five minutes and rarely fails.
+- `fuzz` waits for nothing but the plan, so that a finding shows early.
+- VLAB takes the longest, so nothing should delay the images it tests. It waits for every
+  image of the run, so the merge queue builds no debug image.
 
 ### Main steps
 
-1. Plan jobs from the event and `ci:+` labels
-2. Run `lint/repo`, `lint/rust` and debug coverage on pull requests
-3. Run additional tests and specialized jobs according to the plan
+1. Plan jobs from the event, the `ci:+` labels and the changed files
+2. Run `lint/repo` and `lint/rust`
+3. Run the planned jobs
 4. Build and push containers required by VLAB/HLAB
 5. Aggregate required results in the `Summary` job
 6. Publish release artifacts and bump fabricator on tag pushes
@@ -58,18 +100,17 @@ Production artifacts are produced via nix builds in a separate CI workflow.
   not run it either.  It tests this branch's head while the queue tests the
   result of merging it, so a green run here can still fail in the queue if
   `main` moved underneath it
+- `ci:+nightly` - Run the nightly jobs. Use it for changes to the toolchain or the
+  dependencies, which are what those jobs mostly catch
 - `ci:+test/all-profiles` - Add `test/debug` and `test/release`
 - `ci:+sanitize` - Run address and thread sanitizer tests
 - `ci:+check-each` - Check each workspace package independently (all targets)
+- `ci:+test/each` - Run each package's tests, built on their own
 - `ci:+miri` - Run Miri checks
-- `ci:+wasm` - Run the WASM build check
 - `ci:+concurrency` - Run Shuttle and Loom tests
-- `ci:+fuzz/campaign` - Run a [fuzz campaign](#fuzzing). A finding fails
-  `Summary`. Nothing else triggers this job, not even `ci:+merge-ready`.
 - `ci:+cross` - Build all cross-platform containers
 - `ci:+cross/full` - Also run the workspace test suite under qemu-user, on the
-  two aarch64 musl legs. Gated like every other job, so the merge queue and
-  `ci:+merge-ready` include it
+  BlueField-3 musl leg
 - `ci:+vlab` - Run VLAB tests on this PR
 - `ci:+hlab` - Run HLAB tests on this PR
 - `ci:+release` - Enable release tests for VLAB/HLAB on this PR
@@ -95,21 +136,21 @@ does not arise.
 
 Not labelling is also a reasonable choice.
 The gated jobs are the ones judged unlikely to fail, and the merge queue runs
-the full suite regardless, so a bad assumption costs a re-queue rather than a
+the whole gate regardless, so a bad assumption costs a re-queue rather than a
 bad merge.
+The nightly and weekly jobs are the exception: add `ci:+nightly` if your change could
+break them.
 When the merge queue does catch one of these, add the matching label and push
 the fix, which keeps the check on the pull request from then on.
 If those queue failures stop being rare, the phasing is worth revisiting.
 
 ### Job matrix
 
-- `lint/repo` checks repository policy and workflows on every run. Image builds wait for it.
+- `lint/repo` checks repository policy and workflows on every run.
 - `lint/rust` runs formatting, Clippy, doctests and API docs on every run.
-  Sanitizers, Miri, cross builds, concurrency tests, check-each and WASM wait for it.
-- `coverage/debug` runs on every PR and skips the gateway VM tests.
-- Pushes, the merge queue, manual runs and PRs labeled `ci:+merge-ready` or
-  `ci:+test/all-profiles` also run `test/debug` and `test/release`.
-- Miri: required on deep runs; opt-in on pull requests with `ci:+miri`
+- `coverage/debug` skips the gateway VM tests. In the merge queue, the sanitizer jobs run
+  them.
+- `test/miri` gives each property three times as long in scheduled runs.
 - Containers: debug/release for dataplane (FRR included); release for validator
 - VLAB configurations: spine-leaf fabric mode, L2VNI/L3VNI VPC modes,
   with gateway enabled
@@ -212,7 +253,7 @@ target branch does not have.
 1. Run `just bump-advisories`, which runs `cargo update` on each affected crate and
    commits the updates that fix something
 2. Create or replace the Pull Request from `bump/advisories/main`, labeled to run the
-   full matrix and a [fuzz campaign](#fuzzing). Close it if nothing is left to fix
+   merge queue's and the nightly jobs too. Close it if nothing is left to fix
 3. Fail if an advisory has no compatible update. It then needs a new requirement in
    `Cargo.toml`, a patch, or an entry in `deny.toml`
 
@@ -249,12 +290,13 @@ Fuzz every property in the workspace and keep the inputs that reach new code. Se
 how a campaign works.
 
 The steps are in `fuzz-campaign.yml`, a reusable workflow. `fuzz.yml` calls it on a
-schedule, and `dev.yml` calls it on PRs labeled `ci:+fuzz/campaign`, with 20 seconds per
-property. Each campaign:
+schedule, and `dev.yml` calls it on every PR, with 60 seconds per property. Each
+campaign:
 
 1. Restores the corpus and the calibration, which holds earlier campaigns' statistics.
    New properties and those with earlier findings get four times the budget.
-2. Runs `just ci::fuzz`. A property stops early once its coverage plateaus.
+2. Runs `just ci::fuzz`. A property stops early once its coverage plateaus. On PRs,
+   which save nothing, it skips merging the corpora.
 3. Runs `just ci::fuzz-prune` to drop the corpora of tests that no longer exist, and
    `just ci::fuzz-calibrate` to update the calibration.
 4. Saves the corpus and the calibration, but only in `fuzz.yml` on `main`.

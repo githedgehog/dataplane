@@ -1,5 +1,5 @@
 # One fuzz campaign over every property in the workspace. fuzz.yml calls it on a
-# schedule and dev.yml calls it for labeled PRs, so both run the same steps. Only
+# schedule and dev.yml calls it for pull requests, so both run the same steps. Only
 # campaigns on main save the shared corpus and calibration.
 
 name: "fuzz-campaign.yml"
@@ -73,6 +73,8 @@ jobs:
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         env:
           FUZZ_CALIBRATION: ".fuzz-corpus/calibration/tests.all.jsonl"
+          # Merging only shrinks the corpus for the next campaign.
+          FUZZ_MERGE_SECONDS: "${{ inputs.save && '600' || '0' }}"
         with:
           recipe: "ci::fuzz"
           recipe_args: "${{ inputs.time }}"

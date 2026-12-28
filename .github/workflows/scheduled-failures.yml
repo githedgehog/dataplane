@@ -1,0 +1,63 @@
+# Keep one open issue for each workflow whose scheduled run fails, and close it
+# when a later scheduled run succeeds. Nobody watches those runs, and what they
+# find is already on main.
+
+name: "scheduled-failures.yml"
+
+on:
+  # The only trigger that sees another workflow's result. It runs with a token
+  # that can write issues, so never check out or run anything from the run here.
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- reads only the run's name, result and URL
+    workflows:
+      - "dev.yml"
+      - "fuzz.yml"
+      - "advisories.yml"
+      - "bump.yml"
+    types: ["completed"]
+
+# Two runs of one workflow must not both open an issue.
+concurrency:
+  group: "${{ github.workflow }}:${{ github.event.workflow_run.name }}"
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  report:
+    name: "report"
+    if: "${{ github.event.workflow_run.event == 'schedule' }}"
+    runs-on: "ubuntu-latest"
+    permissions:
+      issues: "write" # opens, comments on and closes the issue
+    steps:
+      - name: "update the issue"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          GH_REPO: "${{ github.repository }}"
+          WORKFLOW: "${{ github.event.workflow_run.name }}"
+          RESULT: "${{ github.event.workflow_run.conclusion }}"
+          URL: "${{ github.event.workflow_run.html_url }}"
+        run: |
+          set -euo pipefail
+          title="Scheduled run of ${WORKFLOW} failed"
+          # Only our own issue: anyone can open one with this title.
+          issue="$(gh issue list --state open --app github-actions --limit 1000 --json number,title \
+            | jq -r --arg title "${title}" 'map(select(.title == $title)) | first | .number // empty')"
+          case "${RESULT}" in
+            success)
+              if [ -n "${issue}" ]; then
+                gh issue close "${issue}" --comment "Fixed: ${URL} succeeded."
+              fi
+              ;;
+            # Someone cancelled it, or nothing ran.
+            cancelled | skipped | neutral) ;;
+            *)
+              if [ -n "${issue}" ]; then
+                gh issue comment "${issue}" --body "Still failing: ${URL}"
+              else
+                gh issue create --title "${title}" --body "${URL} ended with \`${RESULT}\`.
+
+          This issue closes itself when a scheduled run succeeds."
+              fi
+              ;;
+          esac
