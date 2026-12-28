@@ -11,10 +11,10 @@
       "version_upper_bound": null,
       "release_prefix": null,
       "submodules": false,
-      "version": "v0.19.3",
-      "revision": "ba8142be5bec44d8e5e6d853750683b1073fe8cd",
-      "url": "https://api.github.com/repos/KaTeX/KaTeX/tarball/refs/tags/v0.19.3",
-      "hash": "sha256-9gBRBcX0PiGzjntcG9kXy0TEUQz7Ed8i4jNmQpl2ftQ="
+      "version": "v0.19.4",
+      "revision": "001dd91dfb970613a91b66b8081a2fa195d418dd",
+      "url": "https://api.github.com/repos/KaTeX/KaTeX/tarball/refs/tags/v0.19.4",
+      "hash": "sha256-73kMP2aUZ7DKoi82QvZYeONpOzgw0VT9I6pezFFa6UQ="
     },
     "crane": {
       "type": "GitRelease",
@@ -370,8 +370,8 @@
       "type": "Channel",
       "name": "nixpkgs-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1151133.c6886d43ba48/nixexprs.tar.xz",
-      "hash": "sha256-Pp3EfeqvOS99ah6ToPRxaZVO2Nim5IKTtqP9lajY4mE="
+      "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1152040.dc6ea0273c33/nixexprs.tar.xz",
+      "hash": "sha256-9Dq2kXFTMP0NRAIMPKDtOyJBb7jVfp2XY1SnJJqWc7g="
     },
     "opengrep": {
       "type": "GitRelease",
@@ -441,9 +441,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "88bc42d9c5909c2ef279c8231f6f128805dae3a8",
-      "url": "https://github.com/oxalica/rust-overlay/archive/88bc42d9c5909c2ef279c8231f6f128805dae3a8.tar.gz",
-      "hash": "sha256-oU9IMC79Amgv5Jl6PtP6srMdS56c/ApC9rKzVBIEIxg="
+      "revision": "571aca634c15edf0765a67167a4aa999f04324fe",
+      "url": "https://github.com/oxalica/rust-overlay/archive/571aca634c15edf0765a67167a4aa999f04324fe.tar.gz",
+      "hash": "sha256-o/hgIfdzx63lANwiyxBLifR23vVS6jK6mreNfvka6Fo="
     },
     "ubuntu-kernel-buildinfo": {
       "type": "Url",
