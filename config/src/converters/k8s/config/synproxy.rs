@@ -3,9 +3,9 @@
 
 //! The SYN proxy settings, from `gateway.alpha.githedgehog.com/syn-proxy`.
 //!
-//! Versioned JSON on the gateway. All fields but `version` are optional; a missing one asks for
-//! the default. `mode` is `"off"`, `"on"` or `"auto"`. In `flowTable`, `onPercent` and
-//! `offPercent` go together, and `minActive` is a duration.
+//! Versioned JSON or YAML on the gateway. All fields but `version` are optional and we use the
+//! default for any field that is missing. `mode` is `"off"`, `"on"` or `"auto"`. In `flowTable`,
+//! `onPercent` and `offPercent` go together, and `minActive` is a duration.
 //!
 //! ```json
 //! {
@@ -18,6 +18,7 @@
 use k8s_intf::gateway_agent_crd::GatewayAgentSpec;
 use serde::Deserialize;
 
+use super::annotations::parse_versioned;
 use super::units;
 use crate::converters::k8s::FromK8sConversionError;
 use crate::external::synproxy::{FlowTableThresholds, SynProxyConfig, SynProxyMode};
@@ -35,22 +36,9 @@ pub fn syn_proxy(spec: &GatewayAgentSpec) -> Result<SynProxyConfig, FromK8sConve
     let Some(value) = annotations.and_then(|a| a.get(SYN_PROXY)) else {
         return Ok(SynProxyConfig::default());
     };
-    parse(value)
+    parse_versioned::<Settings>(value)
         .and_then(|settings| settings.convert())
         .map_err(|detail| FromK8sConversionError::InvalidData(format!("{SYN_PROXY}: {detail}")))
-}
-
-fn parse(value: &str) -> Result<Settings, String> {
-    #[derive(Deserialize)]
-    struct Versioned {
-        version: u32,
-    }
-    let Versioned { version } =
-        serde_json::from_str(value).map_err(|e| format!("not versioned JSON: {e}"))?;
-    if version != 0 {
-        return Err(format!("unknown version {version}"));
-    }
-    serde_json::from_str(value).map_err(|e| format!("version 0: {e}"))
 }
 
 #[derive(Deserialize)]

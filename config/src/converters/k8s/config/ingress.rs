@@ -3,7 +3,7 @@
 
 //! The gateway's ingress policy, from `gateway.alpha.githedgehog.com/ingress-policy`.
 //!
-//! Versioned JSON on the gateway, with a `meters` map as in the
+//! Versioned JSON or YAML on the gateway, with a `meters` map as in the
 //! [rate limits](super::ratelimit) and an ordered `rules` list. A rule has an optional `from` (a
 //! VPC name; omitted, every VPC), an optional `match` (the peering ACL's `src`, `dst`, `proto` and
 //! `tcpFilters`; `vpcSubnet` names a subnet of the `from` VPC, in `src` only), and an `action`:
@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use k8s_intf::gateway_agent_crd::GatewayAgentSpec;
 use serde::Deserialize;
 
+use super::annotations::parse_versioned;
 use super::ratelimit::{Match, MeterSpec};
 use super::{SubnetMap, VpcSubnetMap};
 use crate::converters::k8s::FromK8sConversionError;
@@ -55,22 +56,9 @@ pub fn ingress_policy(spec: &GatewayAgentSpec) -> Result<IngressPolicy, FromK8sC
         .map(super::overlay::extract_subnets)
         .transpose()?
         .unwrap_or_default();
-    parse(value)
+    parse_versioned::<Policy>(value)
         .and_then(|policy| policy.convert(&subnets))
         .map_err(invalid)
-}
-
-fn parse(value: &str) -> Result<Policy, String> {
-    #[derive(Deserialize)]
-    struct Versioned {
-        version: u32,
-    }
-    let Versioned { version } =
-        serde_json::from_str(value).map_err(|e| format!("not versioned JSON: {e}"))?;
-    if version != 0 {
-        return Err(format!("unknown version {version}"));
-    }
-    serde_json::from_str(value).map_err(|e| format!("version 0: {e}"))
 }
 
 #[derive(Deserialize)]

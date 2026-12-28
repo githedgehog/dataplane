@@ -37,6 +37,8 @@ metadata:
       }
 ```
 
+The value can be JSON, as in this example, or YAML if you want to add comments.
+
 - `version` (required): `0`.
 - `mode` (optional): `off`, `on` or `auto`. Default `off`.
 - `flowTable` (optional): when the flow table turns the proxy on and off, in

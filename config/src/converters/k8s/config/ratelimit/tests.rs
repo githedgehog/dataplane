@@ -64,6 +64,30 @@ fn no_annotations_no_rate_limits() {
     assert!(rate_limits(&s).unwrap().is_empty());
 }
 
+/// Check that a YAML policy with comments converts to the same policy as its JSON form
+#[test]
+fn a_yaml_policy_is_the_json_policy() {
+    let json =
+        policy(json!({ "bits": { "rate": "80M", "burst": "10ms" }, "pkts": { "rate": 1000 } }));
+    let yaml = "\
+# Web traffic from vpc-1.
+version: 0
+meters:
+  web:
+    bits: { rate: 80M, burst: 10ms }
+    pkts:
+      rate: 1000 # a bare number, as in JSON
+rules:
+  - from: vpc-1
+    meter: web
+";
+    let from_yaml = spec(&json!({ RATE_LIMITS: yaml }));
+    assert_eq!(
+        rate_limits(&from_yaml).unwrap(),
+        rate_limits(&with_policy(&json)).unwrap()
+    );
+}
+
 #[test]
 fn one_meter_has_bits_and_packets_with_useful_defaults() {
     let tables = convert(json!({"bits": {"rate": "80M"}, "pkts": {"rate": "100k"}}));
