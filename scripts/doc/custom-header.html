@@ -43,7 +43,7 @@ automatically generated file, do not edit!
             for (const code of document.querySelectorAll("pre.language-mermaid > code")) {
                 const pre = code.parentNode;
                 pre.classList.add("mermaid");
-                pre.innerHTML = code.innerText;
+                pre.textContent = code.textContent;
             }
         });
     };
