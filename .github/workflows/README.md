@@ -290,12 +290,13 @@ Fuzz every property in the workspace and keep the inputs that reach new code. Se
 how a campaign works.
 
 The steps are in `fuzz-campaign.yml`, a reusable workflow. `fuzz.yml` calls it on a
-schedule, and `dev.yml` calls it on every PR, with 20 seconds per property. Each
+schedule, and `dev.yml` calls it on every PR, with 60 seconds per property. Each
 campaign:
 
 1. Restores the corpus and the calibration, which holds earlier campaigns' statistics.
    New properties and those with earlier findings get four times the budget.
-2. Runs `just ci::fuzz`. A property stops early once its coverage plateaus.
+2. Runs `just ci::fuzz`. A property stops early once its coverage plateaus. On PRs,
+   which save nothing, it skips merging the corpora.
 3. Runs `just ci::fuzz-prune` to drop the corpora of tests that no longer exist, and
    `just ci::fuzz-calibrate` to update the calibration.
 4. Saves the corpus and the calibration, but only in `fuzz.yml` on `main`.

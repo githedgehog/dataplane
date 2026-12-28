@@ -73,6 +73,8 @@ jobs:
         uses: "./.github/actions/just" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
         env:
           FUZZ_CALIBRATION: ".fuzz-corpus/calibration/tests.all.jsonl"
+          # Merging only shrinks the corpus for the next campaign.
+          FUZZ_MERGE_SECONDS: "${{ inputs.save && '600' || '0' }}"
         with:
           recipe: "ci::fuzz"
           recipe_args: "${{ inputs.time }}"

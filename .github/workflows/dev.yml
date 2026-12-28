@@ -564,7 +564,7 @@ jobs:
     permissions: *test-perms
     uses: "./.github/workflows/fuzz-campaign.yml" # zizmor: ignore[self-repository] -- actionlint and p/default do not support $/ yet
     with:
-      time: "20s"
+      time: "60s"
       debug_enabled: "${{ github.event_name == 'workflow_dispatch' && inputs.debug_enabled }}"
     secrets:
       CACHIX_SIGNING_KEY: "${{ secrets.CACHIX_SIGNING_KEY }}"
