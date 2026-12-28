@@ -477,7 +477,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex 2.0.1",
- "syn 2.0.119",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -664,7 +664,7 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "serde_urlencoded",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -943,7 +943,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "url",
  "uuid",
 ]
@@ -963,7 +963,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1005,7 +1005,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1015,7 +1015,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f7cac61f94c3dde1a995a8819fa609572d309118648f02d166c21ed1bdfd977"
 dependencies = [
  "nix 0.32.0",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -1387,7 +1387,7 @@ dependencies = [
  "rtnetlink",
  "serde",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1407,7 +1407,7 @@ dependencies = [
  "dataplane-lookup",
  "dataplane-match-action",
  "dataplane-net",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1452,7 +1452,7 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "sha2",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1484,7 +1484,7 @@ dependencies = [
  "netdev",
  "nix 0.32.0",
  "rtnetlink",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-test",
@@ -1504,7 +1504,7 @@ dependencies = [
  "nix 0.32.0",
  "pcap-file",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -1522,7 +1522,7 @@ dependencies = [
  "regex",
  "rkyv",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1596,7 +1596,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -1619,7 +1619,7 @@ dependencies = [
  "dataplane-net",
  "nix 0.32.0",
  "serde",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -1650,7 +1650,7 @@ dependencies = [
 name = "dataplane-errno"
 version = "0.42.0"
 dependencies = [
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1674,7 +1674,7 @@ dependencies = [
  "etherparse",
  "linkme",
  "shuttle",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-test",
@@ -1728,7 +1728,7 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1767,7 +1767,7 @@ dependencies = [
  "rtnetlink",
  "strum",
  "strum_macros",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1793,7 +1793,7 @@ dependencies = [
  "rtnetlink",
  "serde",
  "static_assertions",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1823,7 +1823,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
 ]
@@ -1848,7 +1848,7 @@ dependencies = [
  "dataplane-concurrency",
  "left-right",
  "serial_test",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1867,7 +1867,7 @@ version = "0.42.0"
 dependencies = [
  "dataplane-clock",
  "dataplane-net",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -1890,7 +1890,7 @@ dependencies = [
  "prefix-trie",
  "serde",
  "serde_yaml_ng",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -1962,7 +1962,7 @@ dependencies = [
  "pretty_assertions",
  "rtnetlink",
  "serde",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1975,7 +1975,7 @@ dependencies = [
  "bolero",
  "dataplane-clock",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -1986,7 +1986,7 @@ dependencies = [
  "dataplane-n-vm-protocol",
  "nix 0.32.0",
  "parking_lot 0.13.0",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-vsock",
  "tracing",
@@ -2021,7 +2021,7 @@ dependencies = [
  "rtnetlink",
  "serde",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -2076,7 +2076,7 @@ dependencies = [
  "shuttle-dashmap",
  "smallvec 2.0.0",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
  "tracing-test",
@@ -2108,7 +2108,7 @@ dependencies = [
  "static_assertions",
  "strum",
  "strum_macros",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
 ]
@@ -2135,7 +2135,7 @@ dependencies = [
  "dataplane-rekon",
  "metrics",
  "nix 0.32.0",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2152,7 +2152,7 @@ dependencies = [
  "linkme",
  "ordermap",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -2177,7 +2177,7 @@ dependencies = [
  "bolero",
  "dataplane-clock",
  "dataplane-concurrency",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2256,7 +2256,7 @@ dependencies = [
  "serde",
  "similar-asserts",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2287,7 +2287,7 @@ dependencies = [
  "serde",
  "small-map",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tracing",
 ]
@@ -2324,7 +2324,7 @@ dependencies = [
  "dataplane-n-vm",
  "nix 0.32.0",
  "procfs",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
 ]
 
@@ -2346,7 +2346,7 @@ dependencies = [
  "bolero",
  "dataplane-clock",
  "dataplane-concurrency",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2362,7 +2362,7 @@ dependencies = [
  "linkme",
  "ordermap",
  "serial_test",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
  "tracing-error",
  "tracing-subscriber",
@@ -2376,7 +2376,7 @@ dependencies = [
  "bolero",
  "dataplane-lpm",
  "dataplane-net",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2386,7 +2386,7 @@ dependencies = [
  "bolero",
  "ethtool2",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -2409,7 +2409,7 @@ dependencies = [
  "dataplane-net",
  "left-right",
  "serde",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2513,7 +2513,7 @@ dependencies = [
  "netlink-packet-devlink",
  "netlink-packet-generic",
  "netlink-proto 0.12.2",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -2595,7 +2595,7 @@ dependencies = [
  "mio",
  "num-derive",
  "num-traits",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2745,7 +2745,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2767,7 +2767,7 @@ dependencies = [
  "netlink-packet-core 0.8.2",
  "netlink-packet-ethtool",
  "netlink-packet-generic",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -3393,7 +3393,7 @@ dependencies = [
  "hwlocality-sys",
  "libc",
  "strum",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "windows-sys 0.61.2",
 ]
 
@@ -3853,7 +3853,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "windows-link 0.100.0",
 ]
 
@@ -3920,7 +3920,7 @@ dependencies = [
  "jsonptr",
  "serde",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3933,7 +3933,7 @@ dependencies = [
  "pest_derive",
  "regex",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4026,7 +4026,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tower",
@@ -4051,7 +4051,7 @@ dependencies = [
  "serde",
  "serde-value",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4089,7 +4089,7 @@ dependencies = [
  "pin-project",
  "serde",
  "serde_json",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4395,7 +4395,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb4bdc8b0ce69932332cf76d24af69c3a155242af95c226b2ab6c2e371ed1149"
 dependencies = [
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "zerocopy",
  "zerocopy-derive",
 ]
@@ -4494,7 +4494,7 @@ dependencies = [
  "metrics",
  "metrics-util",
  "quanta",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4673,7 +4673,7 @@ dependencies = [
  "netgauze-parse-utils",
  "serde",
  "strum_macros",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4692,7 +4692,7 @@ dependencies = [
  "netgauze-parse-utils",
  "serde",
  "strum_macros",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio-util",
 ]
 
@@ -4714,7 +4714,7 @@ checksum = "42ae850ad30eb4d84ea0135ca3fef1c02abb343a4ba6d3701ee0c3192966eacf"
 dependencies = [
  "ipnet",
  "serde",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4796,7 +4796,7 @@ dependencies = [
  "log",
  "netlink-packet-core 0.8.2",
  "netlink-sys 0.8.8",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4811,7 +4811,7 @@ dependencies = [
  "log",
  "netlink-packet-core 0.9.0",
  "netlink-sys 0.9.0",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4903,7 +4903,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5170,7 +5170,7 @@ dependencies = [
  "byteorder_slice",
  "derive-into-owned",
  "once_cell",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -5194,7 +5194,7 @@ checksum = "e33c6dbf1a8fb7f71742cd70f5e9f0986e60b2d19dc0b28d9ca0d1323259274a"
 dependencies = [
  "arrayvec",
  "bitflags",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "zerocopy",
  "zerocopy-derive",
 ]
@@ -5618,7 +5618,7 @@ dependencies = [
  "spin",
  "symbolic-demangle",
  "tempfile",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "url",
  "uuid",
 ]
@@ -6003,7 +6003,7 @@ dependencies = [
  "netlink-proto 0.13.0",
  "netlink-sys 0.9.0",
  "nix 0.31.4",
- "thiserror 2.0.26",
+ "thiserror 2.0.27",
  "tokio",
 ]
 
@@ -6095,7 +6095,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6868,7 +6868,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6887,7 +6887,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6911,11 +6911,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.26"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.26",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -6931,13 +6931,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.26"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -7700,7 +7701,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
