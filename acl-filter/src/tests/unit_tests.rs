@@ -29,7 +29,7 @@ use net::headers::builder::HeaderStack;
 use net::ipv4::UnicastIpv4Addr;
 use net::ipv4::frag_offset::FragOffset;
 use net::ipv6::UnicastIpv6Addr;
-use net::packet::{DoneReason, Packet, VpcDiscriminant};
+use net::packet::{DoneReason, LbId, Packet, VpcDiscriminant};
 use net::parse::DeParse;
 use net::tcp::{TcpFlags, TcpPort};
 use net::udp::UdpPort;
@@ -844,6 +844,56 @@ fn flow_scope_allows_reply_for_allowed_request() {
     );
     let _request_flow = attach_related_flow(&mut reply, fwd_key);
     assert!(is_allowed(&run(&mut filter, reply)));
+}
+
+// Load-balancer peerings carry no ACL: a packet to a load balancer is not looked up, even where an
+// ordinary peering of its client denies everything
+#[test]
+fn a_packet_to_a_load_balancer_has_no_acl() {
+    let mut filter = build_filter_v4(Some(acl_with_nonmatching_rule(AclAction::Deny)));
+    let lb = VpcDiscriminant::LoadBalancer(LbId::new_checked(1).unwrap());
+    let pkt = packet(
+        vpcd(VNI1),
+        Some(lb),
+        build_tcp_packet(v4("10.0.0.5"), v4("144.100.0.5"), 1234, 80),
+    );
+    assert!(is_allowed(&run(&mut filter, pkt)));
+}
+
+// A backend's reply on a load-balanced flow belongs to the load-balancer peering, not to the
+// ordinary peering of the backend's VPC with the client
+#[test]
+fn a_reply_on_a_load_balanced_flow_skips_the_peering_acl() {
+    let mut filter = build_filter_v4(Some(acl_with_nonmatching_rule(AclAction::Deny)));
+    let reply = || {
+        packet(
+            vpcd(VNI2),
+            Some(vpcd(VNI1)),
+            build_tcp_packet(v4("20.0.0.5"), v4("10.0.0.5"), 8080, 1234),
+        )
+    };
+    let fwd_key = FlowKey::try_from(&packet(
+        vpcd(VNI1),
+        Some(vpcd(VNI2)),
+        build_tcp_packet(v4("10.0.0.5"), v4("144.100.0.5"), 1234, 80),
+    ))
+    .unwrap();
+
+    let mut plain = reply();
+    let _request_flow = attach_related_flow(&mut plain, fwd_key);
+    assert!(is_denied(&run(&mut filter, plain)));
+
+    let mut load_balanced = reply();
+    let _request_flow = attach_related_flow(&mut load_balanced, fwd_key);
+    load_balanced
+        .meta()
+        .flow_info
+        .as_ref()
+        .unwrap()
+        .locked
+        .write()
+        .lb_data = Some(Box::new(String::from("load-balanced")));
+    assert!(is_allowed(&run(&mut filter, load_balanced)));
 }
 
 #[test]

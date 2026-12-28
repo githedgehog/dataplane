@@ -8,7 +8,7 @@ use net::flows::FlowInfo;
 use net::flows::FlowStatus;
 use net::headers::{Headers, Net, NetExt, Transport, TryHeaders, TryIp, UpperLayerProto};
 use net::ip::NextHeader;
-use net::packet::{DoneReason, Packet, PacketMeta};
+use net::packet::{DoneReason, Packet, PacketMeta, VpcDiscriminant};
 use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use pipeline::{NetworkFunction, PipelineData};
@@ -49,6 +49,14 @@ impl AclFilter {
     fn process_packet<Buf: PacketBufferMut>(&mut self, packet: &mut Packet<Buf>) {
         let nfi = &self.name;
         let genid = self.pipeline_data.genid();
+
+        // Load-balancer peerings carry no ACL: validation refuses one
+        if matches!(
+            packet.meta().dst_vpcd,
+            Some(VpcDiscriminant::LoadBalancer(_))
+        ) {
+            return;
+        }
 
         let summary = match PacketSummary::try_from(&*packet) {
             Ok(summary) => summary,
@@ -126,6 +134,12 @@ impl AclFilter {
             return (AclAction::Allow, false);
         };
 
+        // A reply on a load-balanced flow belongs to its load-balancer peering, which has no ACL,
+        // not to a peering between the client and the backend's VPC
+        if flow_info.is_some_and(|flow| flow.locked.read().lb_data.is_some()) {
+            return (AclAction::Allow, false);
+        }
+
         // Look up for an ACL directly matching the packet
         let lookup_result = tables.lookup(summary);
         if let Some(result) = lookup_result {
@@ -199,7 +213,7 @@ impl<Buf: PacketBufferMut> TryFrom<&Packet<Buf>> for PacketSummary {
             return Err(DoneReason::Unroutable);
         };
         let (Ok(src_vni), Ok(dst_vni)) = (Vni::try_from(src_vpcd), Vni::try_from(dst_vpcd)) else {
-            debug!("A load balancer as source or destination has no ACLs yet, dropping packet");
+            debug!("Source or destination is not a VPC, dropping packet");
             return Err(DoneReason::Unroutable);
         };
 

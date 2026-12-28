@@ -254,6 +254,12 @@ impl LoadBalancerTable {
                     lb.name
                 )));
             }
+            if peering.acl.is_some() {
+                return Err(invalid(
+                    "ACLs on load-balancer peerings are not supported yet".into(),
+                ));
+            }
+
             // only the load balancer's address can be presented differently, never the client's
             let manifest = peering.client.validate()?;
             if manifest
@@ -467,6 +473,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::external::overlay::acl::AclAction;
     use crate::external::overlay::vpc::{Vpc, VpcTable};
     use crate::external::overlay::vpcpeering::VpcExpose;
     use lpm::prefix::{Prefix, PrefixWithOptionalPorts};
@@ -690,6 +697,13 @@ mod tests {
             .as_range(v4("192.168.0.0/24"))
             .unwrap()]);
         assert_invalid(validate_peerings(vec![static_nat]), "cannot use NAT");
+
+        let mut acl = peering("p", "vpc-a", "web");
+        acl.acl = Some(Acl::new(AclAction::Deny, vec![]));
+        assert_invalid(
+            validate_peerings(vec![acl]),
+            "ACLs on load-balancer peerings",
+        );
     }
 
     #[test]
