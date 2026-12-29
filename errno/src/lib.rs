@@ -264,6 +264,40 @@ pub const ENOMEDIUM: i32 = libc::ENOMEDIUM;
 pub const EILSEQ: i32 = libc::EILSEQ;
 /// Value too large for defined data type
 pub const EOVERFLOW: i32 = libc::EOVERFLOW;
+/// Interrupted system call should be restarted
+pub const ERESTART: i32 = libc::ERESTART;
+/// Streams pipe error
+pub const ESTRPIPE: i32 = libc::ESTRPIPE;
+/// Structure needs cleaning
+pub const EUCLEAN: i32 = libc::EUCLEAN;
+/// Not a XENIX named type file
+pub const ENOTNAM: i32 = libc::ENOTNAM;
+/// No XENIX semaphores available
+pub const ENAVAIL: i32 = libc::ENAVAIL;
+/// Is a named type file
+pub const EISNAM: i32 = libc::EISNAM;
+/// Remote I/O error
+pub const EREMOTEIO: i32 = libc::EREMOTEIO;
+/// Wrong medium type
+pub const EMEDIUMTYPE: i32 = libc::EMEDIUMTYPE;
+/// Operation canceled
+pub const ECANCELED: i32 = libc::ECANCELED;
+/// Required key not available
+pub const ENOKEY: i32 = libc::ENOKEY;
+/// Key has expired
+pub const EKEYEXPIRED: i32 = libc::EKEYEXPIRED;
+/// Key has been revoked
+pub const EKEYREVOKED: i32 = libc::EKEYREVOKED;
+/// Key was rejected by service
+pub const EKEYREJECTED: i32 = libc::EKEYREJECTED;
+/// Owner died
+pub const EOWNERDEAD: i32 = libc::EOWNERDEAD;
+/// State not recoverable
+pub const ENOTRECOVERABLE: i32 = libc::ENOTRECOVERABLE;
+/// Operation not possible due to RF-kill
+pub const ERFKILL: i32 = libc::ERFKILL;
+/// Memory page has hardware error
+pub const EHWPOISON: i32 = libc::EHWPOISON;
 
 ///  Not super-user
 pub const NEG_EPERM: i32 = -EPERM;
@@ -515,6 +549,40 @@ pub const NEG_ENOMEDIUM: i32 = -ENOMEDIUM;
 pub const NEG_EILSEQ: i32 = -EILSEQ;
 /// Value too large for defined data type
 pub const NEG_EOVERFLOW: i32 = -EOVERFLOW;
+/// Interrupted system call should be restarted
+pub const NEG_ERESTART: i32 = -ERESTART;
+/// Streams pipe error
+pub const NEG_ESTRPIPE: i32 = -ESTRPIPE;
+/// Structure needs cleaning
+pub const NEG_EUCLEAN: i32 = -EUCLEAN;
+/// Not a XENIX named type file
+pub const NEG_ENOTNAM: i32 = -ENOTNAM;
+/// No XENIX semaphores available
+pub const NEG_ENAVAIL: i32 = -ENAVAIL;
+/// Is a named type file
+pub const NEG_EISNAM: i32 = -EISNAM;
+/// Remote I/O error
+pub const NEG_EREMOTEIO: i32 = -EREMOTEIO;
+/// Wrong medium type
+pub const NEG_EMEDIUMTYPE: i32 = -EMEDIUMTYPE;
+/// Operation canceled
+pub const NEG_ECANCELED: i32 = -ECANCELED;
+/// Required key not available
+pub const NEG_ENOKEY: i32 = -ENOKEY;
+/// Key has expired
+pub const NEG_EKEYEXPIRED: i32 = -EKEYEXPIRED;
+/// Key has been revoked
+pub const NEG_EKEYREVOKED: i32 = -EKEYREVOKED;
+/// Key was rejected by service
+pub const NEG_EKEYREJECTED: i32 = -EKEYREJECTED;
+/// Owner died
+pub const NEG_EOWNERDEAD: i32 = -EOWNERDEAD;
+/// State not recoverable
+pub const NEG_ENOTRECOVERABLE: i32 = -ENOTRECOVERABLE;
+/// Operation not possible due to RF-kill
+pub const NEG_ERFKILL: i32 = -ERFKILL;
+/// Memory page has hardware error
+pub const NEG_EHWPOISON: i32 = -EHWPOISON;
 
 /// Standard errno values
 #[derive(Debug, Copy, Clone, Eq, PartialEq, thiserror::Error)]
@@ -868,6 +936,57 @@ pub enum StandardErrno {
     /// Value too large for defined data type
     #[error("Value too large for defined data type")]
     Overflow = EOVERFLOW,
+    /// Interrupted system call should be restarted
+    #[error("Interrupted system call should be restarted")]
+    Restart = ERESTART,
+    /// Streams pipe error
+    #[error("Streams pipe error")]
+    StreamsPipe = ESTRPIPE,
+    /// Structure needs cleaning
+    #[error("Structure needs cleaning")]
+    StructureNeedsCleaning = EUCLEAN,
+    /// Not a XENIX named type file
+    #[error("Not a XENIX named type file")]
+    NotAXenixNamedTypeFile = ENOTNAM,
+    /// No XENIX semaphores available
+    #[error("No XENIX semaphores available")]
+    NoXenixSemaphoresAvailable = ENAVAIL,
+    /// Is a named type file
+    #[error("Is a named type file")]
+    IsANamedTypeFile = EISNAM,
+    /// Remote I/O error
+    #[error("Remote I/O error")]
+    RemoteIo = EREMOTEIO,
+    /// Wrong medium type
+    #[error("Wrong medium type")]
+    WrongMediumType = EMEDIUMTYPE,
+    /// Operation canceled
+    #[error("Operation canceled")]
+    Canceled = ECANCELED,
+    /// Required key not available
+    #[error("Required key not available")]
+    RequiredKeyNotAvailable = ENOKEY,
+    /// Key has expired
+    #[error("Key has expired")]
+    KeyExpired = EKEYEXPIRED,
+    /// Key has been revoked
+    #[error("Key has been revoked")]
+    KeyRevoked = EKEYREVOKED,
+    /// Key was rejected by service
+    #[error("Key was rejected by service")]
+    KeyRejected = EKEYREJECTED,
+    /// Owner died
+    #[error("Owner died")]
+    OwnerDied = EOWNERDEAD,
+    /// State not recoverable
+    #[error("State not recoverable")]
+    StateNotRecoverable = ENOTRECOVERABLE,
+    /// Operation not possible due to RF-kill
+    #[error("Operation not possible due to RF-kill")]
+    RfKill = ERFKILL,
+    /// Memory page has hardware error
+    #[error("Memory page has hardware error")]
+    HardwarePoison = EHWPOISON,
 
     /// (negative) Operation not permitted
     #[error("(negative) Operation not permitted")]
@@ -1215,6 +1334,57 @@ pub enum StandardErrno {
     /// (negative) Value too large for defined data type
     #[error("(negative) Value too large for defined data type")]
     OverflowNeg = -EOVERFLOW,
+    /// (negative) Interrupted system call should be restarted
+    #[error("(negative) Interrupted system call should be restarted")]
+    RestartNeg = -ERESTART,
+    /// (negative) Streams pipe error
+    #[error("(negative) Streams pipe error")]
+    StreamsPipeNeg = -ESTRPIPE,
+    /// (negative) Structure needs cleaning
+    #[error("(negative) Structure needs cleaning")]
+    StructureNeedsCleaningNeg = -EUCLEAN,
+    /// (negative) Not a XENIX named type file
+    #[error("(negative) Not a XENIX named type file")]
+    NotAXenixNamedTypeFileNeg = -ENOTNAM,
+    /// (negative) No XENIX semaphores available
+    #[error("(negative) No XENIX semaphores available")]
+    NoXenixSemaphoresAvailableNeg = -ENAVAIL,
+    /// (negative) Is a named type file
+    #[error("(negative) Is a named type file")]
+    IsANamedTypeFileNeg = -EISNAM,
+    /// (negative) Remote I/O error
+    #[error("(negative) Remote I/O error")]
+    RemoteIoNeg = -EREMOTEIO,
+    /// (negative) Wrong medium type
+    #[error("(negative) Wrong medium type")]
+    WrongMediumTypeNeg = -EMEDIUMTYPE,
+    /// (negative) Operation canceled
+    #[error("(negative) Operation canceled")]
+    CanceledNeg = -ECANCELED,
+    /// (negative) Required key not available
+    #[error("(negative) Required key not available")]
+    RequiredKeyNotAvailableNeg = -ENOKEY,
+    /// (negative) Key has expired
+    #[error("(negative) Key has expired")]
+    KeyExpiredNeg = -EKEYEXPIRED,
+    /// (negative) Key has been revoked
+    #[error("(negative) Key has been revoked")]
+    KeyRevokedNeg = -EKEYREVOKED,
+    /// (negative) Key was rejected by service
+    #[error("(negative) Key was rejected by service")]
+    KeyRejectedNeg = -EKEYREJECTED,
+    /// (negative) Owner died
+    #[error("(negative) Owner died")]
+    OwnerDiedNeg = -EOWNERDEAD,
+    /// (negative) State not recoverable
+    #[error("(negative) State not recoverable")]
+    StateNotRecoverableNeg = -ENOTRECOVERABLE,
+    /// (negative) Operation not possible due to RF-kill
+    #[error("(negative) Operation not possible due to RF-kill")]
+    RfKillNeg = -ERFKILL,
+    /// (negative) Memory page has hardware error
+    #[error("(negative) Memory page has hardware error")]
+    HardwarePoisonNeg = -EHWPOISON,
 }
 
 impl StandardErrno {
@@ -1349,6 +1519,23 @@ impl StandardErrno {
             ENOMEDIUM => Ok(NoMedium),
             EILSEQ => Ok(IllegalSequence),
             EOVERFLOW => Ok(Overflow),
+            ERESTART => Ok(Restart),
+            ESTRPIPE => Ok(StreamsPipe),
+            EUCLEAN => Ok(StructureNeedsCleaning),
+            ENOTNAM => Ok(NotAXenixNamedTypeFile),
+            ENAVAIL => Ok(NoXenixSemaphoresAvailable),
+            EISNAM => Ok(IsANamedTypeFile),
+            EREMOTEIO => Ok(RemoteIo),
+            EMEDIUMTYPE => Ok(WrongMediumType),
+            ECANCELED => Ok(Canceled),
+            ENOKEY => Ok(RequiredKeyNotAvailable),
+            EKEYEXPIRED => Ok(KeyExpired),
+            EKEYREVOKED => Ok(KeyRevoked),
+            EKEYREJECTED => Ok(KeyRejected),
+            EOWNERDEAD => Ok(OwnerDied),
+            ENOTRECOVERABLE => Ok(StateNotRecoverable),
+            ERFKILL => Ok(RfKill),
+            EHWPOISON => Ok(HardwarePoison),
 
             NEG_EPERM => Ok(PermissionDeniedNeg),
             NEG_ENOENT => Ok(NoSuchFileOrDirectoryNeg),
@@ -1464,6 +1651,23 @@ impl StandardErrno {
             NEG_ENOMEDIUM => Ok(NoMediumNeg),
             NEG_EILSEQ => Ok(IllegalSequenceNeg),
             NEG_EOVERFLOW => Ok(OverflowNeg),
+            NEG_ERESTART => Ok(RestartNeg),
+            NEG_ESTRPIPE => Ok(StreamsPipeNeg),
+            NEG_EUCLEAN => Ok(StructureNeedsCleaningNeg),
+            NEG_ENOTNAM => Ok(NotAXenixNamedTypeFileNeg),
+            NEG_ENAVAIL => Ok(NoXenixSemaphoresAvailableNeg),
+            NEG_EISNAM => Ok(IsANamedTypeFileNeg),
+            NEG_EREMOTEIO => Ok(RemoteIoNeg),
+            NEG_EMEDIUMTYPE => Ok(WrongMediumTypeNeg),
+            NEG_ECANCELED => Ok(CanceledNeg),
+            NEG_ENOKEY => Ok(RequiredKeyNotAvailableNeg),
+            NEG_EKEYEXPIRED => Ok(KeyExpiredNeg),
+            NEG_EKEYREVOKED => Ok(KeyRevokedNeg),
+            NEG_EKEYREJECTED => Ok(KeyRejectedNeg),
+            NEG_EOWNERDEAD => Ok(OwnerDiedNeg),
+            NEG_ENOTRECOVERABLE => Ok(StateNotRecoverableNeg),
+            NEG_ERFKILL => Ok(RfKillNeg),
+            NEG_EHWPOISON => Ok(HardwarePoisonNeg),
             _ => Err(value),
         }
     }
@@ -1548,5 +1752,22 @@ impl ErrorCode {
         T: Into<i32>,
     {
         Self::parse_i32(val.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EHWPOISON, StandardErrno};
+
+    /// Linux numbers its errors from 1 to `EHWPOISON`, except for two that it never assigned.
+    #[test]
+    fn every_linux_errno_is_known() {
+        const UNASSIGNED: [i32; 2] = [41, 58];
+        for value in -EHWPOISON..=EHWPOISON {
+            match StandardErrno::parse_i32(value) {
+                Ok(known) => assert_eq!(known.as_i32(), value),
+                Err(_) => assert!(UNASSIGNED.contains(&value.abs()), "{value} is not known"),
+            }
+        }
     }
 }
