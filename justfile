@@ -114,10 +114,6 @@ filter := if features =~ "^shuttle" { "shuttle" } else if features =~ "^loom" { 
 # instrumentation to add, comma-separated (none/coverage/fuzz)
 instrument := "none"
 
-# Use the same conditions to build and export the gateway image.
-# Coverage skips init's VM tests. The default Loom and Shuttle filters exclude them.
-_gateway_settings := if filter != "" { "" } else if instrument =~ "coverage" { "" } else { "true" }
-_gateway_archives := "^tests[.](all|pkg|pkg[.]init)$"
 
 # target platform (x86-64-v3/bluefield2)
 platform := "x86-64-v3"
@@ -211,7 +207,9 @@ _ts_settings := \
     + " --nightly=" + quote(nightly) \
     + " --tag=" + quote(version) \
     + " --jobs=" + quote(jobs) \
-    + " --cores=" + quote(cores)
+    + " --cores=" + quote(cores) \
+    + " --filter=" + quote(filter) \
+    + " --n-vm-host-share=" + quote(n_vm_host_share)
 
 # Build a nix derivation with standard build arguments
 build target="containers.dataplane" *args: _ts
@@ -229,39 +227,9 @@ pre-flight: (fmt "--check") (test) (lint) (doctest)
     {{ _just_debuggable_ }}
     echo "pre flight checks pass"
 
-[script]
-test package="tests.all" *args: (setup-roots) (build (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args) (_test-gateway (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) args)
-    {{ _just_debuggable_ }}
-    declare -r target="{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}"
-    # Export the scratch-container roots `setup-roots` just built, so that
-    # `#[n_vm::test]` tests find them. The guard is for a tree where
-    # `setup-roots` was skipped; the tests fail loudly rather than skip, so
-    # this is a clearer error, not a fallback.
-    if [[ -e testroot && -e vmroot ]]; then
-        export N_VM_TEST_ROOT="$(pwd)/testroot"
-        export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    # An existing results/gateway-rootfs may belong to a previous run.
-    declare -r gateway="{{ if _gateway_settings == "" { "" } else if (if package == "tests.all" { "tests.all" } else { "tests.pkg." + package }) =~ _gateway_archives { "true" } else { "" } }}"
-    if [[ -n "${gateway}" ]]; then
-        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    else
-        unset DATAPLANE_TEST_GATEWAY_ROOTFS
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
-    # `trybuild` (n-vm-macros' compile-fail suite) shells out to
-    # `cargo --offline` for a scratch project under `target/tests/trybuild`,
-    # which resolves against the local registry cache rather than the nix
-    # vendor directory the workspace was built from. CI builds through nix and
-    # never populates that cache, so the suite fails there with "no matching
-    # package named `proc-macro2`" while passing on any developer machine.
-    # `--locked` means every download is checksum-checked against Cargo.lock,
-    # and a warm cache makes this a no-op.
-    cargo fetch --locked
-    # `--no-tests pass`: a single-package archive whose only test(s) are
-    # `#[cfg_attr(emulated, ignore)]` (e.g. n-vm-macros' trybuild test under
-    # cross) runs zero tests; treat that as success, matching `test-each`.
-    cargo nextest run --archive-file results/${target}/*.tar.zst --workspace-remap $(pwd) --no-tests pass {{ filter }}
+# Run nextest on a package or the full suite. Extra arguments go to Nix.
+test package="tests.all" *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/test.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
 
 # List the bolero targets `just fuzz` can run. Args go to `cargo bolero list`
 [script]
@@ -422,34 +390,9 @@ check-each *args: (build "check" args)
 check-each-target *args: (build "check-each" args)
     {{ _just_debuggable_ }}
 
-[script]
-test-each *args: (setup-roots) (build "tests.pkg" args) (_test-gateway "tests.pkg" args)
-    {{ _just_debuggable_ }}
-    # Same two requirements as `test`: the per-package archives include
-    # `dataplane-n-vm`'s guest-booting suite, and n-vm-macros' trybuild suite
-    # resolves against the local registry cache.
-    if [[ -e testroot && -e vmroot ]]; then
-        export N_VM_TEST_ROOT="$(pwd)/testroot"
-        export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    declare -r gateway="{{ if _gateway_settings == "" { "" } else { "true" } }}"
-    if [[ -n "${gateway}" ]]; then
-        export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    else
-        unset DATAPLANE_TEST_GATEWAY_ROOTFS
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" _export-test-extras "${gateway}"
-    cargo fetch --locked
-    declare -a fail=()
-    for test_archive in results/tests.pkg*/*.tar.zst; do
-        if ! cargo nextest run --archive-file "${test_archive}" --workspace-remap "$(pwd)" --no-tests pass; then
-            fail+=("${test_archive} failed")
-        fi
-    done
-    if [ "${#fail[@]}" -gt 0 ]; then
-        >&2 printf '%s\n' "${fail[@]}"
-        exit 1
-    fi
+# Run each package's test archive with nextest. Pass extra arguments to Nix.
+test-each *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/test-each.ts {{ _ts_settings }} -- {{ args }}
 
 [script]
 docs package="" *args: (build (if package == "" { "docs.all" } else { "docs.pkg." + package }) args)
@@ -548,21 +491,6 @@ setup-roots *args:
       just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots
     fi
 
-# Build the gateway separately so its commit tag stays out of the archive.
-# When the image is unnecessary, request the archive again. `just` runs it only once.
-[private]
-_test-gateway archive *args: (build (if _gateway_settings == "" { archive } else if archive =~ _gateway_archives { "gateway-rootfs" } else { archive }) args)
-
-# The gateway image is built after setup-roots exports the other files to the Docker host.
-[private]
-[script]
-_export-test-extras gateway:
-    {{ _just_debuggable_ }}
-    if [ -z "{{ n_vm_host_share }}" ] || [ -z "{{ gateway }}" ]; then
-      exit 0
-    fi
-    just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots results/gateway-rootfs
-
 # Copy the scratch roots' nix closure somewhere the Docker daemon can read it.
 # See `n_vm_host_share`; a no-op unless that is set.
 [script]
@@ -595,7 +523,7 @@ export-scratch-roots *extra:
     #
     # devroot is deliberately not here. It is the toolchain -- 4.6 GiB against
     # sysroot's 2.0 -- and nothing inside the container compiles.
-    # `extra`: what a test archive needs beyond these, built after them (see `_export-test-extras`).
+    # `extra`: what a test archive needs beyond these, built after them (see `prepareTests` in scripts/ts/lib/nextest.ts).
     declare -a roots=( testroot vmroot sysroot {{ extra }} )
     declare -a resolved=()
     for root in "${roots[@]}"; do
@@ -1332,35 +1260,9 @@ doctest package="" *args: (build (if package == "" { "doctests.all" } else { "do
 
 # Run instrumented tests and report coverage. Args are forwarded to nextest; for example,
 # `just coverage -p dataplane-nat` scopes the run to this crate.
-[script]
-coverage *args: (setup-roots)
-    {{ _just_debuggable_ }}
-    export BOLERO_RANDOM_TEST_TIME_MS="{{ bolero_coverage_test_time_ms }}"
-    # Export the scratch-container roots `setup-roots` just built, so that
-    # `#[n_vm::test]` tests find them. The guard is for a tree where
-    # `setup-roots` was skipped; the tests fail loudly rather than skip, so
-    # this is a clearer error, not a fallback.
-    if [[ -e testroot && -e vmroot ]]; then
-      export N_VM_TEST_ROOT="$(pwd)/testroot"
-      export N_VM_VM_ROOT="$(pwd)/vmroot"
-    fi
-    just build gateway-rootfs
-    export DATAPLANE_TEST_GATEWAY_ROOTFS="$(readlink -f results/gateway-rootfs)"
-    # See the `test` recipe: trybuild resolves its scratch project against the
-    # local registry cache.
-    cargo fetch --locked
-    export LLVM_COV="$(pwd)/devroot/bin/llvm-cov"
-    export LLVM_PROFDATA="$(pwd)/devroot/bin/llvm-profdata"
-    declare -r out="./target/nextest/coverage"
-    cargo llvm-cov clean --workspace
-    cargo llvm-cov --no-report --branch nextest {{ args }}
-    mkdir -p "${out}"
-    cargo llvm-cov report --branch --html --output-dir="${out}"
-    cargo llvm-cov report --branch --lcov --output-path="${out}/lcov.info"
-    cargo llvm-cov report --branch --codecov --output-path="${out}/codecov.json"
-    cargo llvm-cov report --branch --summary-only
-    echo
-    echo "html report: ${out}/html/index.html  (\`just serve-coverage\` to browse it)"
+coverage *args: _ts (setup-roots)
+    BOLERO_RANDOM_TEST_TIME_MS={{ quote(bolero_coverage_test_time_ms) }} \
+        {{ _node }} scripts/ts/bin/coverage.ts {{ _ts_settings }} -- {{ args }}
 
 serve_host := "127.0.0.1"
 
@@ -1431,156 +1333,9 @@ duvet-summary *args: _ts
     {{ _just_debuggable_ }}
     {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-# Use Nix-built archives so local and CI coverage report the same binaries.
-[script]
-coverage-archive package="tests.all" *args: (setup-roots)
-    {{ _just_debuggable_ }}
-    declare -r target="{{ if package == "tests.all" { "tests.all" } else { "tests.pkg." + package } }}"
-    just \
-        jobs="{{jobs}}" \
-        cores="{{cores}}" \
-        debug_justfile="{{debug_justfile}}" \
-        profile="{{profile}}" \
-        libc="{{libc}}" \
-        sanitize="{{sanitize}}" \
-        features="{{features}}" \
-        default_features="{{default_features}}" \
-        platform="{{platform}}" \
-        nightly="{{nightly}}" \
-        instrument=coverage \
-        build "${target}"
-
-    declare -r root="$(pwd)"
-    declare -r out="${root}/target/coverage"
-    declare -r profraw="${out}/profraw"
-    declare -r extract="${out}/extract"
-
-    rm -rf -- "${out}"
-    mkdir -p -- "${profraw}" "${extract}"
-
-    # Make the count below see zero instead of a literal unmatched glob.
-    shopt -s nullglob
-    declare -ra archives=( "results/${target}"/*.tar.zst )
-    shopt -u nullglob
-    if [ "${#archives[@]}" -ne 1 ]; then
-        >&2 echo "::error::expected exactly one archive in results/${target}, found ${#archives[@]}"
-        exit 1
-    fi
-    declare -r archive="${archives[0]}"
-
-    declare -r prefix_file="results/${target}/source-prefix"
-    if [ ! -r "${prefix_file}" ]; then
-        >&2 echo "::error::${prefix_file} is missing; the archive predates it, rebuild it"
-        exit 1
-    fi
-    declare src_prefix
-    src_prefix="$(cat "${prefix_file}")"
-    declare -r src_prefix
-    # llvm-cov resolves relative remaps against the vanished build sandbox.
-    # Reject absolute prefixes and redirect relative ones to this worktree.
-    case "${src_prefix}" in
-        /*)
-            >&2 echo "::error::source prefix ${src_prefix} is absolute; coverage expects a relative remap"
-            exit 1
-            ;;
-    esac
-
-    # llvm-cov emits the resolved absolute paths and Codecov wants them relative
-    # to the repository root, so the root goes into a BRE below.  Escape it.
-    declare root_re
-    root_re="$(sed -e 's#[].[^$*\\/]#\\&#g' <<<"${root}")"
-    declare -r root_re
-
-    # Nextest changes cwd; `%m` also pools compatible profiles across tests.
-    export LLVM_PROFILE_FILE="${profraw}/cov-%m.profraw"
-
-    # This recipe -- not `coverage` -- is what CI runs (`ci::coverage`), and it
-    # runs the tests on the runner rather than in the nix sandbox, so the
-    # guest-booting tests need the same two things `test` gives them.
-    if [[ -e testroot && -e vmroot ]]; then
-        export N_VM_TEST_ROOT="${root}/testroot"
-        export N_VM_VM_ROOT="${root}/vmroot"
-    fi
-    # See the `test` recipe: trybuild resolves its scratch project against the
-    # local registry cache, which a nix-only CI job never populates.
-    cargo fetch --locked
-
-    # Report partial coverage before propagating a test failure.
-    declare -i test_status=0
-    cargo nextest run \
-        --archive-file "${archive}" \
-        --extract-to "${extract}" \
-        --workspace-remap "${root}" \
-        {{ filter }} {{ args }} || test_status="$?"
-
-    declare -r profraw_list="${out}/profraw.list"
-    find "${profraw}" -type f -name '*.profraw' > "${profraw_list}"
-    if [ ! -s "${profraw_list}" ]; then
-        >&2 echo "::error::no raw profiles were written; was ${archive} built with instrument=coverage?"
-        exit 1
-    fi
-    llvm-profdata merge -sparse --input-files="${profraw_list}" -o "${out}/coverage.profdata"
-
-    # Pass one primary object and filter reports to workspace sources.
-    declare target_dir
-    target_dir="$(jq -er '."rust-build-meta"."target-directory"' "${extract}/target/nextest/binaries-metadata.json")"
-    declare -r target_dir
-    declare -a objects=()
-    while IFS= read -r binary; do
-        if [ ! -x "${binary}" ]; then
-            >&2 echo "::error::${binary} is listed in the archive metadata but is not present"
-            exit 1
-        fi
-        if [ "${#objects[@]}" -eq 0 ]; then
-            objects+=( "${binary}" )
-        else
-            objects+=( -object "${binary}" )
-        fi
-    done < <(
-        jq -er --arg prefix "${target_dir}/" --arg extract "${extract}/target/" \
-            '."rust-binaries"[]."binary-path" | $extract + ltrimstr($prefix)' \
-            "${extract}/target/nextest/binaries-metadata.json"
-    )
-
-    # Resolve remapped paths against this worktree and filter out the standard
-    # library and native dependencies. llvm-cov ignores nonexistent filters,
-    # so the trailing path must name the real tree.
-    declare -ra scope=( --compilation-dir="${root}" "${objects[@]}" "${root}" )
-
-    llvm-cov export \
-        --format=lcov \
-        --instr-profile="${out}/coverage.profdata" \
-        "${scope[@]}" \
-        | sed -e "s#^SF:${root_re}/#SF:#" > "${out}/lcov.info"
-
-    # Codecov needs repository-relative paths; reject failed rewrites.
-    if grep -q '^SF:/' "${out}/lcov.info"; then
-        >&2 echo "::error::absolute paths survived the ${root} rewrite:"
-        >&2 grep -m5 '^SF:/' "${out}/lcov.info"
-        exit 1
-    fi
-
-    # A filter that matches nothing reports full coverage of an empty set, which
-    # reads as success everywhere downstream.  Insist on some workspace source.
-    if ! grep -q '^SF:' "${out}/lcov.info"; then
-        >&2 echo "::error::no workspace sources in the report; the ${root} filter matched nothing"
-        exit 1
-    fi
-
-    llvm-cov show \
-        --format=html \
-        --output-dir="${out}/html" \
-        --show-branches=count \
-        --instr-profile="${out}/coverage.profdata" \
-        "${scope[@]}"
-
-    llvm-cov report \
-        --instr-profile="${out}/coverage.profdata" \
-        "${scope[@]}"
-
-    echo "lcov report: ${out}/lcov.info"
-    echo "html report: ${out}/html/index.html"
-    exit "${test_status}"
+# Run a test archive with coverage and write reports to target/coverage.
+coverage-archive package="tests.all" *args: _ts (setup-roots)
+    @{{ _node }} scripts/ts/bin/coverage-archive.ts {{ _ts_settings }} -- {{ quote(package) }} {{ args }}
 
 # Regenerate the dependency graph for the project
 [script]
