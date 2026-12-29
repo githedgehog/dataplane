@@ -66,6 +66,9 @@ impl SampleKey {
 /// The flow export settings in the form the workers use
 #[derive(Debug)]
 pub struct Plan {
+    /// The number of plans the writer has published.  The exporter uses this to tell the newest
+    /// plan apart from older plans whose samples are still in flight.
+    generation: u64,
     /// The VNI of each data source, sorted.  Each data source is a source VPC that some sampler
     /// samples.
     sources: Box<[Vni]>,
@@ -79,6 +82,7 @@ pub struct Plan {
 impl Default for Plan {
     fn default() -> Self {
         Plan {
+            generation: 0,
             sources: Box::default(),
             table: Table::empty(),
             samplers: Box::default(),
@@ -145,6 +149,7 @@ impl Plan {
             sources.push(vni);
         }
         Ok(Plan {
+            generation: 0,
             sources: sources.into(),
             table: build_table(backend, "flow_export", rows).map_err(PlanError)?,
             samplers: export
@@ -161,6 +166,20 @@ impl Plan {
                 .collect(),
             exporters: export.exporters.clone().into(),
         })
+    }
+
+    /// Check whether `self` and `other` sample and export the same way, ignoring generations.  The
+    /// table's rules come from the samplers and the data sources, so we don't compare them.
+    fn same_settings(&self, other: &Plan) -> bool {
+        self.sources == other.sources
+            && self.samplers == other.samplers
+            && self.exporters == other.exporters
+    }
+
+    /// Return the position of this plan in the order the writer published its plans
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Return the samplers in their configured order
@@ -255,9 +274,19 @@ impl Default for FlowExportWriter {
 }
 
 impl FlowExportWriter {
-    /// Replace the current plan.
-    pub fn store(&self, plan: Plan) {
+    /// Make `plan` the current plan with the next generation number and return true.
+    ///
+    /// If the current plan has the same settings, we keep it and return false.  This way the
+    /// workers and the exporter do not have to change anything.
+    #[allow(clippy::must_use_candidate)] // most callers ignore the result
+    pub fn store(&self, mut plan: Plan) -> bool {
+        let current = self.load();
+        if plan.same_settings(&current) {
+            return false;
+        }
+        plan.generation = current.generation + 1;
         self.0.store(Arc::new(plan));
+        true
     }
 
     /// Return the current plan
@@ -323,9 +352,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// The collectors for the exporters in [`plan`].  The first exporter has two and the second
+    /// has one.
+    pub(crate) const COLLECTORS: [&str; 3] =
+        ["192.0.2.1:6343", "192.0.2.2:6343", "[2001:db8::3]:6343"];
+
     pub(crate) fn plan(samplers: Vec<ValidatedSampler>, vnis: &[u32]) -> Plan {
+        let sflow = |collectors: &[&str]| {
+            Exporter::Sflow(config::external::flowexport::SflowExporter {
+                agent: "10.0.0.1".parse().unwrap(),
+                sub_agent_id: 0,
+                collectors: collectors.iter().map(|c| c.parse().unwrap()).collect(),
+            })
+        };
         let export = ValidatedFlowExport {
-            exporters: vec![],
+            exporters: vec![
+                ("noc".into(), sflow(&COLLECTORS[..2])),
+                ("security".into(), sflow(&COLLECTORS[2..])),
+            ],
             samplers,
         };
         Plan::new(&export, vnis.iter().copied().map(vni), Backend::Reference).unwrap()

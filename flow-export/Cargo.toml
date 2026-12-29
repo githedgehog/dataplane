@@ -8,6 +8,7 @@ version.workspace = true
 [dependencies]
 acl = { workspace = true }
 capture = { workspace = true }
+clock = { workspace = true }
 concurrency = { workspace = true }
 config = { workspace = true }
 lookup = { workspace = true }

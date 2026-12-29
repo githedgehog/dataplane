@@ -5,7 +5,9 @@
 
 use std::net::Ipv4Addr;
 
-use config::external::flowexport::ValidatedSampler;
+use config::external::flowexport::{
+    Exporter, SflowExporter, ValidatedFlowExport, ValidatedSampler,
+};
 use net::buffer::TestBuffer;
 use net::headers::builder::HeaderStack;
 use net::ipv4::UnicastIpv4Addr;
@@ -18,7 +20,7 @@ use rand::rngs::SmallRng;
 use sflow::HeaderProtocol;
 
 use crate::plan::tests::{plan, sampler, vni};
-use crate::{FlowExportWriter, Pending, SampleStage, WorkerSamples};
+use crate::{Backend, FlowExportWriter, Pending, Plan, SampleStage, WorkerSamples};
 
 const VPC_1: u32 = 3000;
 const VPC_2: u32 = 3001;
@@ -64,9 +66,12 @@ impl Harness {
     fn new(samplers: Vec<ValidatedSampler>) -> Self {
         let writer = FlowExportWriter::default();
         writer.store(plan(samplers, &[VPC_1, VPC_2, VPC_3]));
+        Self::with_reader(writer.reader())
+    }
+
+    fn with_reader(reader: crate::FlowExportReader) -> Self {
         let shared = WorkerSamples::default();
-        let stage =
-            SampleStage::with_rng(writer.reader(), shared.clone(), SmallRng::seed_from_u64(1));
+        let stage = SampleStage::with_rng(reader, shared.clone(), SmallRng::seed_from_u64(1));
         Harness {
             stage,
             samples: shared,
@@ -258,7 +263,15 @@ struct Pipeline {
 
 impl Pipeline {
     fn new(samplers: Vec<ValidatedSampler>, depth: usize) -> Self {
-        let harness = Harness::new(samplers);
+        Self::of(Harness::new(samplers), depth)
+    }
+
+    /// Create a pipeline that follows the plans of `writer`
+    fn with_writer(writer: &FlowExportWriter, depth: usize) -> Self {
+        Self::of(Harness::with_reader(writer.reader()), depth)
+    }
+
+    fn of(harness: Harness, depth: usize) -> Self {
         let (queue, records) = crate::queue(depth);
         let report = crate::ReportStage::new(harness.samples.clone(), queue);
         Pipeline {
@@ -358,4 +371,290 @@ fn samples_the_exporter_cannot_take_are_lost_and_counted() {
     assert_eq!(records.len(), 1);
     let records = pipeline.run(vec![packet(VPC_1, None)], |_| {});
     assert_eq!((records[0].sample.pool, records[0].sample.drops), (2, 1));
+}
+
+/// A transport that records datagrams instead of sending them.  Sends to `failing` fail.
+#[derive(Debug, Default)]
+struct Recording {
+    sent: Vec<(std::net::SocketAddr, Vec<u8>)>,
+    failing: Option<std::net::SocketAddr>,
+}
+
+impl crate::Transport for Recording {
+    fn send(&mut self, to: std::net::SocketAddr, datagram: &[u8]) -> std::io::Result<()> {
+        if self.failing == Some(to) {
+            return Err(std::io::Error::other("unreachable"));
+        }
+        self.sent.push((to, datagram.to_vec()));
+        Ok(())
+    }
+}
+
+fn collector(i: usize) -> std::net::SocketAddr {
+    crate::plan::tests::COLLECTORS[i].parse().unwrap()
+}
+
+/// Build the datagram we expect the exporter to send for `samples`.  Each sample is of a forwarded
+/// 202-byte UDP packet from VPC 1 to VPC 2, and each entry in `samples` gives the sample's sequence
+/// number and its pool so far.
+fn expected_datagram(sequence: u32, uptime_ms: u32, samples: &[(u32, u32)]) -> Vec<u8> {
+    use sflow::{
+        DataSource, Datagram, DatagramHeader, FlowRecord, FlowSample, Interface, SampledHeader,
+        SourceType,
+    };
+    let header = frame();
+    let mut datagram = Datagram::new(
+        &DatagramHeader {
+            agent: "10.0.0.1".parse().unwrap(),
+            sub_agent_id: 0,
+            sequence,
+            uptime_ms,
+        },
+        crate::Exporter::<Recording>::DATAGRAM_LIMIT,
+    );
+    let source = crate::if_index(vni(VPC_1));
+    for &(sample_sequence, pool) in samples {
+        let records = [
+            FlowRecord::SampledHeader(SampledHeader {
+                protocol: HeaderProtocol::Ethernet,
+                frame_length: u32::try_from(header.len()).unwrap() + 4,
+                stripped: 4,
+                header: &header[..128],
+            }),
+            FlowRecord::VniIngress(VPC_1),
+            FlowRecord::VniEgress(VPC_2),
+        ];
+        datagram
+            .push(&FlowSample {
+                sequence: sample_sequence,
+                source: DataSource {
+                    kind: SourceType::IfIndex,
+                    index: source,
+                },
+                sampling_rate: 1,
+                sample_pool: pool,
+                drops: 0,
+                input: Interface::IfIndex(source),
+                output: Interface::IfIndex(crate::if_index(vni(VPC_2))),
+                records: &records,
+            })
+            .unwrap();
+    }
+    datagram.bytes().to_vec()
+}
+
+/// Check that we export samples as flow samples from their source VPC's data source.  Each sample
+/// has a sequence number and a pool summed across workers.  The exporter puts them in one datagram
+/// per exporter and sends it to each of the exporter's collectors.
+#[test]
+fn samples_are_exported_to_every_collector() {
+    use clock::Duration;
+    let mut samplers = vec![sampler(Some(VPC_1), None, Some(1))];
+    samplers[0].exporters = vec![0, 1];
+    let mut pipeline = Pipeline::new(samplers, 16);
+    let records = pipeline.run(
+        vec![packet(VPC_1, Some(VPC_2)), packet(VPC_1, Some(VPC_2))],
+        |_| {},
+    );
+    let started = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), started);
+    for record in &records {
+        exporter.handle(record, started);
+    }
+    assert_eq!(exporter.transport().sent.len(), 0);
+    exporter.flush(started + Duration::from_millis(1500));
+    let expected = expected_datagram(1, 1500, &[(1, 1), (2, 2)]);
+    let sent = &exporter.transport().sent;
+    let to: Vec<_> = sent.iter().map(|(to, _)| *to).collect();
+    assert_eq!(to, [collector(0), collector(1), collector(2)]);
+    for (_, datagram) in sent {
+        assert_eq!(datagram, &expected);
+    }
+    let counts = exporter.counts();
+    assert_eq!((counts.samples, counts.datagrams), (4, 3));
+}
+
+/// Check that we send a datagram when it is full and start the next one with the next sequence
+/// number.  We also send a datagram once its first sample has waited long enough, even if it is
+/// not full.
+#[test]
+fn datagrams_are_sent_when_full_or_due() {
+    let mut pipeline = Pipeline::new(vec![sampler(Some(VPC_1), None, Some(1))], 64);
+    let burst = (0..10).map(|_| packet(VPC_1, Some(VPC_2))).collect();
+    let records = pipeline.run(burst, |_| {});
+    let started = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), started);
+    for record in &records {
+        exporter.handle(record, started);
+    }
+    // A sample takes 228 bytes, so six fit in 1400 bytes with the datagram's header.  The seventh
+    // fills the first datagram, which we send to both of the exporter's collectors.
+    let sent = &exporter.transport().sent;
+    assert_eq!(sent.len(), 2);
+    let six: Vec<_> = (1..=6).map(|n| (n, n)).collect();
+    assert_eq!(sent[0].1, expected_datagram(1, 0, &six));
+    exporter.flush_due(started + crate::Exporter::<Recording>::DUE_AFTER / 2);
+    assert_eq!(exporter.transport().sent.len(), 2);
+    exporter.flush_due(started + crate::Exporter::<Recording>::DUE_AFTER);
+    let sent = &exporter.transport().sent;
+    assert_eq!(sent.len(), 4);
+    let four: Vec<_> = (7..=10).map(|n| (n, n)).collect();
+    assert_eq!(sent[2].1, expected_datagram(2, 750, &four));
+}
+
+/// Check that storing a plan with the same settings does not create a new plan.  A new plan picks
+/// up where the old one left off.  Its VPCs keep their sample sequence numbers and pools, and its
+/// exporters keep their datagram sequence numbers.  We still export the samples taken under the
+/// plan it replaced.
+#[test]
+fn a_new_plan_carries_on() {
+    let samplers = || vec![sampler(None, None, Some(1))];
+    let writer = FlowExportWriter::default();
+    assert!(writer.store(plan(samplers(), &[VPC_1, VPC_2, VPC_3])));
+    let mut pipeline = Pipeline::with_writer(&writer, 16);
+    let burst = |n| (0..n).map(|_| packet(VPC_1, Some(VPC_2))).collect();
+    let first = pipeline.run(burst(2), |_| {});
+    assert!(!writer.store(plan(samplers(), &[VPC_1, VPC_2, VPC_3])));
+    assert!(writer.store(plan(samplers(), &[100, VPC_1, VPC_2, VPC_3])));
+    let second = pipeline.run(burst(1), |_| {});
+    let started = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), started);
+    exporter.handle(&first[0], started);
+    exporter.flush(started);
+    // Send the new plan's sample first, then the late sample from the plan it replaced
+    exporter.handle(&second[0], started);
+    exporter.handle(&first[1], started);
+    exporter.flush(started);
+    let sent = &exporter.transport().sent;
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[0].1, expected_datagram(1, 0, &[(1, 1)]));
+    assert_eq!(sent[2].1, expected_datagram(2, 0, &[(2, 2), (3, 3)]));
+    assert_eq!(exporter.counts().stale, 0);
+}
+
+/// Check that a worker only takes a reference to a plan when the plan is new
+#[test]
+fn workers_load_a_plan_once() {
+    let writer = FlowExportWriter::default();
+    let reader = writer.reader();
+    let first = reader.load_new(None).unwrap();
+    assert!(reader.load_new(Some(&first)).is_none());
+    writer.store(plan(vec![sampler(None, None, Some(1))], &[VPC_1]));
+    let second = reader.load_new(Some(&first)).unwrap();
+    assert!(second.generation() > first.generation());
+    assert!(reader.load_new(Some(&second)).is_none());
+}
+
+/// Check that we drop samples of a VPC the current plan no longer samples.  We count them as stale
+/// once for each exporter they were going to.
+#[test]
+fn samples_of_vpcs_no_longer_sampled_are_stale() {
+    let samplers = || {
+        let mut both = sampler(None, None, Some(1));
+        both.exporters = vec![0, 1];
+        vec![both]
+    };
+    let writer = FlowExportWriter::default();
+    writer.store(plan(samplers(), &[VPC_1, VPC_2, VPC_3]));
+    let mut pipeline = Pipeline::with_writer(&writer, 16);
+    let old = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {});
+    writer.store(plan(samplers(), &[VPC_2, VPC_3]));
+    let new = pipeline.run(vec![packet(VPC_2, Some(VPC_3))], |_| {});
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    exporter.handle(&new[0], now);
+    exporter.handle(&old[0], now);
+    let counts = exporter.counts();
+    assert_eq!((counts.samples, counts.stale), (2, 2));
+}
+
+/// Check that changing an exporter's collectors does not start its datagram sequence over.  The
+/// samples it already holds go to the collectors they were meant for.
+#[test]
+fn new_collectors_continue_the_sequence() {
+    let to = |collectors: &[usize]| {
+        let settings = Exporter::Sflow(SflowExporter {
+            agent: "10.0.0.1".parse().unwrap(),
+            sub_agent_id: 0,
+            collectors: collectors.iter().map(|&c| collector(c)).collect(),
+        });
+        let export = ValidatedFlowExport {
+            exporters: vec![("noc".into(), settings)],
+            samplers: vec![sampler(None, None, Some(1))],
+        };
+        Plan::new(&export, [vni(VPC_1)], Backend::Reference).unwrap()
+    };
+    let writer = FlowExportWriter::default();
+    writer.store(to(&[0]));
+    let mut pipeline = Pipeline::with_writer(&writer, 16);
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    let mut sample = |exporter: &mut crate::Exporter<Recording>| {
+        let records = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {});
+        exporter.handle(&records[0], now);
+    };
+    sample(&mut exporter);
+    exporter.flush(now);
+    sample(&mut exporter);
+    writer.store(to(&[0, 1]));
+    sample(&mut exporter);
+    exporter.flush(now);
+    let expected = [
+        (collector(0), expected_datagram(1, 0, &[(1, 1)])),
+        (collector(0), expected_datagram(2, 0, &[(2, 2)])),
+        (collector(0), expected_datagram(3, 0, &[(3, 3)])),
+        (collector(1), expected_datagram(3, 0, &[(3, 3)])),
+    ];
+    assert_eq!(exporter.transport().sent, expected);
+}
+
+/// Check that the exporter follows a new plan even if no sample arrives, as when a new
+/// configuration stops sampling.  It sends the samples it holds, and a VPC that is sampled again
+/// later starts over.
+#[test]
+fn a_plan_that_samples_nothing_is_followed() {
+    let sampling = || plan(vec![sampler(None, None, Some(1))], &[VPC_1]);
+    let writer = FlowExportWriter::default();
+    let reader = writer.reader();
+    writer.store(sampling());
+    let mut pipeline = Pipeline::with_writer(&writer, 16);
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    let mut sample = |exporter: &mut crate::Exporter<Recording>| {
+        let records = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {});
+        exporter.handle(&records[0], now);
+    };
+    sample(&mut exporter);
+    writer.store(Plan::default());
+    exporter.check(&reader, now);
+    // The exporter has two collectors
+    let first = expected_datagram(1, 0, &[(1, 1)]);
+    assert_eq!(exporter.transport().sent.len(), 2);
+    assert_eq!(exporter.transport().sent[1].1, first);
+    writer.store(sampling());
+    exporter.check(&reader, now);
+    sample(&mut exporter);
+    exporter.flush(now);
+    assert_eq!(exporter.transport().sent.len(), 4);
+    assert_eq!(exporter.transport().sent[3].1, first);
+}
+
+/// Check that one unreachable collector does not stop us from sending to the others
+#[test]
+fn send_errors_are_counted() {
+    let mut pipeline = Pipeline::new(vec![sampler(None, None, Some(1))], 4);
+    let records = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {});
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(
+        Recording {
+            failing: Some(collector(0)),
+            ..Recording::default()
+        },
+        now,
+    );
+    exporter.handle(&records[0], now);
+    exporter.flush(now);
+    let counts = exporter.counts();
+    assert_eq!((counts.datagrams, counts.send_errors), (1, 1));
+    assert_eq!(exporter.transport().sent[0].0, collector(1));
 }

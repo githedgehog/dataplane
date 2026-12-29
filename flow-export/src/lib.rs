@@ -22,7 +22,11 @@
 //!   where their fate is known.
 //! - [`ReportStage`], at the end of the pipeline, completes the samples with their packets' fate,
 //!   and queues them as [`Record`]s for the exporter.
+//! - The [`Exporter`], on a thread of its own, turns them into sFlow datagrams and sends them to
+//!   collectors. It keeps the counts of each data source, from the workers' samples, so that
+//!   workers share nothing.
 
+mod export;
 mod plan;
 mod report;
 mod sample;
@@ -32,6 +36,7 @@ mod samples;
 mod tests;
 
 pub use acl::table::Backend;
+pub use export::{ExportCounts, Exporter, Transport, Udp, spawn};
 pub use plan::{FlowExportReader, FlowExportWriter, Plan, PlanError, PlanSampler, if_index};
 pub use report::{Record, ReportStage, queue};
 pub use sample::SampleStage;
