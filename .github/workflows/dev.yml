@@ -146,7 +146,7 @@ jobs:
         uses: *gate
         with:
           labels: "test/all-profiles"
-          on-value: '["debug", "release", "checked"]'
+          on-value: '["debug", "release"]'
           off-value: '["debug"]'
 
       # Lab jobs require release images but not other release/fuzz checks.
@@ -237,11 +237,8 @@ jobs:
       # Each entry gets its own runner; this limits shared-pool occupancy.
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
+        # Not `checked`: the sanitizer and concurrency jobs exercise that profile.
         profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
-        exclude:
-          # `checked` repeats the release compile here; coverage, sanitizers, and
-          # fuzzing jobs already exercise that profile.
-          - profile: "checked"
     steps:
       - *checkout
 
@@ -681,13 +678,12 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
-      # Fuzz provides optimized coverage while retaining safety checks.
       matrix:
-        profile: "${{ fromJSON(needs.plan.outputs.profiles) }}"
-        exclude:
-          - profile: release
-          # Temporarily disabled: coverage/fuzz exhausts runner memory.
-          - profile: fuzz
+        # The report at `checked` adds almost nothing to this one, and shows some
+        # small functions as not run when they were. The sanitizer jobs run the
+        # tests at that profile, but for the few that they ignore, which the test
+        # jobs run at the other profiles.
+        profile: ["debug"]
     steps:
       - *checkout
       - *nix-setup
