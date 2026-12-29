@@ -1,6 +1,9 @@
 # This is the default config used by nextest. It is embedded in the binary at
 # build time. It may be used as a template for .config/nextest.toml.
 
+# `just fuzz-archive` runs each test through a wrapper.
+experimental = ["wrapper-scripts"]
+
 [store]
 # The directory under the workspace root at which nextest-related files are
 # written. Profile-specific storage is currently written to dir/<profile-name>.
@@ -164,6 +167,29 @@ global-timeout = "300s"
 fail-fast = false
 final-status-level = "all"
 
+# `just fuzz-archive` sets slow-timeout from the campaign budget via
+# `--tool-config-file`, in an override that goes before the default profile's.
+# One for this profile here would go before that.
+# Inherit fail-fast = false so one finding doesn't end the campaign.
+[profile.fuzz]
+failure-output = "immediate-final"
+# Leave these to `just test`, as neither has a property to fuzz. The gateway VM
+# tests need a full gateway image. The wake-up test times a thread's wake-up,
+# which takes too long while a campaign keeps every core busy.
+default-filter = '''
+    not (binary_id(dataplane-init::integration) & test(/^supervise_frr_in_vm::/))
+  - (package(dataplane-dpdk) & test(=power::tests::a_packet_from_another_thread_wakes_a_watched_queue))
+'''
+
+# Give each property a separate corpus.
+[[profile.fuzz.scripts]]
+filter = "all()"
+run-wrapper = "fuzz-corpus"
+
+[profile.fuzz.junit]
+path = "junit.xml"
+report-name = "Hedgehog Dataplane Fuzz Campaign"
+
 [profile.miri]
 slow-timeout = { period = "500s" }
 
@@ -171,3 +197,10 @@ slow-timeout = { period = "500s" }
 slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 failure-output = "immediate-final"
+
+# bolero-campaign, from the bolero fork the workspace pins, is on the dev
+# shell's PATH; `just fuzz-archive` configures it with BOLERO_CAMPAIGN_*.
+[scripts.wrapper.fuzz-corpus]
+command = "bolero-campaign wrap --"
+# Keep the target runner inside the wrapper so emulated tests use QEMU.
+target-runner = "within-wrapper"

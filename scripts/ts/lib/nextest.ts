@@ -4,7 +4,7 @@
 // Running the tests from a Nix-built nextest archive on this machine.
 
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 
 import * as z from "zod";
 
@@ -12,7 +12,7 @@ import { fatal } from "./main.ts";
 import { nixBuildOutputs } from "./nix.ts";
 import { exportScratchRoots } from "./roots.ts";
 import { $, REPO } from "./run.ts";
-import type { Settings } from "./settings.ts";
+import { type Settings, SettingsError } from "./settings.ts";
 import { shellWords } from "./words.ts";
 
 /** The default.nix attribute holding the test archive for `pkg`. */
@@ -26,6 +26,45 @@ export const onlyArchive = async (dir: string): Promise<string> => {
     fatal(`expected exactly one archive in ${dir}, found ${archives.length}`);
   }
   return `${dir}/${archives[0]}`;
+};
+
+/**
+ * What the archive in `output` was instrumented for. default.nix says so
+ * beside a fuzz archive only, so this is empty for any other.
+ */
+const instrumentationOf = async (output: string): Promise<string[]> => {
+  const file = `${output}/instrumentation`;
+  const stamp = await readFile(file, "utf8").catch(
+    (e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return "";
+      throw e;
+    },
+  );
+  return stamp.split(",");
+};
+
+/**
+ * Fails unless the archive in `output` was built to fuzz. A plain one has the
+ * same name but runs Bolero's random engine, and passes.
+ */
+export const requireFuzz = async (output: string): Promise<void> => {
+  if (!(await instrumentationOf(output)).includes("fuzz")) {
+    fatal(`${output} was not built with instrument=fuzz`);
+  }
+};
+
+/**
+ * Fails if an archive in `outputs` was built to fuzz: its tests need the
+ * engine's arguments, which only a campaign gives them.
+ */
+export const refuseFuzz = async (outputs: readonly string[]): Promise<void> => {
+  for (const output of outputs) {
+    if ((await instrumentationOf(output)).includes("fuzz")) {
+      throw new SettingsError(
+        `${output} was built with instrument=fuzz, which only \`just fuzz-archive\` can run`,
+      );
+    }
+  }
 };
 
 /**
@@ -142,9 +181,17 @@ export interface PreparedTests {
  */
 export const prepareTests = async (run: TestRun): Promise<PreparedTests> => {
   const { settings, target, nixArgs } = run;
+  if (settings.instrument.includes("fuzz")) {
+    // As `refuseFuzz` would, but before the build.
+    throw new SettingsError(
+      "instrument=fuzz builds tests that only `just fuzz-archive` can run",
+    );
+  }
   const outputs = await nixBuildOutputs(settings, target, {
     extra: nixArgs,
   });
+  // `nixArgs` can override the settings.
+  await refuseFuzz(outputs);
   const gateway = needsGateway(settings, target)
     ? await prepareGateway(settings, nixArgs)
     : undefined;
