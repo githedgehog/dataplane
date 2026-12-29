@@ -35,7 +35,7 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use buffer::CaptureBuffer;
+pub use buffer::{BufferPool, CaptureBuffer};
 pub use controller::{
     CaptureController, CaptureEnd, CaptureReport, CaptureRequest, CaptureStartError, CaptureStatus,
     ControlledSink,

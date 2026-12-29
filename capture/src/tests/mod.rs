@@ -316,3 +316,37 @@ fn drops_are_marked_where_they_happen() {
     }
     assert_eq!(counts, [None, Some(3)]);
 }
+
+/// Check that a copy keeps as many bytes as the snap length and the limit both allow
+#[test]
+fn a_copy_keeps_the_smaller_of_the_snap_length_and_the_limit() {
+    let packet = net::packet::test_utils::build_test_ipv4_packet(64).unwrap();
+    let mut whole = CaptureBuffer::unpooled(None);
+    let length = whole.copy_packet(&packet, None);
+    assert_eq!(whole.bytes().len(), length);
+    for (snaplen, limit, kept) in [
+        (None, Some(20), 20),
+        (Some(16), Some(20), 16),
+        (Some(20), Some(16), 16),
+        (Some(16), None, 16),
+        (None, Some(length + 1), length),
+    ] {
+        let mut buffer = CaptureBuffer::unpooled(snaplen.and_then(NonZeroU32::new));
+        assert_eq!(buffer.copy_packet(&packet, limit), length);
+        assert_eq!(buffer.bytes(), &whole.bytes()[..kept]);
+    }
+}
+
+/// Check that the pool hands out the buffer that came back last, so that a burst that needed many
+/// buffers does not leave us cycling through all of them
+#[test]
+fn the_pool_reuses_the_last_buffer_returned() {
+    let mut pool = crate::BufferPool::new(4, NonZeroU32::new(64));
+    let taken: Vec<_> = (0..4).map(|_| pool.take().unwrap()).collect();
+    assert!(pool.take().is_none());
+    let last = taken[3].bytes().as_ptr();
+    drop(taken);
+    for _ in 0..8 {
+        assert_eq!(pool.take().unwrap().bytes().as_ptr(), last);
+    }
+}
