@@ -98,10 +98,10 @@ impl<'p, 'eal> ModuleReader<'p, 'eal> {
     }
 
     fn try_read(&mut self) -> Result<transceiver::Module, String> {
-        let not_supported = [errno::NEG_ENOTSUP, errno::NEG_EOPNOTSUPP].map(ErrorCode::parse_i32);
+        let not_supported = ErrorCode::parse_i32(errno::NEG_ENOTSUP);
         let info = match self.port.dev.module_info() {
             Ok(info) => info,
-            Err(e) if not_supported.contains(&e) => {
+            Err(e) if e == not_supported => {
                 info!(
                     "port {}: the PMD cannot read pluggable modules, or not this one",
                     self.port.name

@@ -26,11 +26,6 @@ use crate::queue::rx::RxQueue;
 /// Maximum queues watched by one wait; additional queues are polled after it ends.
 pub const MAX_WATCHED: usize = 16;
 
-/// Linux's `ENOTSUP`, which is its `EOPNOTSUPP`.
-///
-/// `errno::NEG_ENOTSUP` is not the value Linux returns.
-const NEG_ENOTSUP: i32 = errno::NEG_EOPNOTSUPP;
-
 /// The power-optimized waits this CPU offers to user space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[allow(clippy::struct_excessive_bools)] // one flag per CPU feature, as the EAL reports them
@@ -245,7 +240,7 @@ impl RxQueue<'_> {
         };
         match ret {
             0 => Ok(true),
-            NEG_ENOTSUP => Ok(false),
+            errno::NEG_ENOTSUP => Ok(false),
             code => Err(SleepError::Condition {
                 port: self.dev.as_u16(),
                 queue: self.config.queue_index.as_u16(),
