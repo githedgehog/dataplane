@@ -147,4 +147,19 @@ impl WorkerSamples {
     pub fn lose(&self, pending: &Pending) {
         self.0.borrow_mut().lose(pending);
     }
+
+    /// Return the packets counted and the samples lost since the last sample from each source VPC
+    /// in the worker's plan.  Tests use this to account for what no sample has reported yet.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn carried(&self) -> std::collections::BTreeMap<Vni, (u64, u32)> {
+        let samples = self.0.borrow();
+        let carried = samples
+            .counted
+            .iter()
+            .copied()
+            .zip(samples.lost.iter().copied());
+        let sources = samples.plan.iter().flat_map(|plan| plan.sources());
+        sources.copied().zip(carried).collect()
+    }
 }

@@ -5,6 +5,10 @@ license.workspace = true
 publish.workspace = true
 version.workspace = true
 
+[features]
+# Lets other crates' tests read the counts a worker has not reported yet
+testing = []
+
 [dependencies]
 acl = { workspace = true }
 capture = { workspace = true }

@@ -20,6 +20,10 @@ use config::external::overlay::vpcpeering::contract::{
 };
 use config::external::overlay::{Overlay, ValidatedOverlay};
 use flow_entry::flow_table::{FlowLookup, FlowTable};
+use flow_export::{
+    FlowExportReader, FlowExportStatus, FlowExportWriter, Record, ReportStage, SampleStage,
+    WorkerSamples,
+};
 use flow_filter::{
     FlowFilter, FlowFilterContext, FlowFilterContextReaderFactory, FlowFilterContextWriter,
 };
@@ -41,8 +45,13 @@ use routing::testing::{FibGroup, FwAction, NhopKey, RouteOrigin};
 use routing::{EgressObject, Encapsulation, FibEntry, PktInstruction, Vtep, VxlanEncapsulation};
 use routing::{FibTableReaderFactory, IfTableReaderFactory};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
+use syn_proxy::{SynCookieChecker, SynProxy, SynProxyControl};
+
+#[cfg(test)]
+mod sampling;
 
 const FIRST_GENID: GenId = 1;
 
@@ -69,6 +78,8 @@ pub(crate) struct Fleet {
     masquerade: RefCell<NatAllocatorWriter>,
     genid: Cell<GenId>,
     randomize: Cell<bool>,
+    flow_export: FlowExportWriter,
+    flow_records: concurrency::sync::mpsc::Receiver<Record>,
     blueprint: Blueprint,
 }
 
@@ -82,6 +93,10 @@ pub(crate) struct Blueprint {
     underlay: Option<Underlay>,
     flow_table: Arc<FlowTable>,
     declared: Arc<[DeclaredPool]>,
+    flow_export: FlowExportReader,
+    flow_export_status: FlowExportStatus,
+    flow_records: concurrency::sync::mpsc::SyncSender<Record>,
+    syn_proxy: SynProxyControl,
 }
 
 struct Underlay {
@@ -94,6 +109,19 @@ pub(crate) struct Worker {
     pipeline: DynPipeline<'static, TestBuffer>,
     translations: Arc<Mutex<Translations>>,
     next_id: u64,
+    /// The packets that reached the end of the pipeline with a sample, in the order they
+    /// arrived and in the state the report stage saw them
+    sampled: Arc<Mutex<Vec<Sampled>>>,
+    /// The samples the flow export stages share
+    pending: WorkerSamples,
+}
+
+/// A packet with a sample, in the state the report stage sees it
+#[derive(Debug, Clone)]
+pub(crate) struct Sampled {
+    pub(crate) id: u64,
+    pub(crate) done: Option<DoneReason>,
+    pub(crate) dst_vpcd: Option<VpcDiscriminant>,
 }
 
 pub(crate) struct Fabric {
@@ -134,7 +162,13 @@ impl Fleet {
             &flow_table,
         );
 
+        let flow_export = FlowExportWriter::default();
+        let (flow_records, records) = flow_export::queue(1 << 16);
         let blueprint = Blueprint {
+            flow_export: flow_export.reader(),
+            flow_export_status: FlowExportStatus::default(),
+            flow_records,
+            syn_proxy: SynProxyControl::with_flow_table(flow_table.clone()),
             flow_filter: flow_filter.get_reader_factory(),
             acl: acl.get_reader_factory(),
             static_nat: static_nat.get_reader_factory(),
@@ -158,6 +192,8 @@ impl Fleet {
             masquerade: RefCell::new(masquerade),
             genid: Cell::new(FIRST_GENID),
             randomize: Cell::new(false),
+            flow_export,
+            flow_records: records,
             blueprint,
         }
     }
@@ -249,6 +285,16 @@ impl Fleet {
     pub(crate) fn blueprint(&self) -> &Blueprint {
         &self.blueprint
     }
+
+    /// Return the writer that publishes flow export plans
+    pub(crate) fn flow_export(&self) -> &FlowExportWriter {
+        &self.flow_export
+    }
+
+    /// Return the samples the workers reported since the last call
+    pub(crate) fn flow_records(&self) -> Vec<Record> {
+        self.flow_records.try_iter().collect()
+    }
 }
 
 pub(crate) struct CliReaders {
@@ -291,8 +337,20 @@ impl Blueprint {
         }
     }
 
+    /// Return the flow export counters
+    pub(crate) fn flow_export_status(&self) -> &FlowExportStatus {
+        &self.flow_export_status
+    }
+
+    /// Return the SYN proxy control.  The proxy is off unless a test turns it on.
+    pub(crate) fn syn_proxy(&self) -> &SynProxyControl {
+        &self.syn_proxy
+    }
+
     pub(crate) fn worker(&self) -> Worker {
         let translations = Arc::new(Mutex::new(Translations::declaring(&self.declared)));
+        let pending = WorkerSamples::default();
+        let sampled = Arc::new(Mutex::new(Vec::new()));
         let mut pipeline = DynPipeline::new().with_data(self.pipeline.clone());
 
         if let Some(underlay) = &self.underlay {
@@ -308,7 +366,19 @@ impl Blueprint {
         pipeline = pipeline.add_stage(FlowLookup::new("flow-lookup", self.flow_table.clone()));
         pipeline = pipeline.add_stage(FlowFilter::new("flow-filter", self.flow_filter.handle()));
         pipeline = pipeline.add_stage(Checkpoint::new("after flow-filter", contract::placed));
+        // Place these stages where the production pipeline has them.  We sample once we know the
+        // destination VPC, then check cookies before the ACLs and run the proxy after them.
+        pipeline = pipeline.add_stage(SampleStage::new(
+            self.flow_export.clone(),
+            pending.clone(),
+            self.flow_export_status.clone(),
+        ));
+        pipeline = pipeline.add_stage(SynCookieChecker::new(
+            "syn-cookie-checker",
+            self.syn_proxy.clone(),
+        ));
         pipeline = pipeline.add_stage(AclFilter::new("acl-filter", self.acl.handle()));
+        pipeline = pipeline.add_stage(SynProxy::new("syn-proxy", self.syn_proxy.clone()));
         pipeline = pipeline.add_stage(StaticNat::with_reader(
             "static-nat",
             self.static_nat.handle(),
@@ -359,10 +429,28 @@ impl Blueprint {
             pipeline = pipeline.add_stage(Checkpoint::new("after egress", contract::finished));
         }
 
+        // The report stage goes last, as it does in production
+        let recording = sampled.clone();
+        pipeline = pipeline.add_stage(Checkpoint::new(
+            "before flow report",
+            move |_: &str, packet: &Packet<TestBuffer>| {
+                if packet.meta().sample.is_some() {
+                    recording.lock().push(Sampled {
+                        id: packet.meta().test.as_ref().map_or(0, |t| t.id),
+                        done: packet.get_done(),
+                        dst_vpcd: packet.meta().dst_vpcd,
+                    });
+                }
+            },
+        ));
+        pipeline = pipeline.add_stage(ReportStage::new(pending.clone(), self.flow_records.clone()));
+
         Worker {
             pipeline,
             translations,
             next_id: 0,
+            sampled,
+            pending,
         }
     }
 }
@@ -387,7 +475,22 @@ impl Worker {
 
         let out: Vec<_> = self.pipeline.process(packets).collect();
         assert_eq!(out.len(), sent, "the pipeline did not return every packet");
+        assert!(
+            out.iter().all(|p| p.meta().sample.is_none()),
+            "a packet left the pipeline still carrying a sample"
+        );
         out
+    }
+
+    /// Return the packets that reached the end of the pipeline with a sample since the last call
+    pub(crate) fn sampled(&self) -> Vec<Sampled> {
+        std::mem::take(&mut *self.sampled.lock())
+    }
+
+    /// Return the packets counted and the samples lost that the worker has yet to report in a
+    /// sample, by source VPC
+    pub(crate) fn carried(&self) -> BTreeMap<Vni, (u64, u32)> {
+        self.pending.carried()
     }
 }
 
@@ -1206,6 +1309,38 @@ pub(crate) mod derive {
             }
         }
         probes
+    }
+
+    /// Build a tunnelled TCP SYN for each local expose of each VPC peering.  The SYN goes from a
+    /// host the VPC exposes to a peer host that accepts connections.
+    pub(crate) fn syns_for(overlay: &ValidatedOverlay, vary: &[Vary]) -> Vec<Packet<TestBuffer>> {
+        let mut syns = Vec::new();
+        let mut nth = 0usize;
+        for vpc in overlay.vpc_table().values() {
+            for peering in vpc.peerings() {
+                for expose in peering.local().valexp() {
+                    let Some(v) = vary.get(nth % vary.len().max(1)).copied() else {
+                        continue;
+                    };
+                    nth += 1;
+                    let peer = peer_of(peering, v.host, ValidatedExpose::can_receive_connection);
+                    let src = expose
+                        .ips()
+                        .into_iter()
+                        .next()
+                        .and_then(|entry| host_in(entry.prefix(), v.host));
+                    let (Some(peer), Some(src)) = (peer, src) else {
+                        continue;
+                    };
+                    let flags = net::tcp::TcpFlags::SYN;
+                    if let Some(inner) = super::round_trip::tcp(src, peer, v.sport, v.dport, flags)
+                    {
+                        syns.push(super::routed::tunnelled_from(vpc.vni(), &inner));
+                    }
+                }
+            }
+        }
+        syns
     }
 
     pub(crate) fn loads_carried(
@@ -4020,12 +4155,11 @@ mod generated {
 
                 // topology() stamps neighbor entries with clock::now(), which under the</font>
                 // paused virtual clock must be read from within its runtime</font>
-                let tables = {
+                // and so does the SYN proxy since it records when it last changed state
+                let mut fabric = {
                     let _rt = clock.handle().enter();
-                    topology(&vnis)
+                    Fabric::routed_over_validated(&validated, topology(&vnis))
                 };
-
-                let mut fabric = Fabric::routed_over_validated(&validated, tables);
                 let mut loads = loads_where(&validated, vary, &derive::carried_by(&draft));
                 if loads.is_empty() {
                     return;

@@ -1364,6 +1364,7 @@ dependencies = [
  "dataplane-pipeline",
  "dataplane-rate-limit",
  "dataplane-routing",
+ "dataplane-sflow",
  "dataplane-stats",
  "dataplane-syn-proxy",
  "dataplane-test-utils",
