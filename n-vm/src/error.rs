@@ -345,15 +345,35 @@ pub enum ContainerError {
         source: std::io::Error,
     },
 
-    /// The corpus directory could not be created on the host.
-    #[error("failed to create the corpus directory {path}")]
-    #[diagnostic(code(n_vm::container::corpus_dir_create))]
-    CorpusDirCreate {
-        /// The directory that could not be created.
+    /// What a writable share needs on the host could not be created.
+    #[error("failed to create {path} for the {role} share")]
+    #[diagnostic(code(n_vm::container::share_dir_create))]
+    ShareDirCreate {
+        /// Which share it was for.
+        role: &'static str,
+        /// The directory, or the file in it, that could not be created.
         path: PathBuf,
         /// The underlying filesystem error.
         #[source]
         source: std::io::Error,
+    },
+
+    /// A directory the engine is to write to holds the workspace, which the
+    /// guest would then be able to write to.
+    #[error("the {role} directory {dir} holds the workspace")]
+    #[diagnostic(
+        code(n_vm::container::share_holds_workspace),
+        help(
+            "The guest may write to that directory, and must not write to the \
+             workspace.  Name one of its own, such as \
+             `-artifact_prefix=crashes/run-` rather than `-artifact_prefix=run-`."
+        )
+    )]
+    ShareHoldsWorkspace {
+        /// Which share it was for.
+        role: &'static str,
+        /// The directory that was asked for.
+        dir: PathBuf,
     },
 
     /// A `#[corpus]` test ran outside any cargo workspace.
@@ -366,6 +386,22 @@ pub enum ContainerError {
         help("set N_VM_WORKSPACE to the workspace root")
     )]
     CorpusWithoutWorkspace,
+
+    /// The engine reads more than one seed directory the guest cannot see.
+    ///
+    /// A guest sees the workspace and the directories its shares open, and
+    /// one more for seeds; each further one would cost another daemon.
+    #[error("the engine reads {} seed directories outside the workspace and its shares: {}", dirs.len(), dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "))]
+    #[diagnostic(
+        code(n_vm::container::seeds_unreachable),
+        help(
+            "a guest can be given one seed directory outside the workspace; move the others inside it"
+        )
+    )]
+    SeedsUnreachable {
+        /// The seed directories no share would open.
+        dirs: Vec<PathBuf>,
+    },
 
     /// The test named a kernel profile and a backend that disagree.
     ///
