@@ -354,6 +354,28 @@ mod tests {
         assert_eq!(results[0], 7);
     }
 
+    /// No CPU we build for has `AltiVec`, so DPDK refuses it with `-ENOTSUP`.
+    #[with_eal]
+    #[test]
+    fn unsupported_algorithm_is_reported_as_such() {
+        let params = AclCreateParams::<NUM_FIELDS>::new(
+            "unsupported_algo",
+            SocketId::ANY,
+            NonZero::new(16).unwrap(),
+        )
+        .expect("create params");
+        let mut ctx = AclContext::new(params, standard_build_config()).expect("new context");
+        ctx.add_rules(&[exact_match_rule(0xCAFE_BABE, 7)])
+            .expect("add rules");
+        let mut ctx = ctx.build().map_err(|f| f.error).expect("build");
+
+        let refused = ctx.set_default_algorithm(ClassifyAlgorithm::Altivec);
+        assert!(
+            matches!(refused, Err(error::AclSetAlgorithmError::NotSupported)),
+            "expected NotSupported, got {refused:?}",
+        );
+    }
+
     #[with_eal]
     #[test]
     fn classify_categories_validated_before_ffi() {

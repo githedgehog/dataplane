@@ -1801,7 +1801,7 @@ impl<'eal, S: Open> Dev<'eal, S> {
     pub fn disable_flow_control(&mut self) -> Result<(), FlowControlError> {
         let port = self.info.index().as_u16();
         let classify = |ret: i32| match ret {
-            errno::NEG_ENOTSUP | errno::NEG_EOPNOTSUPP => FlowControlError::NotSupported,
+            errno::NEG_ENOTSUP => FlowControlError::NotSupported,
             ret => FlowControlError::Driver(ErrorCode::parse_i32(ret)),
         };
         // SAFETY: all zeroes is a valid `rte_eth_fc_conf`; the PMD fills it in.
