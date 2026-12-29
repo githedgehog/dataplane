@@ -66,6 +66,49 @@ let
   # runtime differently.  Doing it by difference also means a flag added to
   # `profiles.nix` later is handled without anyone remembering this exists.
   sanitizer-rustflags = lib.subtractLists profile-unsanitized'.RUSTFLAGS profile'.RUSTFLAGS;
+  # The flag table with neither sanitizers nor instrumentation, for
+  # `build-script-cflags` below.
+  profile-plain' = import ./nix/profiles.nix {
+    inherit
+      profile
+      cargo-features
+      host-arch
+      ;
+    sanitizers = [ ];
+    instrumentations = [ ];
+    inherit (platform') arch target-cpu;
+  };
+  # The flags for C that a crate's build script compiles (aws-lc, under
+  # aws-lc-sys): those the selected sanitizers and instrumentations add, by
+  # difference like `sanitizer-rustflags`.  The sysroot's C libraries get them
+  # through `NIX_CFLAGS_COMPILE`.  Not the whole profile's, since how to
+  # optimize that C is the crate's own choice.  Hand-written assembly, aws-lc's
+  # included, stays uninstrumented whatever the flags.
+  #
+  # Without `-fno-lto`, the `cc` crate would follow the release profile's
+  # `-Clinker-plugin-lto` and put aws-lc through LTO, as it does for clang but
+  # not for gcc.  aws-lc's own build does not mix LTO with its assembly.  CFI is
+  # the exception: clang refuses it without LTO.
+  build-script-cflags =
+    lib.subtractLists profile-plain'.NIX_CFLAGS_COMPILE profile'.NIX_CFLAGS_COMPILE
+    ++ [ (if builtins.elem "cfi" sanitizers then "-flto=thin" else "-fno-lto") ];
+  # What makes the `cc` crate use those flags, and our clang, like the sysroot,
+  # rather than the stdenv's gcc, which rejects some of them.  For the workspace
+  # build and the dev shell alike, so that `just fuzz` in a sanitized shell has
+  # the same C as a sanitized archive.
+  #
+  # aws-lc-sys reads these underscored names too.  They are scoped to the target:
+  # when cross compiling, C for the build host stays plain.  In a native build
+  # the two are one triple, so C for a build dependency would get the flags too,
+  # without the runtime that its link would need.  At present none compiles any.
+  build-script-env =
+    let
+      target-env = lib.replaceStrings [ "-" ] [ "_" ] rustc-target;
+    in
+    lib.optionalAttrs (rustc-target != "wasm32-wasip1") {
+      "CC_${target-env}" = "${pkgs.pkgsBuildHost.llvmPackages'.clang}/bin/${cc}";
+      "CFLAGS_${target-env}" = builtins.concatStringsSep " " build-script-cflags;
+    };
   # Test archives run on the host (e.g. `cargo nextest run --archive-file`)
   # rather than in the nix build sandbox, so panics in fixtures must
   # unwind for cleanup (netns / caps) to run.  See `test-utils/src/lib.rs`.
@@ -801,7 +844,8 @@ let
       # So that a plain `cargo doc` renders math and diagrams like the docs
       # build does.
       RUSTDOCFLAGS = rustdoc-flags;
-    };
+    }
+    // build-script-env;
   };
   # Nix escaping made the old regexes match unrelated .sh and .patch files.
   cHeaderFilter = p: _type: lib.hasSuffix ".h" p;
@@ -1101,7 +1145,8 @@ let
               )
             else
               "";
-        };
+        }
+        // build-script-env;
       }
       // args
     )).overrideAttrs

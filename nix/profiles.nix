@@ -209,6 +209,16 @@ let
     # section they guard (e.g. the EAL interrupt thread's callback list) reports as a race.
     # This switches them to the __atomic builtins TSan instruments.
     "-DRTE_FORCE_INTRINSICS"
+    # The same for DPDK's ring, which its mempools are built on: the x86 version orders memory with
+    # compiler barriers alone, leaning on x86's strong ordering, which TSan cannot see, so handing
+    # an mbuf from one thread to another through its pool reports as a race. This selects the C11
+    # version, built on acquire and release atomics, which DPDK also uses on Arm and with MSVC.
+    #
+    # Not a cure for DPDK's lock-free stack, which we do not use: both of its versions swap the head
+    # with inline asm on x86.
+    #
+    # Defined as empty, like DPDK's own definition on Arm, where another value would redefine it.
+    "-DRTE_USE_C11_MEM_MODEL="
   ];
   sanitize.thread.NIX_CXXFLAGS_COMPILE = sanitize.thread.NIX_CFLAGS_COMPILE;
   sanitize.thread.NIX_CFLAGS_LINK = sanitize.thread.NIX_CFLAGS_COMPILE ++ [

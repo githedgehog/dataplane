@@ -1,0 +1,18 @@
+--- a/lib/ring/rte_ring_elem_pvt.h
++++ b/lib/ring/rte_ring_elem_pvt.h
+@@ -305,11 +305,13 @@
+ {
+ 	/*
+ 	 * If there are other enqueues/dequeues in progress that preceded us,
+-	 * we need to wait for them to complete
++	 * we need to wait for them to complete.
++	 * Acquire their accesses to the ring elements too: the thread that sees
++	 * the tail stored below synchronizes with this thread alone.
+ 	 */
+ 	if (!single)
+ 		rte_wait_until_equal_32((uint32_t *)(uintptr_t)&ht->tail, old_val,
+-			rte_memory_order_relaxed);
++			rte_memory_order_acquire);
+ 
+ 	/*
+ 	 * R0: Establishes a synchronizing edge with load-acquire of tail at A1.

@@ -1282,6 +1282,37 @@ mod pool_tests {
         assert_ne!(a, b);
     }
 
+    /// An mbuf that one thread frees is the next thread's to allocate, with the pool's ring to order
+    /// the two. ThreadSanitizer reports a race here if it cannot see the ring do that.
+    #[test]
+    #[with_eal]
+    fn threads_hand_mbufs_to_each_other_through_a_pool() {
+        const THREADS: u8 = 4;
+        const BURST: usize = 8;
+        const ROUNDS: usize = if cfg!(emulated) { 200 } else { 2_000 };
+
+        // Twice what the threads hold at once, so that an allocation never fails, and few enough
+        // for each mbuf to change hands often.
+        let pool = pool("handoff", 63);
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let pool = &pool;
+                scope.spawn(move || {
+                    for _ in 0..ROUNDS {
+                        let mut mbufs = pool.alloc_bulk(BURST).expect("alloc_bulk failed");
+                        for mbuf in &mut mbufs {
+                            mbuf.append(16).expect("append failed").fill(thread);
+                        }
+                        for mbuf in &mbufs {
+                            assert_eq!(mbuf.as_ref(), [thread; 16], "another thread has it too");
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(pool.in_use(), 0);
+    }
+
     // Occupancy detects leaks here, but detecting double frees requires DPDK debug checks.
     #[test]
     #[with_eal]

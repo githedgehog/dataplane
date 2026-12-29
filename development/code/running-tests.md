@@ -48,13 +48,14 @@ what makes an instrumented _optimized_ build expressible at all.
 
 `just coverage-archive` sets `instrument=coverage` for you, so a coverage run
 needs nothing but `just coverage-archive`. `instrument=fuzz` is the one to set
-by hand, and it applies to `just setup-roots` rather than to the fuzz run
-itself: `just fuzz` already instruments the Rust side through cargo-bolero, but
-the _C_ dependencies -- DPDK above all -- carry whatever instrumentation the
-sysroot was built with. To give libFuzzer coverage feedback from those too:
+by hand, and it applies to the dev shell rather than to the fuzz run itself:
+`just fuzz` already instruments the Rust side through cargo-bolero, but the _C_
+dependencies carry whatever instrumentation the shell was entered with. That
+goes for the sysroot, DPDK above all, and for C that a crate's build script
+compiles, such as aws-lc. To give libFuzzer coverage feedback from those too:
 
 ```shell
-just instrument=fuzz setup-roots
+just instrument=fuzz setup-roots && nix-shell --argstr instrumentation fuzz
 just fuzz 'some::module::tests::some_property' 10min -p some-package
 ```
 
