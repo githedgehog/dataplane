@@ -128,7 +128,11 @@ impl NfEndpoint {
         // packets, so that if packets don't fit, they keep their original buffer
         match self.puntq.try_reserve() {
             Ok(permit) => {
-                permit.send(PuntedPacket::new(self.id, Buf::into_test_buffer(packet)));
+                let mut packet = Buf::into_test_buffer(packet);
+                // The packet leaves its burst here and may come back much later, when the tag of its
+                // flow export sample could refer to the sample of another packet
+                packet.meta_mut().sample = None;
+                permit.send(PuntedPacket::new(self.id, packet));
                 Ok(())
             }
             Err(_) => Err(packet),
@@ -324,6 +328,27 @@ mod test {
             .iter()
             .map(|p| p.try_ipv4().unwrap().ttl())
             .collect()
+    }
+
+    // a punted packet may come back after its worker reused the tag for the sample of another
+    #[test]
+    fn test_punted_packets_lose_their_sample() {
+        use net::packet::SampleTag;
+
+        let (endpoints, mut punted, _injector) = NfEndpointFactory::new(capacity(1), capacity(1));
+        let endpoint = endpoints.endpoint();
+        let sampled = || {
+            let mut packet = build_test_ipv4_packet(1).unwrap();
+            packet.meta_mut().sample = SampleTag::new(1, 2);
+            assert!(packet.meta().sample.is_some());
+            packet
+        };
+        endpoint.punt(sampled()).unwrap();
+        // the queue is full, so this packet stays in its burst and keeps its sample
+        let kept = endpoint.punt(sampled()).unwrap_err();
+        assert_eq!(kept.meta().sample, SampleTag::new(1, 2));
+        let packet = punted.0.try_recv().unwrap().into_packet();
+        assert_eq!(packet.meta().sample, None);
     }
 
     #[test]

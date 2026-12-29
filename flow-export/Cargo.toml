@@ -1,0 +1,25 @@
+[package]
+name = "dataplane-flow-export"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+acl = { workspace = true }
+capture = { workspace = true }
+concurrency = { workspace = true }
+config = { workspace = true }
+lookup = { workspace = true }
+match-action = { workspace = true, features = ["derive"] }
+net = { workspace = true }
+pipeline = { workspace = true }
+rand = { workspace = true, features = ["thread_rng"] }
+sflow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# The reference (linear-scan) backend, so the tests run without the EAL
+acl = { workspace = true, features = ["reference"] }
+net = { workspace = true, features = ["builder", "test_buffer"] }

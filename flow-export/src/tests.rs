@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Open Network Fabric Authors
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::net::Ipv4Addr;
+
+use config::external::flowexport::ValidatedSampler;
+use net::buffer::TestBuffer;
+use net::headers::builder::HeaderStack;
+use net::ipv4::UnicastIpv4Addr;
+use net::packet::{DoneReason, Packet, SampleTag, VpcDiscriminant};
+use net::parse::DeParse;
+use net::udp::UdpPort;
+use pipeline::NetworkFunction;
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
+use sflow::HeaderProtocol;
+
+use crate::plan::tests::{plan, sampler, vni};
+use crate::{FlowExportWriter, Pending, SampleStage, WorkerSamples};
+
+const VPC_1: u32 = 3000;
+const VPC_2: u32 = 3001;
+const VPC_3: u32 = 3002;
+
+/// Build the bytes of [`packet`].  The frame has Ethernet, IPv4, and UDP headers followed by 200
+/// bytes of payload.
+fn frame() -> Vec<u8> {
+    let headers = HeaderStack::new()
+        .eth(|_| {})
+        .ipv4(|ip| {
+            ip.set_source(UnicastIpv4Addr::new(Ipv4Addr::new(10, 0, 0, 1)).unwrap());
+            ip.set_destination(Ipv4Addr::new(10, 1, 0, 1));
+        })
+        .udp(|udp| {
+            udp.set_source(UdpPort::try_from(1234).unwrap());
+            udp.set_destination(UdpPort::try_from(53).unwrap());
+        })
+        .build_headers()
+        .unwrap();
+    let mut bytes = vec![0; usize::from(headers.size().get())];
+    headers.deparse(&mut bytes).unwrap();
+    bytes.extend_from_slice(&[0xAB; 200]);
+    bytes
+}
+
+/// Build a UDP packet from `from` to `to` the way the overlay sees it.  The packet is already
+/// decapsulated and we know its source and destination VPCs.
+fn packet(from: u32, to: Option<u32>) -> Packet<TestBuffer> {
+    let mut p = Packet::new(TestBuffer::from_raw_data(&frame())).unwrap();
+    p.meta_mut().set_overlay(true);
+    p.meta_mut().src_vpcd = Some(VpcDiscriminant::VNI(vni(from)));
+    p.meta_mut().dst_vpcd = to.map(|to| VpcDiscriminant::VNI(vni(to)));
+    p
+}
+
+struct Harness {
+    stage: SampleStage,
+    samples: WorkerSamples,
+}
+
+impl Harness {
+    fn new(samplers: Vec<ValidatedSampler>) -> Self {
+        let writer = FlowExportWriter::default();
+        writer.store(plan(samplers, &[VPC_1, VPC_2, VPC_3]));
+        let shared = WorkerSamples::default();
+        let stage =
+            SampleStage::with_rng(writer.reader(), shared.clone(), SmallRng::seed_from_u64(1));
+        Harness {
+            stage,
+            samples: shared,
+        }
+    }
+
+    /// Run `burst` through the stage and take the samples of its packets
+    fn run(&mut self, burst: &mut Vec<Packet<TestBuffer>>) -> Vec<Option<Pending>> {
+        self.stage.process_burst(burst);
+        burst
+            .iter()
+            .map(|p| self.samples.take(p.meta().sample?).map(|(_, s)| s))
+            .collect()
+    }
+}
+
+/// Check that we sample every packet at rate 1.  Each sample has the first bytes of the packet, a
+/// length that includes the frame check sequence, and a pool of one packet.
+#[test]
+fn every_packet_is_sampled_at_rate_one() {
+    let mut harness = Harness::new(vec![sampler(Some(VPC_1), None, Some(1))]);
+    let mut burst = vec![packet(VPC_1, Some(VPC_2)), packet(VPC_1, Some(VPC_3))];
+    let whole = frame();
+    let samples = harness.run(&mut burst);
+    for sample in samples {
+        let sample = sample.unwrap();
+        assert_eq!(sample.buffer.bytes(), &whole[..128]);
+        assert_eq!(sample.protocol, HeaderProtocol::Ethernet);
+        assert_eq!(sample.frame_length as usize, whole.len() + 4);
+        assert_eq!(sample.stripped, 4);
+        assert_eq!((sample.pool, sample.drops, sample.sampler), (1, 0, 0));
+    }
+}
+
+/// Check that the first matching sampler decides.  A sampler with no rate keeps the packet from
+/// the samplers after it.  A packet without a destination only matches samplers without `to`.
+#[test]
+fn the_first_match_decides() {
+    let mut harness = Harness::new(vec![
+        sampler(Some(VPC_1), Some(VPC_2), None),
+        sampler(Some(VPC_1), Some(VPC_3), Some(1)),
+        sampler(None, None, Some(1)),
+    ]);
+    let mut burst = vec![
+        packet(VPC_1, Some(VPC_2)),
+        packet(VPC_1, Some(VPC_3)),
+        packet(VPC_1, None),
+        packet(VPC_2, Some(VPC_1)),
+        packet(4000, Some(VPC_1)),
+    ];
+    let sampled: Vec<Option<usize>> = harness
+        .run(&mut burst)
+        .into_iter()
+        .map(|s| s.map(|s| s.sampler))
+        .collect();
+    assert_eq!(sampled, [None, Some(1), Some(2), Some(2), None]);
+}
+
+/// Check that we still sample a packet an earlier stage dropped (e.g., the ingress policy)
+#[test]
+fn dropped_packets_are_sampled() {
+    let mut harness = Harness::new(vec![sampler(None, None, Some(1))]);
+    let mut dropped = packet(VPC_1, None);
+    dropped.done(DoneReason::IngressDropped);
+    let mut burst = vec![dropped];
+    assert!(harness.run(&mut burst)[0].is_some());
+}
+
+/// Check that we sample one packet in `rate` and that the sample pools add up to the packets we
+/// counted.
+#[test]
+fn one_packet_in_the_rate_is_sampled() {
+    const RATE: u32 = 10;
+    const BURSTS: usize = 3_000;
+    let mut harness = Harness::new(vec![sampler(None, None, Some(RATE))]);
+    let (mut samples, mut pool) = (0u32, 0u32);
+    for _ in 0..BURSTS {
+        let mut burst: Vec<_> = (0..32).map(|_| packet(VPC_1, Some(VPC_2))).collect();
+        for sample in harness.run(&mut burst).into_iter().flatten() {
+            samples += 1;
+            pool += sample.pool;
+            assert_eq!(sample.drops, 0);
+        }
+    }
+    let packets = u32::try_from(BURSTS * 32).unwrap();
+    let expected = packets / RATE;
+    assert!(
+        samples.abs_diff(expected) < expected / 20,
+        "{samples} samples of {packets} packets at rate {RATE}"
+    );
+    // The packets after the last sample are not in any pool yet
+    assert!(pool <= packets && packets - pool < 2 * RATE);
+}
+
+/// Check that we lose the samples that do not fit in the slots of a burst.  The next sample from
+/// the same data source counts them in its drops and its pool.
+#[test]
+fn samples_without_room_are_lost_and_counted() {
+    let mut harness = Harness::new(vec![sampler(None, None, Some(1))]);
+    let mut burst: Vec<_> = (0..300).map(|_| packet(VPC_1, None)).collect();
+    let samples = harness.run(&mut burst);
+    assert_eq!(samples.iter().flatten().count(), 256);
+    let mut next = vec![packet(VPC_1, None)];
+    let sample = harness.run(&mut next).remove(0).unwrap();
+    assert_eq!((sample.pool, sample.drops), (45, 44));
+}
+
+/// Check that we lose a sample if no stage finishes it in its burst.  A tag from an earlier burst
+/// does not refer to any sample.
+#[test]
+fn samples_last_one_burst() {
+    let mut harness = Harness::new(vec![sampler(None, None, Some(1))]);
+    let mut burst = vec![packet(VPC_1, None)];
+    harness.stage.process_burst(&mut burst);
+    let stale: SampleTag = burst[0].meta().sample.unwrap();
+    let mut next = vec![packet(VPC_1, None)];
+    let sample = harness.run(&mut next).remove(0).unwrap();
+    // The lost sample's packet stays in the pool
+    assert_eq!((sample.pool, sample.drops), (2, 1));
+    assert!(harness.samples.take(stale).is_none());
+}
+
+/// Check that a new plan keeps the packets and lost samples each VPC's data source counted since
+/// its last sample, even if the data source has a different index in the new plan.  The VPC's next
+/// sample reports these counts.
+#[test]
+fn a_new_plan_keeps_the_counts_of_its_vpcs() {
+    let writer = FlowExportWriter::default();
+    // We count VPC 1's packets but do not sample them at this rate.  We lose VPC 2's sample since
+    // no stage finishes it.
+    writer.store(plan(
+        vec![
+            sampler(Some(VPC_1), None, Some(1_000_000)),
+            sampler(Some(VPC_2), None, Some(1)),
+        ],
+        &[VPC_1, VPC_2],
+    ));
+    let shared = WorkerSamples::default();
+    let mut harness = Harness {
+        stage: SampleStage::with_rng(writer.reader(), shared.clone(), SmallRng::seed_from_u64(1)),
+        samples: shared,
+    };
+    let mut burst: Vec<_> = (0..10).map(|_| packet(VPC_1, None)).collect();
+    burst.push(packet(VPC_2, None));
+    harness.stage.process_burst(&mut burst);
+    assert!(burst[..10].iter().all(|p| p.meta().sample.is_none()));
+    assert!(burst[10].meta().sample.is_some());
+    // The new VPC sorts first.  This moves the data sources for `VPC_1` and `VPC_2` to new
+    // indices, but they keep the same VNIs.
+    writer.store(plan(
+        vec![sampler(None, None, Some(1))],
+        &[100, VPC_1, VPC_2],
+    ));
+    let mut next = vec![packet(VPC_1, None), packet(VPC_2, None)];
+    let counts: Vec<_> = harness
+        .run(&mut next)
+        .into_iter()
+        .map(|s| s.map(|s| (s.pool, s.drops)))
+        .collect();
+    assert_eq!(counts, [Some((11, 0)), Some((2, 1))]);
+}
+
+/// Check that a sample's pool and drops wrap the way sFlow counters do
+#[test]
+fn pools_and_drops_wrap() {
+    let mut harness = Harness::new(vec![sampler(None, None, Some(1))]);
+    harness.run(&mut vec![packet(VPC_1, None)]);
+    {
+        let mut kept = harness.samples.0.borrow_mut();
+        kept.counted[0] = u64::from(u32::MAX) + 5;
+        kept.lost[0] = u32::MAX;
+        kept.lose_one(0);
+        kept.lose_one(0);
+    }
+    let sample = harness
+        .run(&mut vec![packet(VPC_1, None)])
+        .remove(0)
+        .unwrap();
+    assert_eq!((sample.pool, sample.drops), (5, 1));
+}

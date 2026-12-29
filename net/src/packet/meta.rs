@@ -17,6 +17,7 @@ use concurrency::sync::Arc;
 use serde::Serialize;
 use std::fmt::Display;
 use std::net::IpAddr;
+use std::num::NonZeroU32;
 use strum_macros::{EnumCount, EnumIter, FromRepr, IntoStaticStr};
 use tracing::error;
 
@@ -153,6 +154,45 @@ const _: () = assert!(
     "two MetaFlags flags share a bit"
 );
 
+/// The location of a packet's flow export sample
+///
+/// The tag stays on the packet from the stage that sampled it to the end of the pipeline, where we
+/// fill in what happened to the packet.  The sample stays with the worker that took it, and only
+/// for the burst we took it in.  The epoch identifies that burst.
+///
+/// The epoch wraps after 2^16 bursts, which a busy worker gets through in well under a second.  A
+/// stage that holds a packet past its burst must clear the packet's tag so that the tag never
+/// refers to the sample of another packet.
+///
+/// The epoch is in the upper 16 bits and the slot plus one is in the lower 16.  The tag is never
+/// zero this way, so an `Option<SampleTag>` takes 4 bytes in the metadata of every packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleTag(NonZeroU32);
+
+impl SampleTag {
+    /// Create the tag for the sample in `slot` of the burst `epoch`.  Returns `None` for slot
+    /// `u16::MAX`, which does not fit.
+    #[must_use]
+    pub fn new(epoch: u16, slot: u16) -> Option<Self> {
+        let slot = slot.checked_add(1)?;
+        NonZeroU32::new(u32::from(epoch) << 16 | u32::from(slot)).map(Self)
+    }
+
+    /// Return the burst we took the sample in
+    #[must_use]
+    pub fn epoch(self) -> u16 {
+        let [a, b, _, _] = self.0.get().to_be_bytes();
+        u16::from_be_bytes([a, b])
+    }
+
+    /// Return the slot that holds the sample
+    #[must_use]
+    pub fn slot(self) -> u16 {
+        let [_, _, a, b] = self.0.get().to_be_bytes();
+        u16::from_be_bytes([a, b]) - 1
+    }
+}
+
 #[allow(unused)]
 #[derive(Debug, Default, Clone)]
 pub struct PacketMeta {
@@ -171,9 +211,18 @@ pub struct PacketMeta {
     pub flow_key: Option<Box<FlowKey>>,   /* the flow key to use for NAT flow creation */
     pub tcp_flags: Option<TcpFlags>,      /* TCP flags seen by the ACL stage, for new flows */
     pub syn_proxy: Option<Arc<SynProxyState>>, /* state for new flows set up by the SYN proxy */
+    pub sample: Option<SampleTag>, /* where the flow export keeps the packet's sample, if any */
     #[cfg(feature = "test_meta")]
     pub test: Option<Box<TestMeta>>,
 }
+
+// Every packet carries this, so think twice before you raise the size.  We skip the check under
+// loom because its `Arc` is larger than a pointer.
+#[cfg(all(target_pointer_width = "64", not(feature = "test_meta")))]
+const _: () = assert!(
+    size_of::<PacketMeta>() == 88 || size_of::<Arc<FlowInfo>>() != size_of::<usize>(),
+    "the size of PacketMeta changed"
+);
 
 #[cfg(feature = "test_meta")]
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -352,5 +401,22 @@ impl Drop for PacketMeta {
         if self.done.is_none() {
             error!("Attempted to drop packet with unspecified verdict!");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Check that a tag gives back the epoch and slot it was made from
+    #[test]
+    fn sample_tags_round_trip() {
+        bolero::check!()
+            .with_type::<(u16, u16)>()
+            .for_each(|&(epoch, slot)| match SampleTag::new(epoch, slot) {
+                Some(tag) => assert_eq!((tag.epoch(), tag.slot()), (epoch, slot)),
+                None => assert_eq!(slot, u16::MAX),
+            });
+        assert_eq!(size_of::<Option<SampleTag>>(), 4);
     }
 }

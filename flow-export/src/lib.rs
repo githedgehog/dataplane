@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Open Network Fabric Authors
+
+#![deny(
+    unsafe_code,
+    missing_docs,
+    clippy::all,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+//! Flow export samples the packets the gateway forwards and sends the samples to collectors.
+//!
+//! See `docs/flow-export.md` for the design.
+//!
+//! - [`Plan`] arranges the validated settings for workers, and a [`FlowExportWriter`] publishes
+//!   it to them.
+//! - [`SampleStage`] samples packets as they arrive from their VPC, decapsulated and before NAT,
+//!   and keeps their samples in the worker's [`WorkerSamples`] until the end of the pipeline,
+//!   where their fate is known.
+
+mod plan;
+mod sample;
+mod samples;
+
+#[cfg(test)]
+mod tests;
+
+pub use acl::table::Backend;
+pub use plan::{FlowExportReader, FlowExportWriter, Plan, PlanError, PlanSampler, if_index};
+pub use sample::SampleStage;
+pub use samples::{Pending, WorkerSamples};
