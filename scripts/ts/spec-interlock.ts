@@ -3,7 +3,21 @@
 // Copyright Open Network Fabric Authors
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { parseArgs } from "node:util";
 
+import * as z from "zod";
+
+import {
+  duvetReport,
+  entries,
+  type Report,
+  type RequirementId,
+  type SectionId,
+  type SpecId,
+} from "./lib/duvet.ts";
+import { type Outcome, type Recorded, type Results } from "./lib/interlock.ts";
+import { parseJson, readJson } from "./lib/json.ts";
+import { authored, type Markdown } from "./lib/markdown.ts";
 import { $, REPO } from "./lib/run.ts";
 
 /** Runs `cmd` in the repository with `env` added, capturing its output. */
@@ -15,9 +29,6 @@ const run = (
 
 const join = (...parts: string[]) => parts.join("/").replaceAll(/\/+/g, "/");
 
-const IMPLEMENTATION = "CITATION";
-const TEST = "TEST";
-
 const CITATION_LINE = /^\s*\/\/[=#]/;
 const ATTRIBUTE_LINE = /^\s*#\[/;
 const FN_LINE = /\bfn\s+([A-Za-z_][A-Za-z0-9_]*)/;
@@ -26,7 +37,8 @@ const MUTANT_LINE = /^([^:]+):(\d+):(\d+): /;
 interface Accepted {
   requirement: string;
   mutant: string;
-  reason: string;
+  /** Why the surviving mutant is acceptable, in Markdown. */
+  reason: Markdown;
 }
 
 const ACCEPTED: Accepted[] = [
@@ -34,13 +46,14 @@ const ACCEPTED: Accepted[] = [
     requirement: "https://www.rfc-editor.org/rfc/rfc4787#section-4.1",
     mutant:
       "nat/src/masquerade/apalloc/alloc.rs: replace match guard e.is_exhaustion() with true in IpAllocator<I>::allocate",
-    reason:
+    reason: authored(
       "Equivalent under the allocator's invariants. `reuse_allocated_ip` skips `NoFreePort` " +
-      "and loops, so the only error it can return from a well-formed pool is `NoFreeIp`, " +
-      "which is exhaustion; the non-exhaustion arm is defensive depth against an internal " +
-      "inconsistency. The whole 210-test nat suite passes with the guard forced to `true`. " +
-      "The guard is kept because a future allocator that can fail for a non-exhaustion reason " +
-      "must not draw a second public address for a host that already holds one.",
+        "and loops, so the only error it can return from a well-formed pool is `NoFreeIp`, " +
+        "which is exhaustion; the non-exhaustion arm is defensive depth against an internal " +
+        "inconsistency. The whole 210-test nat suite passes with the guard forced to `true`. " +
+        "The guard is kept because a future allocator that can fail for a non-exhaustion reason " +
+        "must not draw a second public address for a host that already holds one.",
+    ),
   },
   ...[
     "https://www.rfc-editor.org/rfc/rfc4787#section-4.2.1",
@@ -49,29 +62,31 @@ const ACCEPTED: Accepted[] = [
     requirement,
     mutant:
       "nat/src/masquerade/apalloc/port_alloc.rs: replace < with <= in Bitmap256::allocate_port_from_bitmap",
-    reason:
+    reason: authored(
       "Equivalent on the second half, and unreachable rather than untested. `allocate_port` " +
-      "only enters the bitmap when `!is_full()`, and `bitmap_full()` is both halves at " +
-      "`u128::MAX`. Reaching the second-half branch means the first half is already full, so a " +
-      "block that is not full has a zero in the second half and `trailing_ones() < 128` always " +
-      "holds; `ones == 128`, the only value the two operators disagree on, cannot occur. The " +
-      "whole 210-test nat suite passes with `<=` applied. Note the same mutant on the *first* " +
-      "half is caught, and correctly: a block with the first half full and the second free is " +
-      "ordinary, so `ones == 128` is reachable there and `1u128 << 128` overflows.",
+        "only enters the bitmap when `!is_full()`, and `bitmap_full()` is both halves at " +
+        "`u128::MAX`. Reaching the second-half branch means the first half is already full, so a " +
+        "block that is not full has a zero in the second half and `trailing_ones() < 128` always " +
+        "holds; `ones == 128`, the only value the two operators disagree on, cannot occur. The " +
+        "whole 210-test nat suite passes with `<=` applied. Note the same mutant on the *first* " +
+        "half is caught, and correctly: a block with the first half full and the second free is " +
+        "ordinary, so `ones == 128` is reachable there and `1u128 << 128` overflows.",
+    ),
   })),
   {
     requirement: "https://www.rfc-editor.org/rfc/rfc5508#section-4.3",
     mutant:
       "nat/src/icmp_handler/nf.rs: replace embeds_icmp_query -> bool with true",
-    reason:
+    reason: authored(
       "Equivalent with respect to REQ-6, and only with respect to REQ-6. The requirement is " +
-      "one-sided -- it forbids deleting a session whose embedded payload is a Query, and asks " +
-      "nothing of any other payload -- so a NAT that deleted nothing would conform. A predicate " +
-      "forced to `true` is exactly that NAT. What it loses is the invalidation optimization, " +
-      "which is ours rather than the RFC's, and which the crate does test: " +
-      "`an_icmp_error_about_a_tcp_flow_still_tears_it_down` fails with the mutant applied by " +
-      "hand, the rest of the 213-test nat suite passes. Deliberately not cited as a REQ-6 test, " +
-      "because it checks the behaviour the requirement declines to constrain.",
+        "one-sided -- it forbids deleting a session whose embedded payload is a Query, and asks " +
+        "nothing of any other payload -- so a NAT that deleted nothing would conform. A predicate " +
+        "forced to `true` is exactly that NAT. What it loses is the invalidation optimization, " +
+        "which is ours rather than the RFC's, and which the crate does test: " +
+        "`an_icmp_error_about_a_tcp_flow_still_tears_it_down` fails with the mutant applied by " +
+        "hand, the rest of the 213-test nat suite passes. Deliberately not cited as a REQ-6 test, " +
+        "because it checks the behaviour the requirement declines to constrain.",
+    ),
   },
 ];
 
@@ -90,34 +105,37 @@ interface Region {
 const showRegion = (r: Region) => `${r.path}:${r.start}-${r.end - 1}`;
 
 interface Triple {
-  index: string;
-  spec: string;
-  section: string;
+  index: RequirementId;
+  spec: SpecId;
+  section: SectionId;
   implementations: Region[];
   tests: string[];
   testSites: Region[];
 }
 
-interface Annotation {
-  source: string;
-  target_path: string;
-  target_section: string;
-  line: number;
-  type?: string;
-}
-
-interface Status {
-  citation?: number;
-  test?: number;
-  related?: number[];
-}
-
-interface Report {
-  annotations: Annotation[];
-  statuses: Record<string, Status>;
-}
-
 const readText = (path: string) => readFile(path, "utf8");
+
+// The parts of `cargo llvm-cov report --json` (llvm-cov export) read here.
+const CoverageReport = z.object({
+  data: z
+    .array(
+      z.object({
+        files: z.array(
+          z.object({
+            filename: z.string(),
+            // [line, column, count, has count, region entry, gap region]
+            segments: z.array(
+              z.tuple(
+                [z.number().int(), z.number().int(), z.number(), z.boolean()],
+                z.unknown(),
+              ),
+            ),
+          }),
+        ),
+      }),
+    )
+    .min(1),
+});
 
 const lineCounts = async (
   pkg: string,
@@ -160,29 +178,23 @@ const lineCounts = async (
   if (!ok) return null;
 
   const counts = new Map<string, number>();
-  let report;
+  let report: z.infer<typeof CoverageReport>;
   try {
-    report = JSON.parse(await readText(jsonPath));
+    report = await readJson(CoverageReport, jsonPath);
   } catch (e) {
     console.log(`    warning: coverage report unreadable: ${e}`);
     return null;
   }
-  for (const file of report.data?.[0]?.files ?? []) {
+  for (const file of report.data[0].files) {
     const match = paths.find((p) => file.filename.endsWith(p));
     if (!match) continue;
-    for (const [line, _col, count, hasCount] of file.segments ?? []) {
+    for (const [line, _col, count, hasCount] of file.segments) {
       if (!hasCount) continue;
       const key = `${match}:${line}`;
       counts.set(key, Math.max(counts.get(key) ?? 0, count));
     }
   }
   return counts;
-};
-
-const duvetReport = async (jsonPath: string): Promise<Report> => {
-  const { code } = await run("duvet", ["report", "--json", jsonPath]);
-  if (code !== 0) throw new Error("duvet report failed");
-  return JSON.parse(await readText(jsonPath));
 };
 
 const skipCitationBlock = (lines: string[], start: number): number => {
@@ -259,10 +271,10 @@ const testName = async (
 
 const collect = async (report: Report): Promise<Triple[]> => {
   const triples: Triple[] = [];
-  for (const [index, status] of Object.entries(report.statuses)) {
+  for (const [index, status] of entries(report.statuses)) {
     if (status.citation === undefined || status.test === undefined) continue;
     let triple: Triple | undefined;
-    for (const j of status.related ?? []) {
+    for (const j of status.related) {
       const annotation = report.annotations[j];
       triple ??= {
         index,
@@ -272,12 +284,11 @@ const collect = async (report: Report): Promise<Triple[]> => {
         tests: [],
         testSites: [],
       };
-      const kind = annotation.type ?? IMPLEMENTATION;
-      if (kind === IMPLEMENTATION) {
+      if (annotation.type === "CITATION") {
         triple.implementations.push(
           await implementationRegion(annotation.source, annotation.line),
         );
-      } else if (kind === TEST) {
+      } else if (annotation.type === "TEST") {
         const [name, site] = await testName(annotation.source, annotation.line);
         triple.tests.push(name);
         triple.testSites.push(site);
@@ -329,9 +340,18 @@ const testFilterset = (tests: string[]): string => {
   return tests.map((name) => `test(/(^|::)${name}$/)`).join(" + ");
 };
 
-interface Suite {
-  testcases?: Record<string, { "filter-match"?: { status?: string } }>;
-}
+// The parts of `cargo nextest list --message-format json` read here.
+const TestList = z.object({
+  "rust-suites": z.record(
+    z.string(),
+    z.object({
+      testcases: z.record(
+        z.string(),
+        z.object({ "filter-match": z.object({ status: z.string() }) }),
+      ),
+    }),
+  ),
+});
 
 const missingTests = async (
   pkg: string,
@@ -348,16 +368,17 @@ const missingTests = async (
     "json",
   ]);
   if (code !== 0) return null;
-  let suites: Record<string, Suite>;
+  let suites: z.infer<typeof TestList>["rust-suites"];
   try {
-    suites = JSON.parse(stdout)["rust-suites"] ?? {};
-  } catch {
+    suites = parseJson(TestList, stdout, "cargo nextest list")["rust-suites"];
+  } catch (e) {
+    console.log(`    warning: ${(e as Error).message}`);
     return null;
   }
   const selected: string[] = [];
   for (const suite of Object.values(suites)) {
-    for (const [name, testcase] of Object.entries(suite.testcases ?? {})) {
-      if (testcase["filter-match"]?.status === "matches") selected.push(name);
+    for (const [name, testcase] of Object.entries(suite.testcases)) {
+      if (testcase["filter-match"].status === "matches") selected.push(name);
     }
   }
   return tests.filter(
@@ -375,32 +396,36 @@ const TERMINAL = new Set([
 
 const COMPLETED = new Set([0, 2, 3]);
 
-interface Outcome {
-  scenario: unknown;
-  summary: string;
-}
+// The parts of cargo-mutants' mutants.out read here.
+const MutantOutcomes = z.object({
+  outcomes: z.array(
+    z.object({
+      // "Baseline", or an object describing the mutant.
+      scenario: z.unknown(),
+      summary: z.string(),
+    }),
+  ),
+});
+const GeneratedMutants = z.array(z.unknown());
 
 const auditMutants = async (
   outDir: string,
   code: number,
   tests: string[],
 ): Promise<Result | null> => {
-  const readJson = async (name: string) => {
-    try {
-      return JSON.parse(await readText(join(outDir, "mutants.out", name)));
-    } catch {
-      return null;
-    }
-  };
-  const outcomes = await readJson("outcomes.json");
-  const generated = await readJson("mutants.json");
-  if (!outcomes || !Array.isArray(generated)) {
+  const read = <T extends z.ZodType>(schema: T, name: string) =>
+    readJson(schema, join(outDir, "mutants.out", name));
+  let all: z.infer<typeof MutantOutcomes>["outcomes"];
+  let generated: unknown[];
+  try {
+    all = (await read(MutantOutcomes, "outcomes.json")).outcomes;
+    generated = await read(GeneratedMutants, "mutants.json");
+  } catch (e) {
     return {
       outcome: "error",
-      detail: `cargo mutants exited ${code} without writing a readable mutants.out; nothing was measured`,
+      detail: `cargo mutants exited ${code} without writing a readable mutants.out (${(e as Error).message}); nothing was measured`,
     };
   }
-  const all: Outcome[] = outcomes.outcomes ?? [];
   const baseline = all.find((o) => o.scenario === "Baseline");
   if (!baseline) {
     return {
@@ -442,15 +467,7 @@ const auditMutants = async (
 };
 
 interface Result {
-  outcome:
-    | "held"
-    | "decorative"
-    | "uncovered"
-    | "stale"
-    | "unsupported"
-    | "no-mutants"
-    | "failing"
-    | "error";
+  outcome: Outcome;
   detail?: string;
   caught?: string[];
   missed?: string[];
@@ -602,71 +619,34 @@ const runTriple = async (
   };
 };
 
-interface Recorded {
-  index: string;
-  spec: string;
-  section: string;
-  outcome: Result["outcome"];
-  detail?: string;
-  implementations: string[];
-  tests: string[];
-  caught: number;
-  missed: string[];
-  unreached: string[];
-  tolerated: string[];
-  accepted: { mutant: string; reason: string }[];
-  unviable: number;
-  timeout: number;
-}
-
-const parseArgs = (argv: string[]) => {
-  const args = {
-    list: false,
-    help: false,
-    only: [] as string[],
-    jobs: 4,
-    output: join(REPO, "target", "spec-interlock"),
-    json: join(REPO, "target", "duvet-interlock.json"),
-    results: "",
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    const value = () => {
-      const next = argv[++i];
-      if (next === undefined) throw new Error(`${flag} needs a value`);
-      return next;
-    };
-    switch (flag) {
-      case "--list":
-        args.list = true;
-        break;
-      case "--help":
-        args.help = true;
-        break;
-      case "--only":
-        args.only.push(value());
-        break;
-      case "--jobs":
-        args.jobs = Number(value());
-        break;
-      case "--output":
-        args.output = value();
-        break;
-      case "--json":
-        args.json = value();
-        break;
-      case "--results":
-        args.results = value();
-        break;
-      default:
-        throw new Error(`unknown argument ${flag}`);
-    }
+const options = (argv: string[]) => {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      list: { type: "boolean", default: false },
+      help: { type: "boolean", default: false },
+      only: { type: "string", multiple: true, default: [] },
+      jobs: { type: "string", default: "4" },
+      output: {
+        type: "string",
+        default: join(REPO, "target", "spec-interlock"),
+      },
+      json: {
+        type: "string",
+        default: join(REPO, "target", "duvet-interlock.json"),
+      },
+      results: { type: "string", default: "" },
+    },
+  });
+  const jobs = Number(values.jobs);
+  if (!Number.isInteger(jobs) || jobs < 1) {
+    throw new Error(`--jobs ${values.jobs} is not a positive integer`);
   }
-  return args;
+  return { ...values, jobs };
 };
 
 const main = async (): Promise<number> => {
-  const args = parseArgs(process.argv.slice(2));
+  const args = options(process.argv.slice(2));
   if (args.help) {
     console.log(
       "usage: spec-interlock.ts [--list] [--only <requirement>]... [--jobs N]",
@@ -736,12 +716,7 @@ const main = async (): Promise<number> => {
     console.log(
       `==> ${triple.spec}#${triple.section} (requirement ${triple.index})`,
     );
-    const result = await runTriple(
-      triple,
-      args.output,
-      Number(args.jobs),
-      used,
-    );
+    const result = await runTriple(triple, args.output, args.jobs, used);
     if (result.outcome === "held") {
       console.log(
         `    held: ${result.caught!.length} of ${
@@ -830,10 +805,8 @@ const main = async (): Promise<number> => {
   }
 
   if (args.results) {
-    await writeFile(
-      args.results,
-      `${JSON.stringify({ requirements: recorded }, null, 2)}\n`,
-    );
+    const results: Results = { requirements: recorded };
+    await writeFile(args.results, `${JSON.stringify(results, null, 2)}\n`);
   }
 
   console.log();

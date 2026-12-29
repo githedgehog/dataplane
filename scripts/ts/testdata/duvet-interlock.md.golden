@@ -1,0 +1,23 @@
+0 of 1 requirements carrying both citations hold them: the cited tests notice a change to the cited code.
+
+| Requirement | Implementation | Tests | Verdict |
+| --- | --- | --- | --- |
+| [RFC 4787 §4.1](https://www.rfc-editor.org/rfc/rfc4787#section-4.1)<br>`--only 7` | `nat/src/alloc.rs:10-20` | `a_test_name` | ❌ decorative |
+
+<details><summary>RFC 4787 §4.1 (requirement 7) -- ❌ decorative</summary>
+
+the guard in IpAllocator\<I\> is never false
+
+Survivors the tests never reach -- give them a different input:
+
+- `nat/src/alloc.rs:12:5: replace || with && in IpAllocator<I>::allocate`
+
+Survivors the tests run straight through -- give them a different assertion:
+
+- `` nat/src/alloc.rs:14:9: replace `x` with `y` ``
+
+Accepted, with the reason recorded in `scripts/ts/spec-interlock.ts`:
+
+- `nat/src/alloc.rs: replace < with <= in f` -- Equivalent: `ones == 128` cannot occur.
+
+</details>
