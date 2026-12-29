@@ -191,6 +191,12 @@ impl<T: Transport> Exporter<T> {
         &self.transport
     }
 
+    /// Return the transport so that tests can change it
+    #[cfg(test)]
+    pub(crate) fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
     /// Switch to `plan` if it is newer than the current plan.
     ///
     /// Data sources are VPCs.  A data source keeps its counts and sequence numbers across plans

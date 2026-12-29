@@ -27,6 +27,7 @@ tracing = { workspace = true }
 # The reference (linear-scan) backend, so the tests run without the EAL
 acl = { workspace = true, features = ["reference"] }
 dpdk = { workspace = true, features = ["test"] }
+sflow-parser = { workspace = true }
 bolero = { workspace = true, features = ["std"] }
 metrics-exporter-prometheus = { workspace = true }
 net = { workspace = true, features = ["builder", "test_buffer"] }

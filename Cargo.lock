@@ -1704,6 +1704,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "rand 0.10.5",
+ "sflow-parser",
  "thiserror 2.0.27",
  "tracing",
 ]

@@ -22,6 +22,8 @@ use sflow::HeaderProtocol;
 use crate::plan::tests::{plan, sampler, vni};
 use crate::{Backend, FlowExportWriter, Pending, Plan, SampleStage, WorkerSamples};
 
+mod export_fuzz;
+
 const VPC_1: u32 = 3000;
 const VPC_2: u32 = 3001;
 const VPC_3: u32 = 3002;
