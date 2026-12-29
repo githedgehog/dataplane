@@ -20,8 +20,11 @@
 //! - [`SampleStage`] samples packets as they arrive from their VPC, decapsulated and before NAT,
 //!   and keeps their samples in the worker's [`WorkerSamples`] until the end of the pipeline,
 //!   where their fate is known.
+//! - [`ReportStage`], at the end of the pipeline, completes the samples with their packets' fate,
+//!   and queues them as [`Record`]s for the exporter.
 
 mod plan;
+mod report;
 mod sample;
 mod samples;
 
@@ -30,5 +33,6 @@ mod tests;
 
 pub use acl::table::Backend;
 pub use plan::{FlowExportReader, FlowExportWriter, Plan, PlanError, PlanSampler, if_index};
+pub use report::{Record, ReportStage, queue};
 pub use sample::SampleStage;
 pub use samples::{Pending, WorkerSamples};

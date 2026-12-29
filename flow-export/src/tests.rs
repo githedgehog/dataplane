@@ -247,3 +247,115 @@ fn pools_and_drops_wrap() {
         .unwrap();
     assert_eq!((sample.pool, sample.drops), (5, 1));
 }
+
+/// Runs packets through both stages the way a pipeline does.  Tests can drop packets in between
+/// the two stages.
+struct Pipeline {
+    harness: Harness,
+    report: crate::ReportStage,
+    records: concurrency::sync::mpsc::Receiver<crate::Record>,
+}
+
+impl Pipeline {
+    fn new(samplers: Vec<ValidatedSampler>, depth: usize) -> Self {
+        let harness = Harness::new(samplers);
+        let (queue, records) = crate::queue(depth);
+        let report = crate::ReportStage::new(harness.samples.clone(), queue);
+        Pipeline {
+            harness,
+            report,
+            records,
+        }
+    }
+
+    /// Run `burst` through both stages with `between` in the middle and return the records
+    fn run(
+        &mut self,
+        mut burst: Vec<Packet<TestBuffer>>,
+        between: impl FnOnce(&mut Vec<Packet<TestBuffer>>),
+    ) -> Vec<crate::Record> {
+        self.harness.stage.process_burst(&mut burst);
+        between(&mut burst);
+        self.report.process_burst(&mut burst);
+        assert!(burst.iter().all(|p| p.meta().sample.is_none()));
+        self.records.try_iter().collect()
+    }
+}
+
+/// Check that each sample says what happened to its packet.  We report a forwarded packet with
+/// its destination VPC and a dropped packet with a discard reason.  We still report the
+/// destination VPC of a dropped packet if we know it.
+#[test]
+fn samples_carry_their_fate() {
+    use sflow::{DiscardReason, Interface};
+    let mut pipeline = Pipeline::new(vec![sampler(None, None, Some(1))], 16);
+    let burst = vec![
+        packet(VPC_1, Some(VPC_2)),
+        packet(VPC_1, Some(VPC_3)),
+        packet(VPC_1, Some(VPC_2)),
+        packet(VPC_1, None),
+    ];
+    let records = pipeline.run(burst, |burst| {
+        burst[1].done(DoneReason::AclDropped);
+        burst[2].done(DoneReason::RateLimited);
+        burst[3].done(DoneReason::IngressDropped);
+    });
+    let fates: Vec<(Interface, Option<u32>)> = records
+        .iter()
+        .map(|r| (r.output, r.dst.map(net::vxlan::Vni::as_u32)))
+        .collect();
+    assert_eq!(
+        fates,
+        [
+            (Interface::IfIndex(crate::if_index(vni(VPC_2))), Some(VPC_2)),
+            (Interface::Discarded(DiscardReason::Acl), Some(VPC_3)),
+            (Interface::Discarded(DiscardReason::RateLimit), Some(VPC_2)),
+            (Interface::Discarded(DiscardReason::Acl), None),
+        ]
+    );
+}
+
+/// Check that we report a packet the gateway answered itself (e.g., a SYN the SYN proxy answered)
+/// as going to the gateway.  Its sample still names the VPC the packet was addressed to.
+#[test]
+fn answered_packets_went_to_the_gateway() {
+    use sflow::Interface;
+    let mut pipeline = Pipeline::new(vec![sampler(None, None, Some(1))], 16);
+    let records = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |burst| {
+        let meta = burst[0].meta_mut();
+        meta.dst_vpcd = meta.src_vpcd;
+    });
+    assert_eq!(
+        (
+            records[0].output,
+            records[0].dst.map(net::vxlan::Vni::as_u32)
+        ),
+        (Interface::Internal, Some(VPC_2))
+    );
+}
+
+/// Check that without `dstVpc` a sample only says whether we dropped its packet.  It does not say
+/// where the packet went.
+#[test]
+fn the_destination_is_only_told_if_asked() {
+    use sflow::Interface;
+    let mut unannotated = sampler(None, None, Some(1));
+    unannotated.annotate.clear();
+    let mut pipeline = Pipeline::new(vec![unannotated], 16);
+    let records = pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {});
+    assert_eq!(
+        (records[0].output, records[0].dst),
+        (Interface::Unknown, None)
+    );
+}
+
+/// Check that we lose a sample if the exporter has no room for it.  The next sample from the same
+/// data source counts the lost sample's packet in its pool and the lost sample in its drops.
+#[test]
+fn samples_the_exporter_cannot_take_are_lost_and_counted() {
+    let mut pipeline = Pipeline::new(vec![sampler(None, None, Some(1))], 1);
+    let records = pipeline.run(vec![packet(VPC_1, None), packet(VPC_1, None)], |_| {});
+    assert_eq!(records.len(), 1);
+    let records = pipeline.run(vec![packet(VPC_1, None)], |_| {});
+    assert_eq!((records[0].sample.pool, records[0].sample.drops), (2, 1));
+}

@@ -112,6 +112,7 @@ impl SampleStage {
         packet: &mut Packet<Buf>,
         found: Match,
     ) {
+        let to = packet.meta().dst_vpcd.map(|VpcDiscriminant::VNI(vni)| vni);
         let sampler = &plan.samplers()[found.sampler];
         let Some(rate) = sampler.rate else {
             return;
@@ -139,6 +140,7 @@ impl SampleStage {
             stripped,
             source: found.source,
             sampler: found.sampler,
+            dst: to,
             pool,
             drops: kept.lost[found.source],
         };

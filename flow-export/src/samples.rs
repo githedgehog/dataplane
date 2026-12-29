@@ -9,6 +9,7 @@ use std::rc::Rc;
 use capture::CaptureBuffer;
 use concurrency::sync::Arc;
 use net::packet::SampleTag;
+use net::vxlan::Vni;
 use sflow::HeaderProtocol;
 
 use crate::plan::Plan;
@@ -31,6 +32,9 @@ pub struct Pending {
     pub source: usize,
     /// The index of the sampler in the same plan
     pub sampler: usize,
+    /// The packet's destination VPC when we sampled it.  We only know it once a peering admitted
+    /// the packet.
+    pub dst: Option<Vni>,
     /// The packets the worker counted on this data source since its previous sample there,
     /// including this one.  This wraps like the sFlow counter.
     pub pool: u32,
@@ -130,5 +134,10 @@ impl WorkerSamples {
     #[must_use]
     pub fn take(&self, tag: SampleTag) -> Option<(Arc<Plan>, Pending)> {
         self.0.borrow_mut().take(tag)
+    }
+
+    /// Count `pending` as lost.  The next sample from its data source reports its counts.
+    pub fn lose(&self, pending: &Pending) {
+        self.0.borrow_mut().lose(pending);
     }
 }
