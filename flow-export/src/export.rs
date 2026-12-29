@@ -20,6 +20,7 @@ use tracing::{debug, info};
 
 use crate::plan::{FlowExportReader, Plan, if_index};
 use crate::report::Record;
+use crate::status::FlowExportStatus;
 
 /// Sends datagrams.  The gateway uses UDP sockets and the tests record the datagrams.
 pub trait Transport {
@@ -33,8 +34,8 @@ pub trait Transport {
 
 /// Start the exporter thread.
 ///
-/// The thread sends the samples from `records` over UDP and follows the plans of
-/// `plans`.  It runs until all the workers are gone.
+/// The thread sends the samples from `records` over UDP, follows the plans of `plans`, and publishes
+/// its counts to `status`.  It runs until all the workers are gone.
 ///
 /// The thread opens its sockets in the network namespace of the thread that calls this, so call it
 /// from a namespace that can reach the collectors.
@@ -42,10 +43,14 @@ pub trait Transport {
 /// # Errors
 ///
 /// Returns an error if we cannot start the thread.
-pub fn spawn(records: Receiver<Record>, plans: FlowExportReader) -> io::Result<JoinHandle<()>> {
+pub fn spawn(
+    records: Receiver<Record>,
+    plans: FlowExportReader,
+    status: FlowExportStatus,
+) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("flow-export".into())
-        .spawn(move || Exporter::new(Udp::default(), clock::now()).run(&records, &plans))
+        .spawn(move || Exporter::new(Udp::default(), clock::now()).run(&records, &plans, &status))
 }
 
 /// UDP sockets, one per address family.  We bind each socket to any address and port on first
@@ -389,27 +394,47 @@ impl<T: Transport> Exporter<T> {
         }
     }
 
-    /// Do what the exporter does at least every [`Self::CHECK_INTERVAL`], whether or not samples
-    /// arrive.
+    /// Do what the exporter does every [`Self::CHECK_INTERVAL`], whether or not samples arrive.
     ///
     /// Records carry their plan, but a plan that samples nothing never has any.  We follow the
     /// current plan here so that we also notice when sampling stops.
-    pub(crate) fn check(&mut self, plans: &FlowExportReader, now: Instant) {
+    pub(crate) fn check(
+        &mut self,
+        plans: &FlowExportReader,
+        status: &FlowExportStatus,
+        now: Instant,
+    ) {
         self.follow(&plans.load(), now);
         self.flush_due(now);
+        status.publish(&self.counts);
     }
 
-    /// Export the samples from `records` until all the workers are gone.  We also follow the plans
-    /// of `plans`.
-    pub fn run(mut self, records: &Receiver<Record>, plans: &FlowExportReader) {
+    /// Export the samples from `records` until all the workers are gone.
+    ///
+    /// We also follow the plans of `plans` and publish the exporter's counts to `status`.
+    pub fn run(
+        mut self,
+        records: &Receiver<Record>,
+        plans: &FlowExportReader,
+        status: &FlowExportStatus,
+    ) {
+        let mut checked = clock::now();
         loop {
-            match records.recv_timeout(Self::CHECK_INTERVAL) {
+            // Only wait until the next check is due.  A record that arrives just before then would
+            // otherwise delay the check by another interval.
+            let wait = Self::CHECK_INTERVAL.saturating_sub(clock::elapsed(checked));
+            match records.recv_timeout(wait) {
                 Ok(record) => self.handle(&record, clock::now()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            self.check(plans, clock::now());
+            let now = clock::now();
+            if now.saturating_duration_since(checked) >= Self::CHECK_INTERVAL {
+                self.check(plans, status, now);
+                checked = now;
+            }
         }
         self.flush(clock::now());
+        status.publish(&self.counts);
     }
 }

@@ -15,22 +15,24 @@
 //!
 //! See `docs/flow-export.md` for the design.
 //!
-//! - [`Plan`] arranges the validated settings for workers, and a [`FlowExportWriter`] publishes
-//!   it to them.
-//! - [`SampleStage`] samples packets as they arrive from their VPC, decapsulated and before NAT,
-//!   and keeps their samples in the worker's [`WorkerSamples`] until the end of the pipeline,
-//!   where their fate is known.
-//! - [`ReportStage`], at the end of the pipeline, completes the samples with their packets' fate,
-//!   and queues them as [`Record`]s for the exporter.
-//! - The [`Exporter`], on a thread of its own, turns them into sFlow datagrams and sends them to
-//!   collectors. It keeps the counts of each data source, from the workers' samples, so that
-//!   workers share nothing.
+//! - [`Plan`] holds the validated settings in a form the workers can use.  A
+//!   [`FlowExportWriter`] publishes the plan to the workers.
+//! - [`SampleStage`] samples packets as they arrive from their VPC, after decapsulation and
+//!   before NAT.  It keeps the samples in the worker's [`WorkerSamples`] until the end of the
+//!   pipeline, where we know what happened to each packet.
+//! - [`ReportStage`] runs at the end of the pipeline.  It fills in what happened to each sampled
+//!   packet and queues the samples as [`Record`]s for the exporter.
+//! - The [`Exporter`] runs on a separate thread.  It turns the records into sFlow datagrams and
+//!   sends them to the collectors.  The exporter keeps the counts for each data source from the
+//!   workers' samples so that the workers do not share any state.
+//! - [`FlowExportStatus`] holds the exporter's counts for metrics and [`FlowExportCli`].
 
 mod export;
 mod plan;
 mod report;
 mod sample;
 mod samples;
+mod status;
 
 #[cfg(test)]
 mod tests;
@@ -41,3 +43,4 @@ pub use plan::{FlowExportReader, FlowExportWriter, Plan, PlanError, PlanSampler,
 pub use report::{Record, ReportStage, queue};
 pub use sample::SampleStage;
 pub use samples::{Pending, WorkerSamples};
+pub use status::{FlowExportCli, FlowExportStatus, Totals, VpcTotals};

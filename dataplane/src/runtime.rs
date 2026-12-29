@@ -291,8 +291,9 @@ fn start_flow_export(
     host: &tokio::runtime::Handle,
     records: concurrency::sync::mpsc::Receiver<flow_export::Record>,
     plans: flow_export::FlowExportReader,
+    status: flow_export::FlowExportStatus,
 ) -> Option<std::thread::JoinHandle<()>> {
-    let spawn = move || flow_export::spawn(records, plans);
+    let spawn = move || flow_export::spawn(records, plans, status);
     match host.block_on(host.spawn_blocking(spawn)) {
         Ok(Ok(exporter)) => Some(exporter),
         Ok(Err(e)) => {
@@ -968,6 +969,7 @@ pub fn main() {
                 .map(|port| (port.name.to_string(), port.counters.clone()))
                 .collect(),
             hugepages: config.driver.hugepages().cloned(),
+            flow_export: setup.flow_export_status.clone(),
         },
     );
 
@@ -976,6 +978,7 @@ pub fn main() {
         &host_handle,
         setup.flow_export_records,
         setup.flow_export.reader(),
+        setup.flow_export_status.clone(),
     );
 
     let ingredients = setup.pipeline;
@@ -1470,6 +1473,7 @@ mod test {
             runtime.handle(),
             records,
             flow_export::FlowExportWriter::default().reader(),
+            flow_export::FlowExportStatus::default(),
         )
         .expect("the exporter should start");
 

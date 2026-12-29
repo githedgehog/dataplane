@@ -14,7 +14,10 @@ use concurrency::sync::Arc;
 
 use acl_filter::{AclFilter, AclFilterContextReaderFactory, AclFilterContextWriter};
 use flow_entry::flow_table::{FlowLookup, FlowTable, FlowTableSummary};
-use flow_export::{FlowExportReader, FlowExportWriter, ReportStage, SampleStage, WorkerSamples};
+use flow_export::{
+    FlowExportCli, FlowExportReader, FlowExportStatus, FlowExportWriter, ReportStage, SampleStage,
+    WorkerSamples,
+};
 use flow_filter::{FlowFilter, FlowFilterContextReaderFactory, FlowFilterContextWriter};
 use rate_limit::{
     IngressRules, PeeringRules, RateLimitReader, RateLimitWriter, RateLimiter, RateLimits,
@@ -61,6 +64,8 @@ pub(crate) struct InternalSetup {
     /// The handle management uses to publish which traffic flow export samples and where the
     /// samples go
     pub flow_export: FlowExportWriter,
+    /// Flow export counters for metrics
+    pub flow_export_status: FlowExportStatus,
     /// The workers' samples, for the exporter thread
     pub flow_export_records: concurrency::sync::mpsc::Receiver<flow_export::Record>,
     pub stats: StatsCollector,
@@ -99,6 +104,8 @@ pub(crate) struct PipelineIngredients {
     syn_proxy: SynProxyControl,
     arpnd_factory: ArpNfFactory,
     flow_export: FlowExportReader,
+    /// The counters workers update as they sample
+    flow_export_status: FlowExportStatus,
     /// The queue workers use to send their samples to the exporter
     flow_records: concurrency::sync::mpsc::SyncSender<flow_export::Record>,
 }
@@ -190,7 +197,11 @@ impl PipelineIngredients {
         let flow_lookup = FlowLookup::new("flow-lookup", self.flow_table.clone());
         let cookie_checker = SynCookieChecker::new("syn-cookie-checker", self.syn_proxy.clone());
         let syn_proxy = SynProxy::new("syn-proxy", self.syn_proxy.clone());
-        let flow_sample = SampleStage::new(self.flow_export.clone(), samples.clone());
+        let flow_sample = SampleStage::new(
+            self.flow_export.clone(),
+            samples.clone(),
+            self.flow_export_status.clone(),
+        );
 
         // Build pipeline for overlay packet processing.
         // Flows expire on the worker's timer wheel, which the worker
@@ -364,6 +375,7 @@ pub(crate) fn start_router(
     let rate_limits = RateLimitWriter::new(RateLimits::empty(), workers);
     let ingress = RateLimitWriter::new(RateLimits::empty(), workers);
     let flow_export = FlowExportWriter::default();
+    let flow_export_status = FlowExportStatus::default();
     let (flow_records, flow_export_records) = flow_export::queue(FLOW_RECORDS);
     let nattablesw = NatTablesWriter::new();
     // Workers register with this as they build their pipelines. Through it, the control plane puts
@@ -408,6 +420,10 @@ pub(crate) fn start_router(
         link: Some(Box::new(crate::phy_agent::PhyCli(phy_read))),
         rate_limits: Some(Box::new(rate_limits.reader())),
         syn_proxy: Some(syn_proxy.clone()),
+        flow_export: Some(Box::new(FlowExportCli {
+            plans: flow_export.reader(),
+            status: flow_export_status.clone(),
+        })),
         neigh_cache: Some(Box::new(arp.neigh_cache_factory().handle().inner())),
     };
 
@@ -438,6 +454,7 @@ pub(crate) fn start_router(
         syn_proxy: syn_proxy.clone(),
         arpnd_factory,
         flow_export: flow_export.reader(),
+        flow_export_status: flow_export_status.clone(),
         flow_records,
     };
 
@@ -454,6 +471,7 @@ pub(crate) fn start_router(
         rate_limits,
         ingress,
         flow_export,
+        flow_export_status,
         flow_export_records,
         stats,
         vpc_stats_store,

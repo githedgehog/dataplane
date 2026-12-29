@@ -3,14 +3,17 @@
 
 //! The pipeline stage that samples packets as they arrive from their VPC
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use capture::BufferPool;
 use concurrency::sync::Arc;
 use config::external::flowexport::PacketRecord;
+use crossbeam_utils::CachePadded;
 use net::buffer::PacketBufferMut;
 use net::headers::{Net, TryEth, TryIp};
 use net::packet::{Packet, VpcDiscriminant};
+use net::vxlan::Vni;
 use pipeline::NetworkFunction;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
@@ -19,6 +22,7 @@ use tracing::error;
 
 use crate::plan::{FlowExportReader, Match, Plan, SampleKey};
 use crate::samples::{Pending, Samples, WorkerSamples};
+use crate::status::{FlowExportStatus, WorkerCounts};
 
 /// The length in bytes of an Ethernet frame check sequence.  sFlow counts it in a frame's length.
 const FCS: u32 = 4;
@@ -43,6 +47,9 @@ pub struct SampleStage {
     skips: Vec<u64>,
     buffers: BufferPool,
     rng: SmallRng,
+    status: FlowExportStatus,
+    /// This worker's counts for each source VPC it has sampled under any plan
+    vpc_counts: BTreeMap<Vni, Arc<CachePadded<WorkerCounts>>>,
     /// Whether a lookup failed under the current plan.  We only log the first failure since every
     /// burst after it probably fails too.
     lookup_failed: bool,
@@ -57,15 +64,22 @@ impl SampleStage {
     /// way to the collectors.
     pub const BUFFERS: usize = 4096;
 
-    /// Create a stage that follows the plans of `reader` and keeps its samples in `samples`
+    /// Create a stage that follows the plans of `reader`.  It keeps its samples in `samples` and
+    /// counts what it samples in `status`.
     #[must_use]
-    pub fn new(reader: FlowExportReader, samples: WorkerSamples) -> Self {
-        Self::with_rng(reader, samples, SmallRng::from_rng(&mut rand::rng()))
+    pub fn new(reader: FlowExportReader, samples: WorkerSamples, status: FlowExportStatus) -> Self {
+        Self::with_rng(
+            reader,
+            samples,
+            status,
+            SmallRng::from_rng(&mut rand::rng()),
+        )
     }
 
     pub(crate) fn with_rng(
         reader: FlowExportReader,
         samples: WorkerSamples,
+        status: FlowExportStatus,
         rng: SmallRng,
     ) -> Self {
         let snaplen = NonZeroU32::new(u32::from(*PacketRecord::HEADER_BYTES.end()));
@@ -76,6 +90,8 @@ impl SampleStage {
             skips: Vec::new(),
             buffers: BufferPool::new(Self::BUFFERS, snaplen),
             rng,
+            status,
+            vpc_counts: BTreeMap::new(),
             lookup_failed: false,
             keys: Vec::new(),
             positions: Vec::new(),
@@ -98,7 +114,19 @@ impl SampleStage {
                     .map_or(0, |rate| Self::skip(&mut self.rng, rate))
             })
             .collect();
-        kept.follow(&plan);
+        let (status, vpc_counts) = (&self.status, &mut self.vpc_counts);
+        let counts = plan
+            .sources()
+            .iter()
+            .map(|&vni| {
+                Arc::clone(
+                    vpc_counts
+                        .entry(vni)
+                        .or_insert_with(|| status.counts_for(vni)),
+                )
+            })
+            .collect();
+        kept.follow(&plan, counts);
         self.lookup_failed = false;
         self.current = Some(plan);
     }
@@ -118,12 +146,15 @@ impl SampleStage {
             return;
         };
         kept.counted[found.source] += 1;
+        let counts = &kept.counts[found.source];
+        counts.packet();
         let skip = &mut self.skips[found.rule];
         *skip -= 1;
         if *skip > 0 {
             return;
         }
         *skip = Self::skip(&mut self.rng, rate);
+        counts.sample();
         let Some((buffer, protocol, frame_length, stripped)) =
             self.copy(packet, sampler.header_bytes)
         else {
@@ -211,6 +242,7 @@ impl SampleStage {
         if let Err(e) = plan.lookup_batch(&self.keys, &mut found) {
             // This is a bug in the gateway.  We still forward the packets, but no sampler counts
             // them.
+            self.status.failed_lookup(self.keys.len());
             if !std::mem::replace(&mut self.lookup_failed, true) {
                 error!("flow export: cannot match packets against the samplers: {e}");
             }

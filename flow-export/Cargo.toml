@@ -9,10 +9,13 @@ version.workspace = true
 acl = { workspace = true }
 capture = { workspace = true }
 clock = { workspace = true }
+common = { workspace = true }
 concurrency = { workspace = true }
 config = { workspace = true }
+crossbeam-utils = { workspace = true }
 lookup = { workspace = true }
 match-action = { workspace = true, features = ["derive"] }
+metrics = { workspace = true }
 net = { workspace = true }
 pipeline = { workspace = true }
 rand = { workspace = true, features = ["thread_rng"] }
@@ -23,4 +26,5 @@ tracing = { workspace = true }
 [dev-dependencies]
 # The reference (linear-scan) backend, so the tests run without the EAL
 acl = { workspace = true, features = ["reference"] }
+metrics-exporter-prometheus = { workspace = true }
 net = { workspace = true, features = ["builder", "test_buffer"] }

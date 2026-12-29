@@ -8,11 +8,13 @@ use std::rc::Rc;
 
 use capture::CaptureBuffer;
 use concurrency::sync::Arc;
+use crossbeam_utils::CachePadded;
 use net::packet::SampleTag;
 use net::vxlan::Vni;
 use sflow::HeaderProtocol;
 
 use crate::plan::Plan;
+use crate::status::WorkerCounts;
 
 /// A sample of a packet as it was when we sampled it.  The sample waits here until we know what
 /// happened to the packet.
@@ -55,6 +57,8 @@ pub(crate) struct Samples {
     pub(crate) counted: Vec<u64>,
     /// Samples we lost for each data source in `plan` since its previous sample
     pub(crate) lost: Vec<u32>,
+    /// The worker's counts for each data source in `plan`
+    pub(crate) counts: Vec<Arc<CachePadded<WorkerCounts>>>,
 }
 
 impl Samples {
@@ -75,8 +79,9 @@ impl Samples {
     ///
     /// Each data source keeps the packets it counted and the samples it lost since its last sample
     /// because the data source for a source VPC does not change with the plan.  We drop the counts
-    /// of VPCs that are not data sources in the new plan.
-    pub(crate) fn follow(&mut self, plan: &Arc<Plan>) {
+    /// of VPCs that are not data sources in the new plan.  `counts` holds the worker's counts for
+    /// each data source in `plan`.
+    pub(crate) fn follow(&mut self, plan: &Arc<Plan>, counts: Vec<Arc<CachePadded<WorkerCounts>>>) {
         let previous = self.plan.replace(Arc::clone(plan));
         let carried = plan
             .sources()
@@ -87,6 +92,7 @@ impl Samples {
             })
             .map(Option::unwrap_or_default);
         (self.counted, self.lost) = carried.unzip();
+        self.counts = counts;
     }
 
     /// Keep `pending` and return its tag, if there is room
@@ -119,6 +125,7 @@ impl Samples {
 
     /// Count a lost sample of data source `source`, whose packet is still in `counted`
     pub(crate) fn lose_one(&mut self, source: usize) {
+        self.counts[source].lose();
         self.lost[source] = self.lost[source].wrapping_add(1);
     }
 }

@@ -1686,9 +1686,11 @@ dependencies = [
 name = "dataplane-flow-export"
 version = "0.42.0"
 dependencies = [
+ "crossbeam-utils",
  "dataplane-acl",
  "dataplane-capture",
  "dataplane-clock",
+ "dataplane-common",
  "dataplane-concurrency",
  "dataplane-config",
  "dataplane-lookup",
@@ -1696,6 +1698,8 @@ dependencies = [
  "dataplane-net",
  "dataplane-pipeline",
  "dataplane-sflow",
+ "metrics",
+ "metrics-exporter-prometheus",
  "rand 0.10.5",
  "thiserror 2.0.27",
  "tracing",

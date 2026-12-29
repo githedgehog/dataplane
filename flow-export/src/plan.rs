@@ -264,6 +264,9 @@ pub(crate) struct Match {
 }
 
 /// Publishes plans to the workers
+// Each sample updates the plan's reference count, which probably shares a cache line with fields the
+// workers read for every packet.  If this causes performance issues, we can hold the plan as
+// `Arc<CachePadded<Plan>>`.
 #[derive(Debug, Clone)]
 pub struct FlowExportWriter(Arc<Slot<Plan>>);
 

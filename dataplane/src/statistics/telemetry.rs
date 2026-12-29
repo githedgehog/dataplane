@@ -41,6 +41,8 @@ pub(crate) struct TelemetrySources {
     pub(crate) taps: Vec<(String, TapCounters)>,
     /// The hugepages init set aside for EAL, if it did.
     pub(crate) hugepages: Option<HugepagePlan>,
+    /// Flow export packet and sample counts
+    pub(crate) flow_export: flow_export::FlowExportStatus,
 }
 
 /// Publishes [`TelemetrySources`] to the installed metrics recorder.
@@ -91,6 +93,7 @@ impl Telemetry {
         self.flows
             .publish(self.sources.flows.live_len(), self.sources.flows.capacity());
         self.build.publish();
+        self.sources.flow_export.publish_metrics();
         if let Some(hugepages) = &self.hugepages {
             hugepages.publish();
         }
@@ -289,6 +292,7 @@ mod tests {
                     per_node_mb: vec![(1, 3072)],
                     unplaced_mb: 512,
                 }),
+                flow_export: flow_export::FlowExportStatus::default(),
             });
             telemetry.publish();
             // Counts advance; publishing again carries them, rather than adding them up.

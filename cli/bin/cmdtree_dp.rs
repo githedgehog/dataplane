@@ -343,6 +343,12 @@ fn cmd_show_rate_limits() -> Node {
         .action(CliAction::ShowRateLimits)
 }
 
+fn cmd_show_flow_export() -> Node {
+    Node::new("flow-export")
+        .desc("Show what flow export samples, where it sends the samples, and what it did")
+        .action(CliAction::ShowFlowExport)
+}
+
 fn cmd_show_capture() -> Node {
     Node::new("capture")
         .desc("Show the running or most recent packet capture")
@@ -388,6 +394,7 @@ fn cmd_show() -> Node {
     root += cmd_show_transceivers();
     root += cmd_show_link();
     root += cmd_show_rate_limits();
+    root += cmd_show_flow_export();
     root += cmd_show_syn_proxy();
     root += cmd_show_tech();
     root

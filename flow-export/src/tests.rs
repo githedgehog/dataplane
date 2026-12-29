@@ -60,6 +60,7 @@ fn packet(from: u32, to: Option<u32>) -> Packet<TestBuffer> {
 struct Harness {
     stage: SampleStage,
     samples: WorkerSamples,
+    status: crate::FlowExportStatus,
 }
 
 impl Harness {
@@ -71,10 +72,17 @@ impl Harness {
 
     fn with_reader(reader: crate::FlowExportReader) -> Self {
         let shared = WorkerSamples::default();
-        let stage = SampleStage::with_rng(reader, shared.clone(), SmallRng::seed_from_u64(1));
+        let status = crate::FlowExportStatus::default();
+        let stage = SampleStage::with_rng(
+            reader,
+            shared.clone(),
+            status.clone(),
+            SmallRng::seed_from_u64(1),
+        );
         Harness {
             stage,
             samples: shared,
+            status,
         }
     }
 
@@ -209,11 +217,7 @@ fn a_new_plan_keeps_the_counts_of_its_vpcs() {
         ],
         &[VPC_1, VPC_2],
     ));
-    let shared = WorkerSamples::default();
-    let mut harness = Harness {
-        stage: SampleStage::with_rng(writer.reader(), shared.clone(), SmallRng::seed_from_u64(1)),
-        samples: shared,
-    };
+    let mut harness = Harness::with_reader(writer.reader());
     let mut burst: Vec<_> = (0..10).map(|_| packet(VPC_1, None)).collect();
     burst.push(packet(VPC_2, None));
     harness.stage.process_burst(&mut burst);
@@ -615,7 +619,7 @@ fn new_collectors_continue_the_sequence() {
 fn a_plan_that_samples_nothing_is_followed() {
     let sampling = || plan(vec![sampler(None, None, Some(1))], &[VPC_1]);
     let writer = FlowExportWriter::default();
-    let reader = writer.reader();
+    let (reader, status) = (writer.reader(), crate::FlowExportStatus::default());
     writer.store(sampling());
     let mut pipeline = Pipeline::with_writer(&writer, 16);
     let now = clock::now();
@@ -626,13 +630,14 @@ fn a_plan_that_samples_nothing_is_followed() {
     };
     sample(&mut exporter);
     writer.store(Plan::default());
-    exporter.check(&reader, now);
+    exporter.check(&reader, &status, now);
     // The exporter has two collectors
     let first = expected_datagram(1, 0, &[(1, 1)]);
     assert_eq!(exporter.transport().sent.len(), 2);
     assert_eq!(exporter.transport().sent[1].1, first);
+    assert_eq!(status.totals().export.datagrams, 2);
     writer.store(sampling());
-    exporter.check(&reader, now);
+    exporter.check(&reader, &status, now);
     sample(&mut exporter);
     exporter.flush(now);
     assert_eq!(exporter.transport().sent.len(), 4);
@@ -657,4 +662,128 @@ fn send_errors_are_counted() {
     let counts = exporter.counts();
     assert_eq!((counts.datagrams, counts.send_errors), (1, 1));
     assert_eq!(exporter.transport().sent[0].0, collector(1));
+}
+
+/// Run samples through a pipeline and exporter and return the plan and the counters.  The workers
+/// count the packets their samplers looked at, the samples they picked, and the samples we lost
+/// before the exporter's queue for each source VPC.  Here we lose a sample because the queue is
+/// full.  The exporter counts what it did with the rest.
+fn exported_totals() -> (crate::Plan, crate::FlowExportStatus) {
+    let samplers = vec![sampler(Some(VPC_1), None, Some(1))];
+    let mut pipeline = Pipeline::new(samplers.clone(), 1);
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    let mut records = pipeline.run(
+        vec![packet(VPC_1, Some(VPC_2)), packet(VPC_1, Some(VPC_2))],
+        |_| {},
+    );
+    records.extend(pipeline.run(vec![packet(VPC_1, Some(VPC_2))], |_| {}));
+    for record in &records {
+        exporter.handle(record, now);
+    }
+    exporter.flush(now);
+    let status = pipeline.harness.status.clone();
+    status.publish(&exporter.counts());
+    (plan(samplers, &[VPC_1, VPC_2, VPC_3]), status)
+}
+
+#[test]
+fn workers_and_the_exporter_count() {
+    let totals = exported_totals().1.totals();
+    let vpcs: Vec<_> = totals.vpcs.into_iter().collect();
+    assert_eq!(
+        vpcs,
+        [(
+            vni(VPC_1),
+            crate::VpcTotals {
+                packets: 3,
+                samples: 3,
+                lost: 1
+            }
+        )]
+    );
+    assert_eq!((totals.export.samples, totals.export.datagrams), (2, 2));
+}
+
+/// Check that we lose every sample when there is no exporter.  We still count the losses in the
+/// totals that the metrics read.
+#[test]
+fn samples_are_counted_lost_without_an_exporter() {
+    let mut pipeline = Pipeline::new(vec![sampler(None, None, Some(1))], 4);
+    let (_, unread) = crate::queue(1);
+    drop(std::mem::replace(&mut pipeline.records, unread));
+    let records = pipeline.run(vec![packet(VPC_1, None), packet(VPC_2, None)], |_| {});
+    assert!(records.is_empty());
+    let lost: Vec<_> = pipeline
+        .harness
+        .status
+        .totals()
+        .vpcs
+        .into_iter()
+        .map(|(vni, t)| (vni.as_u32(), t.samples, t.lost))
+        .collect();
+    assert_eq!(lost, [(VPC_1, 1, 1), (VPC_2, 1, 1), (VPC_3, 0, 0)]);
+}
+
+/// Check that the metrics show the totals from the exporter's last publish
+#[test]
+fn metrics_show_the_totals() {
+    let (_, status) = exported_totals();
+    status.failed_lookup(5);
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let scrape = recorder.handle();
+    let _recording = metrics::set_default_local_recorder(&recorder);
+    // Publish twice to check that a second publish sets the totals instead of adding to them
+    status.publish_metrics();
+    status.publish_metrics();
+    let rendered = scrape.render();
+    for line in [
+        "flow_export_packets_total{vni=\"3000\"} 3",
+        "flow_export_samples_total{vni=\"3000\"} 3",
+        "flow_export_lost_samples_total{vni=\"3000\"} 1",
+        "flow_export_failed_lookups_total 5",
+        "flow_export_datagrams_total 2",
+        "flow_export_send_errors_total 0",
+        "flow_export_dropped_samples_total{reason=\"stale\"} 0",
+    ] {
+        assert!(
+            rendered.lines().any(|l| l == line),
+            "no {line} in:\n{rendered}"
+        );
+    }
+}
+
+/// Check that `show flow-export` shows the exporters, the samplers, and the totals
+#[test]
+fn the_cli_shows_plan_and_totals() {
+    let (plan, status) = exported_totals();
+    let shown = crate::status::View {
+        plan: &plan,
+        totals: &status.totals(),
+    }
+    .to_string();
+    let expected = "\
+exporter noc: sFlow, agent 10.0.0.1 sub-agent 0, to 192.0.2.1:6343 192.0.2.2:6343
+exporter security: sFlow, agent 10.0.0.1 sub-agent 0, to [2001:db8::3]:6343
+sampler 0: from VNI 3000 to any VPC, 1 in 1, 128 header bytes, with the destination VPC, to noc
+
+source VNI          packets      samples         lost
+      3000                3            3            1
+
+exported 2 samples in 2 datagrams; 0 send errors; dropped 0 stale and 0 too large samples
+";
+    assert_eq!(shown, expected);
+    status.failed_lookup(5);
+    let shown = crate::status::View {
+        plan: &plan,
+        totals: &status.totals(),
+    }
+    .to_string();
+    let failed = "5 packets not matched against the samplers because of an internal error";
+    assert!(shown.lines().any(|l| l == failed), "{shown}");
+    let nothing = crate::status::View {
+        plan: &crate::Plan::default(),
+        totals: &crate::Totals::default(),
+    };
+    assert_eq!(nothing.to_string(), "flow export samples nothing\n");
 }

@@ -173,6 +173,7 @@ criterion = { version = "0.8.2", default-features = false, features = [
   "html_reports",
   "plotters",
 ] }
+crossbeam-utils = { version = "0.8.23", default-features = false, features = [] }
 # shuttle-dashmap is dashmap itself unless its "shuttle" feature is on, in which case it swaps in a
 # model-checkable RwLock<HashMap>.
 dashmap = { version = "6.2.1", default-features = false, features = [] }
