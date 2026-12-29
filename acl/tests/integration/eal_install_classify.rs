@@ -13,7 +13,7 @@ use dataplane_acl::dpdk::rule::{Dpdk, RuleSpec};
 use dataplane_acl::dpdk_table_alias;
 use dpdk::acl::{CategoryMask, Priority};
 use lookup::Lookup;
-use match_action::{ExactSpec, FixedSize, MatchKey, PrefixSpec, RangeSpec};
+use match_action::{ExactSpec, FixedSize, MaskSpec, MatchKey, PrefixSpec, RangeSpec};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct IpProto(u8);
@@ -143,5 +143,58 @@ fn install_one_rule_and_classify() -> Result<(), Box<dyn Error>> {
         out,
         [Some(&Verdict::Allow), Some(&Verdict::Drop), None, None]
     );
+    Ok(())
+}
+
+/// A key with no one-byte field at all.  rte_acl still needs one first, so the planner pads it.
+#[derive(MatchKey)]
+struct VniPair {
+    #[exact]
+    src_vni: u32,
+    #[mask]
+    dst_vni: u32,
+}
+
+dpdk_table_alias!(type VniPairTable<A> = VniPair);
+
+#[test]
+#[dpdk::with_eal]
+fn a_key_without_a_one_byte_first_field_classifies() -> Result<(), Box<dyn Error>> {
+    let rule = |priority, src, dst: MaskSpec<u32>, verdict| {
+        RuleSpec::<VniPair, Verdict>::new(
+            Priority::new(priority).expect("priority"),
+            CategoryMask::new(1).expect("category"),
+            VniPairRule {
+                src_vni: ExactSpec::new(src),
+                dst_vni: dst,
+            }
+            .into_backend_fields::<Dpdk>(),
+            verdict,
+        )
+        .expect("invalid RuleSpec")
+    };
+    let table: VniPairTable<Verdict> = install_table(
+        "eal_install_classify_vni_pair",
+        NonZero::new(16).expect("max rules"),
+        vec![
+            rule(500, 100, MaskSpec::exact(200), Verdict::Allow),
+            rule(100, 100, MaskSpec::wildcard(), Verdict::Drop),
+        ],
+    )
+    .expect("install_table");
+    let key = |src_vni, dst_vni| VniPair { src_vni, dst_vni };
+    let batch = [key(100, 200), key(100, 300), key(100, 0), key(101, 200)];
+    let mut out: [Option<&Verdict>; 4] = [None; 4];
+    table.lookup_batch(&batch, &mut out).expect("lookup_batch");
+    assert_eq!(
+        out,
+        [
+            Some(&Verdict::Allow),
+            Some(&Verdict::Drop),
+            Some(&Verdict::Drop),
+            None
+        ]
+    );
+    assert_eq!(table.lookup(&key(100, 200)), Some(&Verdict::Allow));
     Ok(())
 }
