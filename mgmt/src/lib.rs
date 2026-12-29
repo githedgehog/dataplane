@@ -5,7 +5,7 @@
 
 mod processor;
 mod tests;
-pub mod vpc_manager;
+mod vpc_manager;
 
 pub use processor::launch::{LaunchError, MgmtParams, run_mgmt};
 pub use processor::proc::ConfigProcessorParams;

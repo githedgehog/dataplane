@@ -819,7 +819,9 @@ mod test {
             let (result, ()) = tokio::join!(
                 biased;
                 tokio::time::timeout(Duration::from_secs(2), supervisor.run([process])),
-                async { kill(unistd::getpid(), signal).unwrap(); }
+                // Signal the thread that runs the runtime, as in production. `kill` would reach
+                // libtest's main thread, where TSan can hold the signal back until this test ends.
+                async { nix::sys::signal::raise(signal).unwrap(); }
             );
             assert!(matches!(result.expect("must respond during readiness"),
                 Ok(Outcome::Signalled { signal }) if signal == expected));

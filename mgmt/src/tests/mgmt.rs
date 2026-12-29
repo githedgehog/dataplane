@@ -904,7 +904,7 @@ mod peering_chain {
             .with_generator(AnyNatExposes)
             .cloned()
             .for_each(|offered: Vec<(Flavour, VpcExpose)>| {
-                SEEN.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&SEEN, 1);
                 let flavours: Vec<Flavour> = offered.iter().map(|(f, _)| *f).collect();
                 let exposes: Vec<VpcExpose> = offered.iter().map(|(_, e)| e.clone()).collect();
                 let external = external_offering(exposes.clone());
@@ -921,7 +921,7 @@ mod peering_chain {
                             exposes.iter().any(is_v6),
                             "an IPv4 {flavours:?} configuration was refused as unsupported\n{exposes:#?}"
                         );
-                        UNSUPPORTED_V6.fetch_add(1, Ordering::Relaxed);
+                        crate::tests::count_generated(&UNSUPPORTED_V6, 1);
                         return;
                     }
                     Err(e) => {
@@ -933,9 +933,9 @@ mod peering_chain {
                         return;
                     }
                 };
-                BUILT.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&BUILT, 1);
                 if exposes.len() > 1 {
-                    MULTI.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&MULTI, 1);
                 }
 
                 // Nothing that validates may fail to build. That is the whole point of
@@ -1116,13 +1116,13 @@ mod dataplane_tables {
                 .with_generator(generator)
                 .cloned()
                 .for_each(|agent| {
-                    seen.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&seen, 1);
                     let external = ExternalConfig::try_from(&agent)
                         .unwrap_or_else(|e| panic!("a schema-legal CRD did not convert: {e}"));
                     let Ok(validated) = external.validate() else {
                         return;
                     };
-                    built.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&built, 1);
                     build_tables(&validated, flavour);
                 });
 
@@ -1381,12 +1381,12 @@ mod validator_completeness {
                 }
 
                 let slot = mutation.index();
-                DRAWN[slot].fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&DRAWN[slot], 1);
                 if bit {
-                    APPLIED[slot].fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&APPLIED[slot], 1);
                 }
                 if !accepted {
-                    REFUSED[slot].fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&REFUSED[slot], 1);
                 }
             });
 
@@ -1486,9 +1486,9 @@ mod ambiguity {
                 let (before, after) = (Artifacts::of(&first).all(), Artifacts::of(&second).all());
 
                 if moved {
-                    MOVED.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&MOVED, 1);
                 }
-                COMPARED.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&COMPARED, 1);
 
                 if before != after {
                     let mut differences: Vec<String> = Vec::new();
@@ -1608,24 +1608,24 @@ mod relevance {
                     Option<Dropped>,
                 )| {
                     let Some(dropped) = dropped else {
-                        NOTHING_TO_DROP.fetch_add(1, Ordering::Relaxed);
+                        crate::tests::count_generated(&NOTHING_TO_DROP, 1);
                         return;
                     };
                     let Ok(whole) = validator(&agent) else {
                         return;
                     };
                     let Ok(less) = validator(&reduced) else {
-                        REFUSED_WITHOUT.fetch_add(1, Ordering::Relaxed);
+                        crate::tests::count_generated(&REFUSED_WITHOUT, 1);
                         return;
                     };
                     let (with, without) = (Artifacts::of(&whole), Artifacts::of(&less));
 
                     if !handled_here(&agent, &dropped.peering) {
-                        NOT_OURS.fetch_add(1, Ordering::Relaxed);
+                        crate::tests::count_generated(&NOT_OURS, 1);
                         return;
                     }
 
-                    CHECKED.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&CHECKED, 1);
 
                     assert!(
                         difference(&with.frr, &without.frr).is_some(),
@@ -1643,7 +1643,7 @@ mod relevance {
                         }
                         Some(NatFlavour::Masquerade) => (&with.masquerade, &without.masquerade),
                     };
-                    TRANSLATING.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&TRANSLATING, 1);
                     assert!(
                         difference(table, name).is_some(),
                         "{mutation:?}: removing {dropped} changed nothing in the table for its own \
@@ -1718,7 +1718,7 @@ mod filters {
             )
             .cloned()
             .for_each(|agent| {
-                seen.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&seen, 1);
                 // A rule may name one of its vpc's subnets instead of writing a cidr, and
                 // that name is resolved by a branch of the converter no other property
                 // reaches. Counted from the CRD rather than the validated form because by
@@ -1744,14 +1744,14 @@ mod filters {
                                 .any(|dst| dst.vpc_subnet.is_some())
                     })
                 {
-                    named_a_subnet.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&named_a_subnet, 1);
                 }
                 let external = ExternalConfig::try_from(&agent)
                     .unwrap_or_else(|e| panic!("a schema-legal CRD did not convert: {e}"));
                 let Ok(validated) = external.validate() else {
                     return;
                 };
-                validated_count.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&validated_count, 1);
 
                 let overlay = validated.external().overlay();
                 if overlay
@@ -1760,7 +1760,7 @@ mod filters {
                     .flat_map(config::external::overlay::vpc::ValidatedVpc::peerings)
                     .any(|peering| peering.acl().is_some())
                 {
-                    with_acl.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&with_acl, 1);
                 }
 
                 AclFilterContext::try_from(overlay).unwrap_or_else(|e| {
