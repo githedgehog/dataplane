@@ -42,7 +42,7 @@
 
   # The npins `url` pins (`flatcar-vmlinuz`, `flatcar-pxe-image`) for the
   # release's kernel and PXE image; only their `url` and `hash` are read.
-  # `scripts/flatcar-pins.sh` writes both from one release, at its versioned
+  # `just pin-kernels flatcar` writes both from one release, at its versioned
   # CDN path rather than `.../current/` (which moves at every release), after
   # checking each artifact against the SHA512 Flatcar publishes beside it.
   vmlinuzPin,
@@ -57,7 +57,7 @@ let
       parts = builtins.match "https://flatcar\\.cdn\\.cncf\\.io/([^/]+)/amd64-usr/([^/]+)/[^/]+" pin.url;
     in
     if parts == null then
-      throw "unexpected Flatcar pin URL ${pin.url}; rerun scripts/flatcar-pins.sh"
+      throw "unexpected Flatcar pin URL ${pin.url}; rerun `just pin-kernels flatcar`"
     else
       {
         channel = builtins.elemAt parts 0;
@@ -70,7 +70,7 @@ let
   inherit (release vmlinuzPin) channel version;
   _sameRelease =
     release pxeImagePin == release vmlinuzPin
-    || throw "Flatcar pins come from different releases (${vmlinuzPin.url} vs ${pxeImagePin.url}); rerun scripts/flatcar-pins.sh";
+    || throw "Flatcar pins come from different releases (${vmlinuzPin.url} vs ${pxeImagePin.url}); rerun `just pin-kernels flatcar`";
 
   vmlinuz = fetchurl {
     inherit (vmlinuzPin) url hash;
