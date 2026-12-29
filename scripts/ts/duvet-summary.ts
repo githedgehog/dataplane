@@ -1,9 +1,10 @@
-#!/usr/bin/env -S deno run --allow-read --allow-run --allow-write
+#!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
+import { readFile } from "node:fs/promises";
 
-const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+import { $, REPO } from "./lib/run.ts";
 
 interface Report {
   specifications: Record<string, { requirements: number[] }>;
@@ -50,9 +51,10 @@ const EMPTY = (): Stats => ({
   todos: 0,
 });
 
-function record(stats: Stats, status: Record<string, number | number[]>) {
+const record = (stats: Stats, status: Record<string, number | number[]>) => {
   const spec = status.spec;
-  const complete = (spec === status.citation && spec === status.test) ||
+  const complete =
+    (spec === status.citation && spec === status.test) ||
     spec === status.implication;
   stats.total += 1;
   if (!status.incomplete && (complete || spec === status.exception)) {
@@ -62,7 +64,7 @@ function record(stats: Stats, status: Record<string, number | number[]>) {
   if (status.test) stats.tests += 1;
   if (status.exception) stats.exceptions += 1;
   if (status.todo) stats.todos += 1;
-}
+};
 
 const SUMMARY_SECTIONS: Record<string, string> = {
   "https://www.rfc-editor.org/rfc/rfc4787": "section-12",
@@ -70,19 +72,20 @@ const SUMMARY_SECTIONS: Record<string, string> = {
   "https://www.rfc-editor.org/rfc/rfc5508": "section-9",
 };
 
-async function summaryRequirements(id: string): Promise<number> {
+const summaryRequirements = async (id: string): Promise<number> => {
   const section = SUMMARY_SECTIONS[id];
   if (!section) return 0;
-  const path = `${REPO}/.duvet/requirements/${
-    id.replace(/^https?:\/\//, "")
-  }/${section}.toml`;
+  const path = `${REPO}/.duvet/requirements/${id.replace(
+    /^https?:\/\//,
+    "",
+  )}/${section}.toml`;
   try {
-    const text = await Deno.readTextFile(path);
+    const text = await readText(path);
     return text.split("\n").filter((line) => line === "[[spec]]").length;
   } catch {
     return 0;
   }
-}
+};
 
 const BANDS = [
   { from: 0.75, cell: "🟩" },
@@ -91,18 +94,18 @@ const BANDS = [
   { from: 0, cell: "🟥" },
 ];
 
-function bar(part: number, whole: number): string {
+const bar = (part: number, whole: number): string => {
   const ratio = whole ? part / whole : 0;
   const filled = part && whole ? Math.max(1, Math.round(10 * ratio)) : 0;
   const { cell } = BANDS.find((band) => ratio >= band.from) ?? BANDS[3];
   const percent = whole ? (100 * ratio).toFixed(1) : "0.0";
   return `${cell.repeat(filled)}${"⬜".repeat(10 - filled)} ${percent}%`;
-}
+};
 
-function specName(id: string): string {
+const specName = (id: string): string => {
   const rfc = /rfc(\d+)$/.exec(id);
   return rfc ? `RFC ${rfc[1]}` : id.replace(/^https?:\/\//, "");
-}
+};
 
 const sectionName = (id: string) =>
   id.replace(/^section-/, "").replace(/^appendix-/, "");
@@ -118,17 +121,9 @@ const VERDICT: Record<string, string> = {
   unsupported: "⚠️ unsupported",
 };
 
-async function run(cmd: string, args: string[]): Promise<number> {
-  const { code } = await new Deno.Command(cmd, {
-    args,
-    cwd: REPO,
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  return code;
-}
+const readText = (path: string) => readFile(path, "utf8");
 
-function parseArgs(argv: string[]) {
+const parseArgs = (argv: string[]) => {
   // Keep output in this checkout to avoid collisions between concurrent CI jobs
   // sharing the runner's /tmp.
   const args = {
@@ -158,10 +153,10 @@ function parseArgs(argv: string[]) {
     }
   }
   return args;
-}
+};
 
-async function main(): Promise<number> {
-  const args = parseArgs(Deno.args);
+const main = async (): Promise<number> => {
+  const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log("usage: duvet-summary.ts [--results <path>] [--json <path>]");
     console.log(
@@ -172,11 +167,11 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (await run("duvet", ["report", "--json", args.json])) {
+  if ((await $`duvet report --json ${args.json}`.quiet().noThrow()).code) {
     console.error("error: duvet report failed; nothing to summarise");
     return 1;
   }
-  const report: Report = JSON.parse(await Deno.readTextFile(args.json));
+  const report: Report = JSON.parse(await readText(args.json));
 
   const lines: string[] = [];
   const out = (line = "") => lines.push(line);
@@ -196,11 +191,12 @@ async function main(): Promise<number> {
       total[key] += stats[key];
     }
     rows.push(
-      `| [${
-        specName(id)
-      }](${id}) | ${stats.total} | ${stats.complete} | ${stats.citations} | ${stats.tests} | ${stats.todos} | ${stats.exceptions} | ${
-        bar(stats.complete, stats.total)
-      } |`,
+      `| [${specName(
+        id,
+      )}](${id}) | ${stats.total} | ${stats.complete} | ${stats.citations} | ${stats.tests} | ${stats.todos} | ${stats.exceptions} | ${bar(
+        stats.complete,
+        stats.total,
+      )} |`,
     );
   }
 
@@ -219,13 +215,14 @@ async function main(): Promise<number> {
   out("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
   rows.forEach(out);
   out(
-    `| **all** | **${total.total}** | **${total.complete}** | **${total.citations}** | **${total.tests}** | **${total.todos}** | **${total.exceptions}** | ${
-      bar(total.complete, total.total)
-    } |`,
+    `| **all** | **${total.total}** | **${total.complete}** | **${total.citations}** | **${total.tests}** | **${total.todos}** | **${total.exceptions}** | ${bar(
+      total.complete,
+      total.total,
+    )} |`,
   );
   out();
   if (restated) {
-    const share = (100 * restated / total.total).toFixed(0);
+    const share = ((100 * restated) / total.total).toFixed(0);
     out(
       `> ${restated} of the ${total.total} requirements above (${share}%) are the summary-section ` +
         `restatements. They are uncitable by convention -- the ` +
@@ -245,12 +242,10 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const recorded: Recorded[] = JSON.parse(
-    await Deno.readTextFile(args.results),
-  ).requirements ?? [];
-  const rank = (
-    r: Recorded,
-  ) => (r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1);
+  const recorded: Recorded[] =
+    JSON.parse(await readText(args.results)).requirements ?? [];
+  const rank = (r: Recorded) =>
+    r.outcome === "held" ? 2 : r.outcome === "decorative" ? 0 : 1;
   recorded.sort((a, b) => rank(a) - rank(b) || a.index.localeCompare(b.index));
 
   const held = recorded.filter((r) => r.outcome === "held").length;
@@ -261,9 +256,9 @@ async function main(): Promise<number> {
   out("| Requirement | Implementation | Tests | Verdict |");
   out("| --- | --- | --- | --- |");
   for (const r of recorded) {
-    const where = `[${specName(r.spec)} §${
-      sectionName(r.section)
-    }](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
+    const where = `[${specName(r.spec)} §${sectionName(
+      r.section,
+    )}](${r.spec}#${r.section})<br>\`--only ${r.index}\``;
     const code = r.implementations.map((i) => `\`${i}\``).join("<br>");
     const tests = r.tests.map((t) => `\`${t}\``).join("<br>");
     out(
@@ -277,9 +272,9 @@ async function main(): Promise<number> {
     if (r.outcome === "held" && !r.accepted.length) continue;
     if (!notes.length && !r.detail) continue;
     out(
-      `<details><summary>${specName(r.spec)} §${
-        sectionName(r.section)
-      } (requirement ${r.index}) -- ${
+      `<details><summary>${specName(r.spec)} §${sectionName(
+        r.section,
+      )} (requirement ${r.index}) -- ${
         VERDICT[r.outcome] ?? r.outcome
       }</summary>`,
     );
@@ -304,7 +299,9 @@ async function main(): Promise<number> {
       r.tolerated,
     );
     if (r.accepted.length) {
-      out("Accepted, with the reason recorded in `scripts/spec-interlock.ts`:");
+      out(
+        "Accepted, with the reason recorded in `scripts/ts/spec-interlock.ts`:",
+      );
       out();
       for (const a of r.accepted) out(`- \`${a.mutant}\` -- ${a.reason}`);
       out();
@@ -315,6 +312,6 @@ async function main(): Promise<number> {
 
   console.log(lines.join("\n"));
   return 0;
-}
+};
 
-if (import.meta.main) Deno.exit(await main());
+process.exitCode = await main();

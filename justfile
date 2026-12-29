@@ -372,7 +372,7 @@ bench-callgrind *args:
 
 [doc("Compare against a baseline and print a markdown report")]
 [script]
-bench-compare baseline="base" *args:
+bench-compare baseline="base" *args: _ts
     {{ _just_debuggable_ }}
     mkdir -p results/bench
     # Scope baseline detection to this suite, allowing an optional target triple.
@@ -386,7 +386,7 @@ bench-compare baseline="base" *args:
       cargo bench -p "${callgrind_package}" --bench "${callgrind_bench}" -- \
         --save-baseline='{{ baseline }}' --output-format=json > results/bench/run.jsonl
     fi
-    ./scripts/bench-report.ts results/bench/run.jsonl {{ args }}
+    {{ _node }} scripts/ts/bench-report.ts results/bench/run.jsonl {{ args }}
 
 [doc("Record a baseline for `bench-compare`, without reporting")]
 [script]
@@ -488,7 +488,7 @@ reap *args:
     # `--force`.
     cargo run --quiet -p dataplane-n-vm --features reap --bin n-vm-reap -- {{ args }}
 
-# Create devroot, sysroot, testroot, and vmroot symlinks for local development
+[doc("Link development tools, test environments and npm dependencies")]
 [script]
 setup-roots *args:
     {{ _just_debuggable_ }}
@@ -539,6 +539,8 @@ setup-roots *args:
         --out-link "${root}" \
         {{ args }}
     done
+
+    just node-modules
 
     if [ -n "{{ n_vm_host_share }}" ]; then
       just n_vm_host_share="{{ n_vm_host_share }}" export-scratch-roots
@@ -1065,6 +1067,59 @@ nixfmt *args="--check":
     {{ _just_debuggable_ }}
     nixfmt {{ args }} default.nix
 
+# Use the dev shell's Node even outside the shell.
+_node := "results/node/bin/node"
+
+[doc("Link Nix-built Node and npm dependencies into the repository")]
+node-modules: (_ts "always")
+
+# Link Node and npm packages before running TypeScript. Reuse the links
+# while the input stamp matches unless `just node-modules` forces a refresh.
+[private]
+[script]
+_ts when="if-stale":
+    {{ _just_debuggable_ }}
+    declare -r stamp_file="results/.ts-stamp"
+    declare stamp
+    stamp="$(cat scripts/ts/package.json scripts/ts/package-lock.json scripts/ts/.npmrc npins/sources.json default.nix | sha256sum)"
+    if [[ "{{ when }}" != "always" && -x {{ _node }} && -d scripts/ts/node_modules ]] \
+        && [[ "$(cat "${stamp_file}" 2>/dev/null)" == "${stamp}" ]]; then
+      exit 0
+    fi
+    # Invalidate the stamp so an interrupted refresh gets retried.
+    mkdir -p results
+    rm -f "${stamp_file}"
+    nix build -f default.nix scripts-node-modules --out-link scripts/ts/node_modules
+    nix build -f default.nix pkgs.pkgsBuildBuild.nodejs-slim --out-link results/node
+    printf '%s\n' "${stamp}" > "${stamp_file}"
+
+[doc("Refresh the npm lockfile and link the updated dependencies")]
+[positional-arguments]
+[script]
+npm-lock *args:
+    {{ _just_debuggable_ }}
+    # Even with --package-lock-only, npm tries to write to the read-only
+    # node_modules directory. Work on copies so a failure leaves the link intact.
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "${tmp}"' EXIT
+    cp scripts/ts/package.json "${tmp}/"
+    if [[ -f scripts/ts/package-lock.json ]]; then
+      cp scripts/ts/package-lock.json "${tmp}/"
+    fi
+    # .npmrc maps the @jsr scope to JSR's npm registry.
+    cp scripts/ts/.npmrc "${tmp}/"
+    (cd "${tmp}" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund "$@")
+    cp "${tmp}"/package{,-lock}.json scripts/ts/
+    just node-modules
+
+[doc("Type-check, test and check formatting of TypeScript scripts")]
+[script]
+lint-ts: _ts
+    {{ _just_debuggable_ }}
+    tsc -p scripts/ts
+    {{ _node }} --test 'scripts/ts/**/*.test.ts'
+    prettier --check scripts/ts
+
 # Cargo skips unit tests in targets with `test = false`. Scan their source
 # directories for common test attributes and Bolero checks.
 [script]
@@ -1090,8 +1145,7 @@ check-test-targets:
     fi
     echo "no test hides behind test = false"
 
-# Keep the lint recipe, workflow steps, and outcome aggregation aligned; drift
-# in any of the three silently disables a check.
+# Check the CI workflow for missing lint recipes and unused lint outcomes.
 [script]
 check-lint-wiring:
     {{ _just_debuggable_ }}
@@ -1216,7 +1270,7 @@ markdownlint *args:
 license-headers:
     {{ _just_debuggable_ }}
     declare -i res=0
-    for f in $(git ls-files '*.rs' '*.sh' justfile); do
+    for f in $(git ls-files '*.rs' '*.sh' '*.ts' justfile); do
         if ! head "${f}" | grep -wq 'SPDX'; then
             echo "::error::Missing SPDX license header in file ${f}"
             res=1
@@ -1261,6 +1315,7 @@ lint: \
     (actionlint) \
     (markdownlint) \
     (nixfmt) \
+    (lint-ts) \
     (check-lint-wiring) \
     (check-test-targets) \
     (check-push-filter) \
@@ -1365,14 +1420,14 @@ mutants *args:
     cargo mutants --test-tool nextest {{ args }}
 
 [script]
-spec-interlock *args:
+spec-interlock *args: _ts
     {{ _just_debuggable_ }}
-    ./scripts/spec-interlock.ts {{ args }}
+    {{ _node }} scripts/ts/spec-interlock.ts {{ args }}
 
 [script]
-duvet-summary *args:
+duvet-summary *args: _ts
     {{ _just_debuggable_ }}
-    ./scripts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    {{ _node }} scripts/ts/duvet-summary.ts {{ args }} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # Use Nix-built archives so local and CI coverage report the same binaries.
 [script]

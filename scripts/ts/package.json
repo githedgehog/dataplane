@@ -1,0 +1,12 @@
+{
+  "name": "dataplane-scripts",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "~24.19.5"
+  },
+  "dependencies": {
+    "@david/dax": "npm:@jsr/david__dax@^0.50.2",
+    "zod": "^4.6.7"
+  }
+}
