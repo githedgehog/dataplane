@@ -4,6 +4,7 @@
 // How settings reach default.nix.
 
 import { mkdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 import * as z from "zod";
 
@@ -36,14 +37,20 @@ export const nixArgs = (settings: Settings): string[] => {
   ]);
 };
 
-/**
- * The arguments to `nix build` for `target`, linked at `results/<target>`.
- * `extra` goes last, so it can override the defaults.
- */
+/** How a `nix build` is run, beyond the settings. */
+export interface BuildOptions {
+  /** Arguments to `nix build`, last, so they can override the defaults. */
+  readonly extra?: readonly string[];
+  /** Where to link the result, from the repository root; `results/<target>`
+   * unless given. */
+  readonly outLink?: string;
+}
+
+/** The arguments to `nix build` for `target`. */
 export const nixBuildArgs = (
   settings: Settings,
   target: string,
-  extra: readonly string[] = [],
+  { extra = [], outLink = `results/${target}` }: BuildOptions = {},
 ): string[] => [
   "build",
   "-f",
@@ -53,7 +60,7 @@ export const nixBuildArgs = (
   "--print-build-logs",
   "--show-trace",
   "--out-link",
-  `results/${target}`,
+  outLink,
   "--max-jobs",
   String(settings.jobs),
   "--cores",
@@ -66,10 +73,12 @@ export const nixBuildArgs = (
 export const nixBuild = async (
   settings: Settings,
   target: string,
-  extra: readonly string[] = [],
+  options: BuildOptions = {},
 ): Promise<void> => {
   // `--stdin` and `--arg-from-stdin` read the caller's input.
-  await $`nix ${await prepareBuild(settings, target, extra)}`.stdin("inherit");
+  await $`nix ${await prepareBuild(settings, target, options)}`.stdin(
+    "inherit",
+  );
 };
 
 /**
@@ -80,9 +89,9 @@ export const nixBuild = async (
 export const nixBuildOutputs = async (
   settings: Settings,
   target: string,
-  extra: readonly string[] = [],
+  options: BuildOptions = {},
 ): Promise<string[]> => {
-  const args = await prepareBuild(settings, target, extra);
+  const args = await prepareBuild(settings, target, options);
   if (args.includes("--dry-run")) {
     throw new SettingsError(
       `--dry-run: building ${target} only to use what it builds`,
@@ -129,8 +138,11 @@ export const builtPaths = (stdout: string): string[] => {
 const prepareBuild = async (
   settings: Settings,
   target: string,
-  extra: readonly string[],
+  options: BuildOptions,
 ): Promise<string[]> => {
-  await mkdir(`${REPO}/results`, { recursive: true });
-  return nixBuildArgs(settings, target, extra);
+  const args = nixBuildArgs(settings, target, options);
+  // The last `--out-link` wins, so one in `extra` overrides the default.
+  const outLink = args[args.lastIndexOf("--out-link") + 1] ?? "";
+  await mkdir(dirname(resolve(REPO, outLink)), { recursive: true });
+  return args;
 };

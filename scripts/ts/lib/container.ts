@@ -95,7 +95,7 @@ export const buildContainer = async (
 ): Promise<string> => {
   refuseInstrumented(settings);
   const attr = containerAttr(container);
-  const [built] = await nixBuildOutputs(settings, attr, nixArgs);
+  const [built] = await nixBuildOutputs(settings, attr, { extra: nixArgs });
   const output = built ?? fatal(`${attr} built nothing`);
   if (container === "validator") {
     console.log("NOTE: validator image is wasm and not containerized");
