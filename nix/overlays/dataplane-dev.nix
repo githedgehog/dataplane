@@ -64,6 +64,31 @@ in
       builtins.replaceStrings [ "wasmtime-c-api-impl-*/out" ] [ "wasmtime-c-api-impl/*/out" ]
         orig.postInstall;
   });
+  # QEMU 11.2.0 for the n-vm guests, as nixpkgs is still on 11.1.  Before 11.2.0
+  # (commit bec5e7c71cc9), QEMU could mark an igb or e1000e RX descriptor as done
+  # a second time, after the guest had already refilled it.  A fast driver such
+  # as DPDK's igb then loses its place in the ring, and the queue stops receiving.
+  #
+  # Our build is not in the nixpkgs cache, so build only the two system emulators
+  # that n-vm runs, without the manuals.
+  #
+  # Remove this override and the `qemu` pin once nixpkgs has 11.2.0.
+  qemu_test =
+    (prev.qemu_test.override {
+      hostCpuTargets = [
+        "x86_64-softmmu"
+        "aarch64-softmmu"
+      ];
+      enableDocs = false;
+    }).overrideAttrs
+      (orig: {
+        version = "11.2.0";
+        src = sources.qemu;
+        # 11.2.0 already has this fix.
+        patches = builtins.filter (
+          patch: baseNameOf patch != "fix-tls-tests-without-tasn1.patch"
+        ) orig.patches;
+      });
   gateway-crd =
     let
       p = "config/crd/bases/gwint.githedgehog.com_gatewayagents.yaml";
