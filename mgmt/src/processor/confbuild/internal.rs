@@ -615,7 +615,7 @@ mod chain_properties {
         bolero::check!()
             .with_generator(ipv4_agents())
             .for_each(|agent| {
-                SEEN.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&SEEN, 1);
                 let Some((genid, validated, internal)) = chain(agent) else {
                     return;
                 };
@@ -624,9 +624,9 @@ mod chain_properties {
                     text.contains(&format!("! config for gen {genid}")),
                     "the rendered config does not say which generation it is for"
                 );
-                ADVERTISED.fetch_add(
+                crate::tests::count_generated(
+                    &ADVERTISED,
                     advertised_prefixes_reach(&validated, &text),
-                    Ordering::Relaxed,
                 );
             });
 
@@ -718,6 +718,7 @@ mod chain_properties {
     #[test]
     fn the_properties_are_not_vacuous() {
         use concurrency::process_global::atomic::{AtomicUsize, Ordering};
+        static RAN: AtomicUsize = AtomicUsize::new(0);
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         static VALIDATED: AtomicUsize = AtomicUsize::new(0);
         static VPCS: AtomicUsize = AtomicUsize::new(0);
@@ -727,27 +728,28 @@ mod chain_properties {
         bolero::check!()
             .with_generator(ipv4_agents())
             .for_each(|agent| {
-                SEEN.fetch_add(1, Ordering::Relaxed);
+                RAN.fetch_add(1, Ordering::Relaxed);
+                crate::tests::count_generated(&SEEN, 1);
                 let external = ExternalConfig::try_from(agent)
                     .unwrap_or_else(|e| panic!("a schema-legal CRD did not convert: {e}"));
                 if let Ok(validated) = external.validate() {
-                    VALIDATED.fetch_add(1, Ordering::Relaxed);
+                    crate::tests::count_generated(&VALIDATED, 1);
                     let table = validated.external().overlay().vpc_table();
-                    VPCS.fetch_add(table.len(), Ordering::Relaxed);
-                    PEERINGS.fetch_add(
+                    crate::tests::count_generated(&VPCS, table.len());
+                    crate::tests::count_generated(
+                        &PEERINGS,
                         table
                             .values()
                             .map(|vpc| vpc.peerings().len())
                             .sum::<usize>(),
-                        Ordering::Relaxed,
                     );
-                    ACLS.fetch_add(
+                    crate::tests::count_generated(
+                        &ACLS,
                         table
                             .values()
                             .flat_map(|vpc| vpc.peerings())
                             .filter(|peering| peering.acl().is_some())
                             .count(),
-                        Ordering::Relaxed,
                     );
                 }
             });
@@ -760,7 +762,9 @@ mod chain_properties {
         println!(
             "{validated}/{seen} validated, carrying {vpcs} vpcs, {peerings} peerings, {acls} acls"
         );
-        assert!(seen > 0, "no configurations were generated");
+        // Replayed ones too: a run may have been asked for nothing else.
+        let ran = RAN.load(Ordering::Relaxed);
+        assert!(ran > 0, "no configurations were generated or replayed");
         // Everything past this point is a rate, and a rate needs a sample behind it.
         // Under miri and under qemu this property gets a handful of cases, where these
         // thresholds measure nothing and are pure flake. The counts above still print, and

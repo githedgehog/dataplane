@@ -644,8 +644,13 @@ fn hardware_acls(acls: &RawAcls) -> RawAcls {
     acls
 }
 
-/// The sample [`coverage`] checks its ratios against.
+/// How many cases [`coverage`] runs.
 const COVERAGE_CASES: usize = 300;
+
+/// How many of them must be generated for [`coverage`] to check its ratios. A replayed corpus may
+/// take up to half of the cases. Over 120 runs of this many, the closer ratio stayed five standard
+/// deviations clear of its bound.
+const COVERAGE_SAMPLE: usize = COVERAGE_CASES / 2;
 
 /// How many generated frames the model says a meter charges or a deny drops, and why the others
 /// are not: the runner learns about the NIC only from frames a rule acts on.
@@ -653,7 +658,7 @@ const COVERAGE_CASES: usize = 300;
 /// `with_iterations` is a ceiling: bolero also stops at `BOLERO_RANDOM_TEST_TIME_MS`. Cross and
 /// sanitizer builds cap it at 4 s, about 8 cases on a slow runner, and the ratios over 8 policies
 /// say how lucky the draw was, not whether targeting works. Those runs still exercise the
-/// classification; only a full sample is held to the bounds.
+/// classification; only one that generated [`COVERAGE_SAMPLE`] cases is held to the bounds.
 #[test]
 fn coverage() {
     let stats = std::panic::AssertUnwindSafe(RefCell::new(
@@ -664,7 +669,12 @@ fn coverage() {
         .with_iterations(COVERAGE_CASES)
         .with_type::<([RawMeter; 4], Vec<RawRule>, RawAcls, Vec<RawFrame>)>()
         .for_each(|(meters, rules, acls, frames)| {
-            drawn.set(drawn.get() + 1);
+            // A replayed fuzz corpus is chosen for coverage, not drawn from the generator, so
+            // only generated inputs count toward the ratios below.
+            let generated = bolero::with_context(|ctx| ctx.input.file.is_none()).unwrap_or(true);
+            if generated {
+                drawn.set(drawn.get() + 1);
+            }
             let rules = &rules[..rules.len().min(6)];
             let case = Case::new(meters, rules, &hardware_acls(acls));
             let mut stats = stats.borrow_mut();
@@ -708,7 +718,9 @@ fn coverage() {
                         "other"
                     }
                 };
-                *stats.entry(why).or_default() += 1;
+                if generated {
+                    *stats.entry(why).or_default() += 1;
+                }
             }
         });
     let stats = stats.0.into_inner();
@@ -717,10 +729,10 @@ fn coverage() {
         eprintln!("coverage: {why:>26}: {n:6} ({} %)", n * 100 / total.max(1));
     }
     let drawn = drawn.get();
-    if drawn < COVERAGE_CASES {
+    if drawn < COVERAGE_SAMPLE {
         eprintln!(
-            "coverage bounds skipped: bolero completed {drawn}/{COVERAGE_CASES} cases. Increase \
-             BOLERO_RANDOM_TEST_TIME_MS to collect the full sample."
+            "coverage bounds skipped: bolero generated {drawn} cases, and they need \
+             {COVERAGE_SAMPLE}. Increase BOLERO_RANDOM_TEST_TIME_MS to collect them."
         );
         return;
     }
