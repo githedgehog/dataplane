@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Open Network Fabric Authors
 
-//! Standard errno values, meanings, and lookups
+//! Linux's errno values, meanings, and lookups
+//!
+//! The values come from [`libc`] rather than from a list of our own. Other C libraries number many
+//! errors differently: newlib's `ENOTSUP` is 134, and Linux's is 95.
 //!
 //! This code is tedious but quite safe.
 //!
@@ -22,480 +25,462 @@
 /// No error, operation succeeded
 pub const SUCCESS: i32 = 0;
 ///  Not super-user
-pub const EPERM: i32 = 1;
+pub const EPERM: i32 = libc::EPERM;
 ///  No such file or directory
-pub const ENOENT: i32 = 2;
+pub const ENOENT: i32 = libc::ENOENT;
 ///  No such process
-pub const ESRCH: i32 = 3;
+pub const ESRCH: i32 = libc::ESRCH;
 ///  Interrupted system call
-pub const EINTR: i32 = 4;
+pub const EINTR: i32 = libc::EINTR;
 ///  I/O error
-pub const EIO: i32 = 5;
+pub const EIO: i32 = libc::EIO;
 ///  No such device or address
-pub const ENXIO: i32 = 6;
+pub const ENXIO: i32 = libc::ENXIO;
 ///  Arg list too long
-pub const E2BIG: i32 = 7;
+pub const E2BIG: i32 = libc::E2BIG;
 ///  Exec format error
-pub const ENOEXEC: i32 = 8;
+pub const ENOEXEC: i32 = libc::ENOEXEC;
 ///  Bad file number
-pub const EBADF: i32 = 9;
+pub const EBADF: i32 = libc::EBADF;
 /// No children
-pub const ECHILD: i32 = 10;
+pub const ECHILD: i32 = libc::ECHILD;
 /// No more processes
-pub const EAGAIN: i32 = 11;
+pub const EAGAIN: i32 = libc::EAGAIN;
 /// Not enough memory
-pub const ENOMEM: i32 = 12;
+pub const ENOMEM: i32 = libc::ENOMEM;
 /// Permission denied
-pub const EACCES: i32 = 13;
+pub const EACCES: i32 = libc::EACCES;
 /// Bad address
-pub const EFAULT: i32 = 14;
+pub const EFAULT: i32 = libc::EFAULT;
 /// Block device required
-pub const ENOTBLK: i32 = 15;
+pub const ENOTBLK: i32 = libc::ENOTBLK;
 /// Mount device busy
-pub const EBUSY: i32 = 16;
+pub const EBUSY: i32 = libc::EBUSY;
 /// File exists
-pub const EEXIST: i32 = 17;
+pub const EEXIST: i32 = libc::EEXIST;
 /// Cross-device link
-pub const EXDEV: i32 = 18;
+pub const EXDEV: i32 = libc::EXDEV;
 /// No such device
-pub const ENODEV: i32 = 19;
+pub const ENODEV: i32 = libc::ENODEV;
 /// Not a directory
-pub const ENOTDIR: i32 = 20;
+pub const ENOTDIR: i32 = libc::ENOTDIR;
 /// Is a directory
-pub const EISDIR: i32 = 21;
+pub const EISDIR: i32 = libc::EISDIR;
 /// Invalid argument
-pub const EINVAL: i32 = 22;
+pub const EINVAL: i32 = libc::EINVAL;
 /// Too many open files in the system
-pub const ENFILE: i32 = 23;
+pub const ENFILE: i32 = libc::ENFILE;
 /// Too many open files
-pub const EMFILE: i32 = 24;
+pub const EMFILE: i32 = libc::EMFILE;
 /// Not a typewriter
-pub const ENOTTY: i32 = 25;
+pub const ENOTTY: i32 = libc::ENOTTY;
 /// Text file busy
-pub const ETXTBSY: i32 = 26;
+pub const ETXTBSY: i32 = libc::ETXTBSY;
 /// File too large
-pub const EFBIG: i32 = 27;
+pub const EFBIG: i32 = libc::EFBIG;
 /// No space left on a device
-pub const ENOSPC: i32 = 28;
+pub const ENOSPC: i32 = libc::ENOSPC;
 /// Illegal seek
-pub const ESPIPE: i32 = 29;
+pub const ESPIPE: i32 = libc::ESPIPE;
 /// Read-only file system
-pub const EROFS: i32 = 30;
+pub const EROFS: i32 = libc::EROFS;
 /// Too many links
-pub const EMLINK: i32 = 31;
+pub const EMLINK: i32 = libc::EMLINK;
 /// Broken pipe
-pub const EPIPE: i32 = 32;
+pub const EPIPE: i32 = libc::EPIPE;
 /// Math arg out of the domain of func
-pub const EDOM: i32 = 33;
+pub const EDOM: i32 = libc::EDOM;
 /// Math result not representable
-pub const ERANGE: i32 = 34;
+pub const ERANGE: i32 = libc::ERANGE;
 /// No message of desired type
-pub const ENOMSG: i32 = 35;
+pub const ENOMSG: i32 = libc::ENOMSG;
 /// Identifier removed
-pub const EIDRM: i32 = 36;
+pub const EIDRM: i32 = libc::EIDRM;
 /// Channel number out of range
-pub const ECHRNG: i32 = 37;
+pub const ECHRNG: i32 = libc::ECHRNG;
 /// Level 2 not synchronized
-pub const EL2NSYNC: i32 = 38;
+pub const EL2NSYNC: i32 = libc::EL2NSYNC;
 /// Level 3 halted
-pub const EL3HLT: i32 = 39;
+pub const EL3HLT: i32 = libc::EL3HLT;
 /// Level 3 reset
-pub const EL3RST: i32 = 40;
+pub const EL3RST: i32 = libc::EL3RST;
 /// Link number out of range
-pub const ELNRNG: i32 = 41;
+pub const ELNRNG: i32 = libc::ELNRNG;
 /// Protocol driver not attached
-pub const EUNATCH: i32 = 42;
+pub const EUNATCH: i32 = libc::EUNATCH;
 /// No CSI structure available
-pub const ENOCSI: i32 = 43;
+pub const ENOCSI: i32 = libc::ENOCSI;
 /// Level 2 halted
-pub const EL2HLT: i32 = 44;
+pub const EL2HLT: i32 = libc::EL2HLT;
 /// Deadlock condition
-pub const EDEADLK: i32 = 45;
+pub const EDEADLK: i32 = libc::EDEADLK;
 /// No record locks available
-pub const ENOLCK: i32 = 46;
+pub const ENOLCK: i32 = libc::ENOLCK;
 /// Invalid exchange
-pub const EBADE: i32 = 50;
+pub const EBADE: i32 = libc::EBADE;
 /// Invalid request descriptor
-pub const EBADR: i32 = 51;
+pub const EBADR: i32 = libc::EBADR;
 /// Exchange full
-pub const EXFULL: i32 = 52;
+pub const EXFULL: i32 = libc::EXFULL;
 /// No anode
-pub const ENOANO: i32 = 53;
+pub const ENOANO: i32 = libc::ENOANO;
 /// Invalid request code
-pub const EBADRQC: i32 = 54;
+pub const EBADRQC: i32 = libc::EBADRQC;
 /// Invalid slot
-pub const EBADSLT: i32 = 55;
-/// File locking deadlock error
-pub const EDEADLOCK: i32 = 56;
+pub const EBADSLT: i32 = libc::EBADSLT;
+/// Deadlock condition. On Linux this is [`EDEADLK`].
+pub const EDEADLOCK: i32 = libc::EDEADLOCK;
 /// Bad font file fmt
-pub const EBFONT: i32 = 57;
+pub const EBFONT: i32 = libc::EBFONT;
 /// Device not a stream
-pub const ENOSTR: i32 = 60;
+pub const ENOSTR: i32 = libc::ENOSTR;
 /// No data (for no delay io)
-pub const ENODATA: i32 = 61;
+pub const ENODATA: i32 = libc::ENODATA;
 /// Timer expired
-pub const ETIME: i32 = 62;
+pub const ETIME: i32 = libc::ETIME;
 /// Out of streams resources
-pub const ENOSR: i32 = 63;
+pub const ENOSR: i32 = libc::ENOSR;
 /// Machine is not on the network
-pub const ENONET: i32 = 64;
+pub const ENONET: i32 = libc::ENONET;
 /// Package not installed
-pub const ENOPKG: i32 = 65;
+pub const ENOPKG: i32 = libc::ENOPKG;
 /// The object is remote
-pub const EREMOTE: i32 = 66;
+pub const EREMOTE: i32 = libc::EREMOTE;
 /// The link has been severed
-pub const ENOLINK: i32 = 67;
+pub const ENOLINK: i32 = libc::ENOLINK;
 /// Advertise error
-pub const EADV: i32 = 68;
+pub const EADV: i32 = libc::EADV;
 /// Srmount error
-pub const ESRMNT: i32 = 69;
+pub const ESRMNT: i32 = libc::ESRMNT;
 /// Communication error on send
-pub const ECOMM: i32 = 70;
+pub const ECOMM: i32 = libc::ECOMM;
 /// Protocol error
-pub const EPROTO: i32 = 71;
+pub const EPROTO: i32 = libc::EPROTO;
 /// Multihop attempted
-pub const EMULTIHOP: i32 = 74;
-/// Inode is remote (not really error)
-pub const ELBIN: i32 = 75;
-/// Cross-mount point (not really error)
-pub const EDOTDOT: i32 = 76;
+pub const EMULTIHOP: i32 = libc::EMULTIHOP;
+/// RFS specific error
+pub const EDOTDOT: i32 = libc::EDOTDOT;
 /// Trying to read an unreadable message
-pub const EBADMSG: i32 = 77;
-/// Inappropriate file type or format
-pub const EFTYPE: i32 = 79;
+pub const EBADMSG: i32 = libc::EBADMSG;
 /// Given log name not unique
-pub const ENOTUNIQ: i32 = 80;
+pub const ENOTUNIQ: i32 = libc::ENOTUNIQ;
 /// f.d. invalid for this operation
-pub const EBADFD: i32 = 81;
+pub const EBADFD: i32 = libc::EBADFD;
 /// Remote address changed
-pub const EREMCHG: i32 = 82;
+pub const EREMCHG: i32 = libc::EREMCHG;
 /// Can't access a necessary shared lib
-pub const ELIBACC: i32 = 83;
+pub const ELIBACC: i32 = libc::ELIBACC;
 /// Accessing a corrupted shared lib
-pub const ELIBBAD: i32 = 84;
+pub const ELIBBAD: i32 = libc::ELIBBAD;
 /// .lib section in a.out corrupted
-pub const ELIBSCN: i32 = 85;
+pub const ELIBSCN: i32 = libc::ELIBSCN;
 /// Attempting to link in too many libs
-pub const ELIBMAX: i32 = 86;
+pub const ELIBMAX: i32 = libc::ELIBMAX;
 /// Attempting to exec a shared library
-pub const ELIBEXEC: i32 = 87;
+pub const ELIBEXEC: i32 = libc::ELIBEXEC;
 /// Function is not implemented
-pub const ENOSYS: i32 = 88;
-/// No more files
-pub const ENMFILE: i32 = 89;
+pub const ENOSYS: i32 = libc::ENOSYS;
 /// Directory is not empty
-pub const ENOTEMPTY: i32 = 90;
+pub const ENOTEMPTY: i32 = libc::ENOTEMPTY;
 /// File or path name too long
-pub const ENAMETOOLONG: i32 = 91;
+pub const ENAMETOOLONG: i32 = libc::ENAMETOOLONG;
 /// Too many symbolic links
-pub const ELOOP: i32 = 92;
-/// Operation not supported on transport endpoint
-pub const EOPNOTSUPP: i32 = 95;
+pub const ELOOP: i32 = libc::ELOOP;
+/// Operation not supported. On Linux this is [`ENOTSUP`].
+pub const EOPNOTSUPP: i32 = libc::EOPNOTSUPP;
 /// Protocol family is not supported
-pub const EPFNOSUPPORT: i32 = 96;
+pub const EPFNOSUPPORT: i32 = libc::EPFNOSUPPORT;
 /// Connection reset by peer
-pub const ECONNRESET: i32 = 104;
+pub const ECONNRESET: i32 = libc::ECONNRESET;
 /// No buffer space available
-pub const ENOBUFS: i32 = 105;
+pub const ENOBUFS: i32 = libc::ENOBUFS;
 /// Address family is not supported by protocol family
-pub const EAFNOSUPPORT: i32 = 106;
+pub const EAFNOSUPPORT: i32 = libc::EAFNOSUPPORT;
 /// Protocol wrong type for socket
-pub const EPROTOTYPE: i32 = 107;
+pub const EPROTOTYPE: i32 = libc::EPROTOTYPE;
 /// Socket operation on non-socket
-pub const ENOTSOCK: i32 = 108;
+pub const ENOTSOCK: i32 = libc::ENOTSOCK;
 /// Protocol not available
-pub const ENOPROTOOPT: i32 = 109;
+pub const ENOPROTOOPT: i32 = libc::ENOPROTOOPT;
 /// Can't send after socket shutdown
-pub const ESHUTDOWN: i32 = 110;
+pub const ESHUTDOWN: i32 = libc::ESHUTDOWN;
 /// Connection refused
-pub const ECONNREFUSED: i32 = 111;
+pub const ECONNREFUSED: i32 = libc::ECONNREFUSED;
 /// Address already in use
-pub const EADDRINUSE: i32 = 112;
+pub const EADDRINUSE: i32 = libc::EADDRINUSE;
 /// Connection aborted
-pub const ECONNABORTED: i32 = 113;
+pub const ECONNABORTED: i32 = libc::ECONNABORTED;
 /// Network is unreachable
-pub const ENETUNREACH: i32 = 114;
+pub const ENETUNREACH: i32 = libc::ENETUNREACH;
 /// Network interface is not configured
-pub const ENETDOWN: i32 = 115;
+pub const ENETDOWN: i32 = libc::ENETDOWN;
 /// Connection timed out
-pub const ETIMEDOUT: i32 = 116;
+pub const ETIMEDOUT: i32 = libc::ETIMEDOUT;
 /// Host is down
-pub const EHOSTDOWN: i32 = 117;
+pub const EHOSTDOWN: i32 = libc::EHOSTDOWN;
 /// Host is unreachable
-pub const EHOSTUNREACH: i32 = 118;
-/// Connection already in progress
-pub const EINPROGRESS: i32 = 119;
-/// Socket already connected
-pub const EALREADY: i32 = 120;
+pub const EHOSTUNREACH: i32 = libc::EHOSTUNREACH;
+/// Operation now in progress
+pub const EINPROGRESS: i32 = libc::EINPROGRESS;
+/// Operation already in progress
+pub const EALREADY: i32 = libc::EALREADY;
 /// Destination address required
-pub const EDESTADDRREQ: i32 = 121;
+pub const EDESTADDRREQ: i32 = libc::EDESTADDRREQ;
 /// Message too long
-pub const EMSGSIZE: i32 = 122;
+pub const EMSGSIZE: i32 = libc::EMSGSIZE;
 /// Unknown protocol
-pub const EPROTONOSUPPORT: i32 = 123;
+pub const EPROTONOSUPPORT: i32 = libc::EPROTONOSUPPORT;
 /// Socket type is not supported
-pub const ESOCKTNOSUPPORT: i32 = 124;
+pub const ESOCKTNOSUPPORT: i32 = libc::ESOCKTNOSUPPORT;
 /// Address not available
-pub const EADDRNOTAVAIL: i32 = 125;
+pub const EADDRNOTAVAIL: i32 = libc::EADDRNOTAVAIL;
 /// Network dropped connection on reset
-pub const ENETRESET: i32 = 126;
+pub const ENETRESET: i32 = libc::ENETRESET;
 /// Socket is already connected
-pub const EISCONN: i32 = 127;
+pub const EISCONN: i32 = libc::EISCONN;
 /// Socket is not connected
-pub const ENOTCONN: i32 = 128;
+pub const ENOTCONN: i32 = libc::ENOTCONN;
 /// The number of "in-flight" file descriptors exceeds the
 /// `RLIMIT_NOFILE` resource limit, and the caller does not have
 /// the `CAP_SYS_RESOURCE` capability.
-pub const ETOOMANYREFS: i32 = 129;
-/// The per-user limit on the new process would be exceeded by an attempted fork.
-pub const EPROCLIM: i32 = 130;
+pub const ETOOMANYREFS: i32 = libc::ETOOMANYREFS;
 /// The file quota system is confused because there are too many users.
-pub const EUSERS: i32 = 131;
+pub const EUSERS: i32 = libc::EUSERS;
 /// The user's disk quota was exceeded.
-pub const EDQUOT: i32 = 132;
+pub const EDQUOT: i32 = libc::EDQUOT;
 /// Stale NFS file handle.
 ///
 /// This indicates an internal confusion in the NFS system, which is due to file system
 /// rearrangements on the server host.
 /// Repairing this condition usually requires unmounting and remounting the NFS file system on the
 /// local host.
-pub const ESTALE: i32 = 133;
-/// Not supported
-pub const ENOTSUP: i32 = 134;
+pub const ESTALE: i32 = libc::ESTALE;
+/// Operation not supported
+pub const ENOTSUP: i32 = libc::ENOTSUP;
 /// No medium (in tape drive)
-pub const ENOMEDIUM: i32 = 135;
-/// No such host or network path
-pub const ENOSHARE: i32 = 136;
-/// Filename exists with different case
-pub const ECASECLASH: i32 = 137;
+pub const ENOMEDIUM: i32 = libc::ENOMEDIUM;
 /// While decoding a multibyte character the function came along an invalid or an incomplete
 /// sequence of bytes or the given wide character is invalid.
-pub const EILSEQ: i32 = 138;
+pub const EILSEQ: i32 = libc::EILSEQ;
 /// Value too large for defined data type
-pub const EOVERFLOW: i32 = 139;
+pub const EOVERFLOW: i32 = libc::EOVERFLOW;
 
 ///  Not super-user
-pub const NEG_EPERM: i32 = -1;
+pub const NEG_EPERM: i32 = -EPERM;
 ///  No such file or directory
-pub const NEG_ENOENT: i32 = -2;
+pub const NEG_ENOENT: i32 = -ENOENT;
 ///  No such process
-pub const NEG_ESRCH: i32 = -3;
+pub const NEG_ESRCH: i32 = -ESRCH;
 ///  Interrupted system call
-pub const NEG_EINTR: i32 = -4;
+pub const NEG_EINTR: i32 = -EINTR;
 ///  I/O error
-pub const NEG_EIO: i32 = -5;
+pub const NEG_EIO: i32 = -EIO;
 ///  No such device or address
-pub const NEG_ENXIO: i32 = -6;
+pub const NEG_ENXIO: i32 = -ENXIO;
 ///  Arg list too long
-pub const NEG_E2BIG: i32 = -7;
+pub const NEG_E2BIG: i32 = -E2BIG;
 ///  Exec format error
-pub const NEG_ENOEXEC: i32 = -8;
+pub const NEG_ENOEXEC: i32 = -ENOEXEC;
 ///  Bad file number
-pub const NEG_EBADF: i32 = -9;
+pub const NEG_EBADF: i32 = -EBADF;
 /// No children
-pub const NEG_ECHILD: i32 = -10;
+pub const NEG_ECHILD: i32 = -ECHILD;
 /// No more processes
-pub const NEG_EAGAIN: i32 = -11;
+pub const NEG_EAGAIN: i32 = -EAGAIN;
 /// Not enough memory
-pub const NEG_ENOMEM: i32 = -12;
+pub const NEG_ENOMEM: i32 = -ENOMEM;
 /// Permission denied
-pub const NEG_EACCES: i32 = -13;
+pub const NEG_EACCES: i32 = -EACCES;
 /// Bad address
-pub const NEG_EFAULT: i32 = -14;
+pub const NEG_EFAULT: i32 = -EFAULT;
 /// Block device required
-pub const NEG_ENOTBLK: i32 = -15;
+pub const NEG_ENOTBLK: i32 = -ENOTBLK;
 /// Mount device busy
-pub const NEG_EBUSY: i32 = -16;
+pub const NEG_EBUSY: i32 = -EBUSY;
 /// File exists
-pub const NEG_EEXIST: i32 = -17;
+pub const NEG_EEXIST: i32 = -EEXIST;
 /// Cross-device link
-pub const NEG_EXDEV: i32 = -18;
+pub const NEG_EXDEV: i32 = -EXDEV;
 /// No such device
-pub const NEG_ENODEV: i32 = -19;
+pub const NEG_ENODEV: i32 = -ENODEV;
 /// Not a directory
-pub const NEG_ENOTDIR: i32 = -20;
+pub const NEG_ENOTDIR: i32 = -ENOTDIR;
 /// Is a directory
-pub const NEG_EISDIR: i32 = -21;
+pub const NEG_EISDIR: i32 = -EISDIR;
 /// Invalid argument
-pub const NEG_EINVAL: i32 = -22;
+pub const NEG_EINVAL: i32 = -EINVAL;
 /// Too many open files in the system
-pub const NEG_ENFILE: i32 = -23;
+pub const NEG_ENFILE: i32 = -ENFILE;
 /// Too many open files
-pub const NEG_EMFILE: i32 = -24;
+pub const NEG_EMFILE: i32 = -EMFILE;
 /// Not a typewriter
-pub const NEG_ENOTTY: i32 = -25;
+pub const NEG_ENOTTY: i32 = -ENOTTY;
 /// Text file busy
-pub const NEG_ETXTBSY: i32 = -26;
+pub const NEG_ETXTBSY: i32 = -ETXTBSY;
 /// File too large
-pub const NEG_EFBIG: i32 = -27;
+pub const NEG_EFBIG: i32 = -EFBIG;
 /// No space left on a device
-pub const NEG_ENOSPC: i32 = -28;
+pub const NEG_ENOSPC: i32 = -ENOSPC;
 /// Illegal seek
-pub const NEG_ESPIPE: i32 = -29;
+pub const NEG_ESPIPE: i32 = -ESPIPE;
 /// Read-only file system
-pub const NEG_EROFS: i32 = -30;
+pub const NEG_EROFS: i32 = -EROFS;
 /// Too many links
-pub const NEG_EMLINK: i32 = -31;
+pub const NEG_EMLINK: i32 = -EMLINK;
 /// Broken pipe
-pub const NEG_EPIPE: i32 = -32;
+pub const NEG_EPIPE: i32 = -EPIPE;
 /// Math arg out of the domain of func
-pub const NEG_EDOM: i32 = -33;
+pub const NEG_EDOM: i32 = -EDOM;
 /// Math result not representable
-pub const NEG_ERANGE: i32 = -34;
+pub const NEG_ERANGE: i32 = -ERANGE;
 /// No message of desired type
-pub const NEG_ENOMSG: i32 = -35;
+pub const NEG_ENOMSG: i32 = -ENOMSG;
 /// Identifier removed
-pub const NEG_EIDRM: i32 = -36;
+pub const NEG_EIDRM: i32 = -EIDRM;
 /// Channel number out of range
-pub const NEG_ECHRNG: i32 = -37;
+pub const NEG_ECHRNG: i32 = -ECHRNG;
 /// Level 2 not synchronized
-pub const NEG_EL2NSYNC: i32 = -38;
+pub const NEG_EL2NSYNC: i32 = -EL2NSYNC;
 /// Level 3 halted
-pub const NEG_EL3HLT: i32 = -39;
+pub const NEG_EL3HLT: i32 = -EL3HLT;
 /// Level 3 reset
-pub const NEG_EL3RST: i32 = -40;
+pub const NEG_EL3RST: i32 = -EL3RST;
 /// Link number out of range
-pub const NEG_ELNRNG: i32 = -41;
+pub const NEG_ELNRNG: i32 = -ELNRNG;
 /// Protocol driver not attached
-pub const NEG_EUNATCH: i32 = -42;
+pub const NEG_EUNATCH: i32 = -EUNATCH;
 /// No CSI structure available
-pub const NEG_ENOCSI: i32 = -43;
+pub const NEG_ENOCSI: i32 = -ENOCSI;
 /// Level 2 halted
-pub const NEG_EL2HLT: i32 = -44;
+pub const NEG_EL2HLT: i32 = -EL2HLT;
 /// Deadlock condition
-pub const NEG_EDEADLK: i32 = -45;
+pub const NEG_EDEADLK: i32 = -EDEADLK;
 /// No record locks available
-pub const NEG_ENOLCK: i32 = -46;
+pub const NEG_ENOLCK: i32 = -ENOLCK;
 /// Invalid exchange
-pub const NEG_EBADE: i32 = -50;
+pub const NEG_EBADE: i32 = -EBADE;
 /// Invalid request descriptor
-pub const NEG_EBADR: i32 = -51;
+pub const NEG_EBADR: i32 = -EBADR;
 /// Exchange full
-pub const NEG_EXFULL: i32 = -52;
+pub const NEG_EXFULL: i32 = -EXFULL;
 /// No anode
-pub const NEG_ENOANO: i32 = -53;
+pub const NEG_ENOANO: i32 = -ENOANO;
 /// Invalid request code
-pub const NEG_EBADRQC: i32 = -54;
+pub const NEG_EBADRQC: i32 = -EBADRQC;
 /// Invalid slot
-pub const NEG_EBADSLT: i32 = -55;
-/// File locking deadlock error
-pub const NEG_EDEADLOCK: i32 = -56;
+pub const NEG_EBADSLT: i32 = -EBADSLT;
+/// Deadlock condition. On Linux this is [`NEG_EDEADLK`].
+pub const NEG_EDEADLOCK: i32 = -EDEADLOCK;
 /// Bad font file fmt
-pub const NEG_EBFONT: i32 = -57;
+pub const NEG_EBFONT: i32 = -EBFONT;
 /// Device not a stream
-pub const NEG_ENOSTR: i32 = -60;
+pub const NEG_ENOSTR: i32 = -ENOSTR;
 /// No data (for no delay io)
-pub const NEG_ENODATA: i32 = -61;
+pub const NEG_ENODATA: i32 = -ENODATA;
 /// Timer expired
-pub const NEG_ETIME: i32 = -62;
+pub const NEG_ETIME: i32 = -ETIME;
 /// Out of streams resources
-pub const NEG_ENOSR: i32 = -63;
+pub const NEG_ENOSR: i32 = -ENOSR;
 /// Machine is not on the network
-pub const NEG_ENONET: i32 = -64;
+pub const NEG_ENONET: i32 = -ENONET;
 /// Package not installed
-pub const NEG_ENOPKG: i32 = -65;
+pub const NEG_ENOPKG: i32 = -ENOPKG;
 /// The object is remote
-pub const NEG_EREMOTE: i32 = -66;
+pub const NEG_EREMOTE: i32 = -EREMOTE;
 /// The link has been severed
-pub const NEG_ENOLINK: i32 = -67;
+pub const NEG_ENOLINK: i32 = -ENOLINK;
 /// Advertise error
-pub const NEG_EADV: i32 = -68;
+pub const NEG_EADV: i32 = -EADV;
 /// Srmount error
-pub const NEG_ESRMNT: i32 = -69;
+pub const NEG_ESRMNT: i32 = -ESRMNT;
 /// Communication error on send
-pub const NEG_ECOMM: i32 = -70;
+pub const NEG_ECOMM: i32 = -ECOMM;
 /// Protocol error
-pub const NEG_EPROTO: i32 = -71;
+pub const NEG_EPROTO: i32 = -EPROTO;
 /// Multihop attempted
-pub const NEG_EMULTIHOP: i32 = -74;
-/// Inode is remote (not really error)
-pub const NEG_ELBIN: i32 = -75;
-/// Cross-mount point (not really error)
-pub const NEG_EDOTDOT: i32 = -76;
+pub const NEG_EMULTIHOP: i32 = -EMULTIHOP;
+/// RFS specific error
+pub const NEG_EDOTDOT: i32 = -EDOTDOT;
 /// Trying to read an unreadable message
-pub const NEG_EBADMSG: i32 = -77;
-/// Inappropriate file type or format
-pub const NEG_EFTYPE: i32 = -79;
+pub const NEG_EBADMSG: i32 = -EBADMSG;
 /// Given log name not unique
-pub const NEG_ENOTUNIQ: i32 = -80;
+pub const NEG_ENOTUNIQ: i32 = -ENOTUNIQ;
 /// f.d. invalid for this operation
-pub const NEG_EBADFD: i32 = -81;
+pub const NEG_EBADFD: i32 = -EBADFD;
 /// Remote address changed
-pub const NEG_EREMCHG: i32 = -82;
+pub const NEG_EREMCHG: i32 = -EREMCHG;
 /// Can't access a necessary shared lib
-pub const NEG_ELIBACC: i32 = -83;
+pub const NEG_ELIBACC: i32 = -ELIBACC;
 /// Accessing a corrupted shared lib
-pub const NEG_ELIBBAD: i32 = -84;
+pub const NEG_ELIBBAD: i32 = -ELIBBAD;
 /// .lib section in a.out corrupted
-pub const NEG_ELIBSCN: i32 = -85;
+pub const NEG_ELIBSCN: i32 = -ELIBSCN;
 /// Attempting to link in too many libs
-pub const NEG_ELIBMAX: i32 = -86;
+pub const NEG_ELIBMAX: i32 = -ELIBMAX;
 /// Attempting to exec a shared library
-pub const NEG_ELIBEXEC: i32 = -87;
+pub const NEG_ELIBEXEC: i32 = -ELIBEXEC;
 /// Function is not implemented
-pub const NEG_ENOSYS: i32 = -88;
-/// No more files
-pub const NEG_ENMFILE: i32 = -89;
+pub const NEG_ENOSYS: i32 = -ENOSYS;
 /// Directory is not empty
-pub const NEG_ENOTEMPTY: i32 = -90;
+pub const NEG_ENOTEMPTY: i32 = -ENOTEMPTY;
 /// File or path name too long
-pub const NEG_ENAMETOOLONG: i32 = -91;
+pub const NEG_ENAMETOOLONG: i32 = -ENAMETOOLONG;
 /// Too many symbolic links
-pub const NEG_ELOOP: i32 = -92;
-/// Operation not supported on transport endpoint
-pub const NEG_EOPNOTSUPP: i32 = -95;
+pub const NEG_ELOOP: i32 = -ELOOP;
+/// Operation not supported. On Linux this is [`NEG_ENOTSUP`].
+pub const NEG_EOPNOTSUPP: i32 = -EOPNOTSUPP;
 /// Protocol family is not supported
-pub const NEG_EPFNOSUPPORT: i32 = -96;
+pub const NEG_EPFNOSUPPORT: i32 = -EPFNOSUPPORT;
 /// Connection reset by peer
-pub const NEG_ECONNRESET: i32 = -104;
+pub const NEG_ECONNRESET: i32 = -ECONNRESET;
 /// No buffer space available
-pub const NEG_ENOBUFS: i32 = -105;
+pub const NEG_ENOBUFS: i32 = -ENOBUFS;
 /// ess family is not supported by protocol family
-pub const NEG_EAFNOSUPPORT: i32 = -106;
+pub const NEG_EAFNOSUPPORT: i32 = -EAFNOSUPPORT;
 /// Protocol wrong type for socket
-pub const NEG_EPROTOTYPE: i32 = -107;
+pub const NEG_EPROTOTYPE: i32 = -EPROTOTYPE;
 /// Socket operation on non-socket
-pub const NEG_ENOTSOCK: i32 = -108;
+pub const NEG_ENOTSOCK: i32 = -ENOTSOCK;
 /// Protocol not available
-pub const NEG_ENOPROTOOPT: i32 = -109;
+pub const NEG_ENOPROTOOPT: i32 = -ENOPROTOOPT;
 /// Can't send after socket shutdown
-pub const NEG_ESHUTDOWN: i32 = -110;
+pub const NEG_ESHUTDOWN: i32 = -ESHUTDOWN;
 /// Connection refused
-pub const NEG_ECONNREFUSED: i32 = -111;
+pub const NEG_ECONNREFUSED: i32 = -ECONNREFUSED;
 /// Address already in use
-pub const NEG_EADDRINUSE: i32 = -112;
+pub const NEG_EADDRINUSE: i32 = -EADDRINUSE;
 /// Connection aborted
-pub const NEG_ECONNABORTED: i32 = -113;
+pub const NEG_ECONNABORTED: i32 = -ECONNABORTED;
 /// Network is unreachable
-pub const NEG_ENETUNREACH: i32 = -114;
+pub const NEG_ENETUNREACH: i32 = -ENETUNREACH;
 /// Network interface is not configured
-pub const NEG_ENETDOWN: i32 = -115;
+pub const NEG_ENETDOWN: i32 = -ENETDOWN;
 /// Connection timed out
-pub const NEG_ETIMEDOUT: i32 = -116;
+pub const NEG_ETIMEDOUT: i32 = -ETIMEDOUT;
 /// Host is down
-pub const NEG_EHOSTDOWN: i32 = -117;
+pub const NEG_EHOSTDOWN: i32 = -EHOSTDOWN;
 /// Host is unreachable
-pub const NEG_EHOSTUNREACH: i32 = -118;
-/// Connection already in progress
-pub const NEG_EINPROGRESS: i32 = -119;
-/// Socket already connected
-pub const NEG_EALREADY: i32 = -120;
+pub const NEG_EHOSTUNREACH: i32 = -EHOSTUNREACH;
+/// Operation now in progress
+pub const NEG_EINPROGRESS: i32 = -EINPROGRESS;
+/// Operation already in progress
+pub const NEG_EALREADY: i32 = -EALREADY;
 /// Destination address required
-pub const NEG_EDESTADDRREQ: i32 = -121;
+pub const NEG_EDESTADDRREQ: i32 = -EDESTADDRREQ;
 /// Message too long
-pub const NEG_EMSGSIZE: i32 = -122;
+pub const NEG_EMSGSIZE: i32 = -EMSGSIZE;
 /// Unknown protocol
-pub const NEG_EPROTONOSUPPORT: i32 = -123;
+pub const NEG_EPROTONOSUPPORT: i32 = -EPROTONOSUPPORT;
 /// Socket type is not supported
-pub const NEG_ESOCKTNOSUPPORT: i32 = -124;
+pub const NEG_ESOCKTNOSUPPORT: i32 = -ESOCKTNOSUPPORT;
 /// Address not available
-pub const NEG_EADDRNOTAVAIL: i32 = -125;
+pub const NEG_EADDRNOTAVAIL: i32 = -EADDRNOTAVAIL;
 /// Network dropped connection on reset
-pub const NEG_ENETRESET: i32 = -126;
+pub const NEG_ENETRESET: i32 = -ENETRESET;
 /// Socket is already connected
-pub const NEG_EISCONN: i32 = -127;
+pub const NEG_EISCONN: i32 = -EISCONN;
 /// Socket is not connected
-pub const NEG_ENOTCONN: i32 = -128;
+pub const NEG_ENOTCONN: i32 = -ENOTCONN;
 /// This error can occur for `sendmsg(2)` when sending a file descriptor as ancillary data over a
 /// UNIX domain socket.
 ///
@@ -509,33 +494,27 @@ pub const NEG_ENOTCONN: i32 = -128;
 /// unlimited number of file descriptors in flight by sending each file descriptor with
 /// `sendmsg(2)` and then closing the file descriptor so that it was not accounted against the
 /// `RLIMIT_NOFILE` resource limit.
-pub const NEG_ETOOMANYREFS: i32 = -129;
-/// The per-user limit on the new process would be exceeded by an attempted fork.
-pub const NEG_EPROCLIM: i32 = -130;
+pub const NEG_ETOOMANYREFS: i32 = -ETOOMANYREFS;
 /// The file quota system is confused because there are too many users.
-pub const NEG_EUSERS: i32 = -131;
+pub const NEG_EUSERS: i32 = -EUSERS;
 /// The user's disk quota was exceeded.
-pub const NEG_EDQUOT: i32 = -132;
+pub const NEG_EDQUOT: i32 = -EDQUOT;
 /// Stale NFS file handle.
 ///
 /// This indicates an internal confusion in the NFS system, which is due to file system
 /// rearrangements on the server host.
 /// Repairing this condition usually requires unmounting and remounting the NFS file system on the
 /// local host.
-pub const NEG_ESTALE: i32 = -133;
-/// Not supported
-pub const NEG_ENOTSUP: i32 = -134;
+pub const NEG_ESTALE: i32 = -ESTALE;
+/// Operation not supported
+pub const NEG_ENOTSUP: i32 = -ENOTSUP;
 /// No medium (in tape drive)
-pub const NEG_ENOMEDIUM: i32 = -135;
-/// No such host or network path
-pub const NEG_ENOSHARE: i32 = -136;
-/// Filename exists with different case
-pub const NEG_ECASECLASH: i32 = -137;
+pub const NEG_ENOMEDIUM: i32 = -ENOMEDIUM;
 /// While decoding a multibyte character the function came along an invalid or an incomplete
 /// sequence of bytes or the given wide character is invalid.
-pub const NEG_EILSEQ: i32 = -138;
+pub const NEG_EILSEQ: i32 = -EILSEQ;
 /// Value too large for defined data type
-pub const NEG_EOVERFLOW: i32 = -139;
+pub const NEG_EOVERFLOW: i32 = -EOVERFLOW;
 
 /// Standard errno values
 #[derive(Debug, Copy, Clone, Eq, PartialEq, thiserror::Error)]
@@ -700,9 +679,6 @@ pub enum StandardErrno {
     /// Invalid slot
     #[error("Invalid slot")]
     InvalidSlot = EBADSLT,
-    /// File locking deadlock error
-    #[error("File locking deadlock error")]
-    FileLockingDeadlock = EDEADLOCK,
     /// Bad font file format
     #[error("Bad font file format")]
     BadFontFileFormat = EBFONT,
@@ -745,18 +721,12 @@ pub enum StandardErrno {
     /// Multihop attempted
     #[error("Multihop attempted")]
     MultihopAttempted = EMULTIHOP,
-    /// Inode is remote (not really error)
-    #[error("Inode is remote (not really error)")]
-    InodeIsRemote = ELBIN,
-    /// Cross-mount point (not really error)
-    #[error("Cross mount point (not really error)")]
-    CrossMountPoint = EDOTDOT,
+    /// RFS specific error
+    #[error("RFS specific error")]
+    RfsSpecific = EDOTDOT,
     /// Trying to read an unreadable message
     #[error("Trying to read unreadable message")]
     TryingToReadUnreadableMessage = EBADMSG,
-    /// Inappropriate file type or format
-    #[error("Inappropriate file type or format")]
-    InappropriateFileTypeOrFormat = EFTYPE,
     /// Given log name not unique
     #[error("Given log name not unique")]
     GivenLogNameNotUnique = ENOTUNIQ,
@@ -784,9 +754,6 @@ pub enum StandardErrno {
     /// Function is not implemented
     #[error("Function not implemented")]
     FunctionNotImplemented = ENOSYS,
-    /// No more files
-    #[error("No more files")]
-    NoMoreFiles = ENMFILE,
     /// Directory is not empty
     #[error("Directory not empty")]
     DirectoryNotEmpty = ENOTEMPTY,
@@ -796,9 +763,6 @@ pub enum StandardErrno {
     /// Too many symbolic links
     #[error("Too many symbolic links")]
     TooManySymbolicLinks = ELOOP,
-    /// Operation not supported on transport endpoint
-    #[error("Operation not supported on transport endpoint")]
-    OperationNotSupportedOnTransportEndpoint = EOPNOTSUPP,
     /// Protocol family is not supported
     #[error("Protocol family not supported")]
     ProtocolFamilyNotSupported = EPFNOSUPPORT,
@@ -847,12 +811,12 @@ pub enum StandardErrno {
     /// Host is unreachable
     #[error("Host is unreachable")]
     HostIsUnreachable = EHOSTUNREACH,
-    /// Connection already in progress
-    #[error("Connection already in progress")]
-    ConnectionAlreadyInProgress = EINPROGRESS,
-    /// Socket already connected
-    #[error("Socket already connected")]
-    SocketAlreadyConnected = EALREADY,
+    /// Operation now in progress
+    #[error("Operation now in progress")]
+    InProgress = EINPROGRESS,
+    /// Operation already in progress
+    #[error("Operation already in progress")]
+    AlreadyInProgress = EALREADY,
     /// Destination address required
     #[error("Destination address required")]
     DestinationAddressRequired = EDESTADDRREQ,
@@ -880,9 +844,6 @@ pub enum StandardErrno {
     /// Too many references: cannot splice
     #[error("Too many references: cannot splice")]
     TooManyReferences = ETOOMANYREFS,
-    /// The per-user limit on the new process would be exceeded by an attempted fork.
-    #[error("The per-user limit on new process would be exceeded by an attempted fork.")]
-    ProcessLimitExceeded = EPROCLIM,
     /// The file quota system is confused because there are too many users.
     #[error("The file quota system is confused because there are too many users.")]
     TooManyUsers = EUSERS,
@@ -892,18 +853,12 @@ pub enum StandardErrno {
     /// Stale NFS file handle
     #[error("Stale NFS file handle")]
     StaleNfsFileHandle = ESTALE,
-    /// Not supported
-    #[error("Not supported")]
+    /// Operation not supported
+    #[error("Operation not supported")]
     NotSupported = ENOTSUP,
     /// No medium (in tape drive)
     #[error("No medium (in tape drive)")]
     NoMedium = ENOMEDIUM,
-    /// No such host or network path
-    #[error("No such host or network path")]
-    NoShare = ENOSHARE,
-    /// Filename exists with different case
-    #[error("Filename exists with different case")]
-    CaseClash = ECASECLASH,
     /// While decoding a multibyte character the function came along an invalid or an incomplete
     /// sequence of bytes or the given wide character is invalid.
     #[error(
@@ -1070,9 +1025,6 @@ pub enum StandardErrno {
     /// (negative) Invalid slot
     #[error("(negative) Invalid slot")]
     InvalidSlotNeg = -EBADSLT,
-    /// (negative) File locking deadlock error
-    #[error("(negative) File locking deadlock error")]
-    FileLockingDeadlockNeg = -EDEADLOCK,
     /// (negative) Bad font file format
     #[error("(negative) Bad font file format")]
     BadFontFileFormatNeg = -EBFONT,
@@ -1115,18 +1067,12 @@ pub enum StandardErrno {
     /// (negative) Multihop attempted
     #[error("(negative) Multihop attempted")]
     MultihopAttemptedNeg = -EMULTIHOP,
-    /// (negative) Inode is remote (not really error)
-    #[error("(negative) Inode is remote (not really error)")]
-    InodeIsRemoteNeg = -ELBIN,
-    /// (negative) Cross-mount point (not really error)
-    #[error("(negative) Cross mount point (not really error)")]
-    CrossMountPointNeg = -EDOTDOT,
+    /// (negative) RFS specific error
+    #[error("(negative) RFS specific error")]
+    RfsSpecificNeg = -EDOTDOT,
     /// (negative) Trying to read an unreadable message
     #[error("(negative) Trying to read unreadable message")]
     TryingToReadUnreadableMessageNeg = -EBADMSG,
-    /// (negative) Inappropriate file type or format
-    #[error("(negative) Inappropriate file type or format")]
-    InappropriateFileTypeOrFormatNeg = -EFTYPE,
     /// (negative) Given log name not unique
     #[error("(negative) Given log name not unique")]
     GivenLogNameNotUniqueNeg = -ENOTUNIQ,
@@ -1154,9 +1100,6 @@ pub enum StandardErrno {
     /// (negative) Function is not implemented
     #[error("(negative) Function not implemented")]
     FunctionNotImplementedNeg = -ENOSYS,
-    /// (negative) No more files
-    #[error("(negative) No more files")]
-    NoMoreFilesNeg = -ENMFILE,
     /// (negative) Directory is not empty
     #[error("(negative) Directory not empty")]
     DirectoryNotEmptyNeg = -ENOTEMPTY,
@@ -1166,9 +1109,6 @@ pub enum StandardErrno {
     /// (negative) Too many symbolic links
     #[error("(negative) Too many symbolic links")]
     TooManySymbolicLinksNeg = -ELOOP,
-    /// (negative) Operation not supported on transport endpoint
-    #[error("(negative) Operation not supported on transport endpoint")]
-    OperationNotSupportedOnTransportEndpointNeg = -EOPNOTSUPP,
     /// (negative) Protocol family is not supported
     #[error("(negative) Protocol family not supported")]
     ProtocolFamilyNotSupportedNeg = -EPFNOSUPPORT,
@@ -1217,12 +1157,12 @@ pub enum StandardErrno {
     /// (negative) Host is unreachable
     #[error("(negative) Host is unreachable")]
     HostIsUnreachableNeg = -EHOSTUNREACH,
-    /// (negative) Connection already in progress
-    #[error("(negative) Connection already in progress")]
-    ConnectionAlreadyInProgressNeg = -EINPROGRESS,
-    /// (negative) Socket already connected
-    #[error("(negative) Socket already connected")]
-    SocketAlreadyConnectedNeg = -EALREADY,
+    /// (negative) Operation now in progress
+    #[error("(negative) Operation now in progress")]
+    InProgressNeg = -EINPROGRESS,
+    /// (negative) Operation already in progress
+    #[error("(negative) Operation already in progress")]
+    AlreadyInProgressNeg = -EALREADY,
     /// (negative) Destination address required
     #[error("(negative) Destination address required")]
     DestinationAddressRequiredNeg = -EDESTADDRREQ,
@@ -1250,9 +1190,6 @@ pub enum StandardErrno {
     /// (negative) Too many references: cannot splice
     #[error("(negative) Too many references: cannot splice")]
     TooManyReferencesNeg = -ETOOMANYREFS,
-    /// (negative) The per-user limit on the new process would be exceeded by an attempted fork.
-    #[error("(negative) The per-user limit on new process would be exceeded by an attempted fork.")]
-    ProcessLimitExceededNeg = -EPROCLIM,
     /// (negative) The file quota system is confused because there are too many users.
     #[error("(negative) The file quota system is confused because there are too many users.")]
     TooManyUsersNeg = -EUSERS,
@@ -1262,18 +1199,12 @@ pub enum StandardErrno {
     /// (negative) Stale NFS file handle
     #[error("(negative) Stale NFS file handle")]
     StaleNfsFileHandleNeg = -ESTALE,
-    /// (negative) Not supported
-    #[error("(negative) Not supported")]
+    /// (negative) Operation not supported
+    #[error("(negative) Operation not supported")]
     NotSupportedNeg = -ENOTSUP,
     /// (negative) No medium (in tape drive)
     #[error("(negative) No medium (in tape drive)")]
     NoMediumNeg = -ENOMEDIUM,
-    /// (negative) No such host or network path
-    #[error("(negative) No such host or network path")]
-    NoShareNeg = -ENOSHARE,
-    /// (negative) Filename exists with different case
-    #[error("(negative) Filename exists with different case")]
-    CaseClashNeg = -ECASECLASH,
     /// (negative)
     /// While decoding a multibyte character the function came along an invalid or an incomplete
     /// sequence of bytes or the given wide character is invalid.
@@ -1356,7 +1287,6 @@ impl StandardErrno {
             ENOANO => Ok(NoAnode),
             EBADRQC => Ok(InvalidRequestCode),
             EBADSLT => Ok(InvalidSlot),
-            EDEADLOCK => Ok(FileLockingDeadlock),
             EBFONT => Ok(BadFontFileFormat),
             ENOSTR => Ok(DeviceNotAStream),
             ENODATA => Ok(NoDataAvailable),
@@ -1371,10 +1301,8 @@ impl StandardErrno {
             ECOMM => Ok(CommunicationErrorOnSend),
             EPROTO => Ok(ProtocolError),
             EMULTIHOP => Ok(MultihopAttempted),
-            ELBIN => Ok(InodeIsRemote),
-            EDOTDOT => Ok(CrossMountPoint),
+            EDOTDOT => Ok(RfsSpecific),
             EBADMSG => Ok(TryingToReadUnreadableMessage),
-            EFTYPE => Ok(InappropriateFileTypeOrFormat),
             ENOTUNIQ => Ok(GivenLogNameNotUnique),
             EBADFD => Ok(FdInvalidForThisOperation),
             EREMCHG => Ok(RemoteAddressChanged),
@@ -1384,11 +1312,9 @@ impl StandardErrno {
             ELIBMAX => Ok(AttemptingToLinkInTooManyLibs),
             ELIBEXEC => Ok(AttemptingToExecASharedLibrary),
             ENOSYS => Ok(FunctionNotImplemented),
-            ENMFILE => Ok(NoMoreFiles),
             ENOTEMPTY => Ok(DirectoryNotEmpty),
             ENAMETOOLONG => Ok(FileOrPathNameTooLong),
             ELOOP => Ok(TooManySymbolicLinks),
-            EOPNOTSUPP => Ok(OperationNotSupportedOnTransportEndpoint),
             EPFNOSUPPORT => Ok(ProtocolFamilyNotSupported),
             ECONNRESET => Ok(ConnectionResetByPeer),
             ENOBUFS => Ok(NoBufferSpaceAvailable),
@@ -1405,8 +1331,8 @@ impl StandardErrno {
             ETIMEDOUT => Ok(ConnectionTimedOut),
             EHOSTDOWN => Ok(HostIsDown),
             EHOSTUNREACH => Ok(HostIsUnreachable),
-            EINPROGRESS => Ok(ConnectionAlreadyInProgress),
-            EALREADY => Ok(SocketAlreadyConnected),
+            EINPROGRESS => Ok(InProgress),
+            EALREADY => Ok(AlreadyInProgress),
             EDESTADDRREQ => Ok(DestinationAddressRequired),
             EMSGSIZE => Ok(MessageTooLong),
             EPROTONOSUPPORT => Ok(UnknownProtocol),
@@ -1416,14 +1342,11 @@ impl StandardErrno {
             EISCONN => Ok(SocketIsAlreadyConnected),
             ENOTCONN => Ok(SocketIsNotConnected),
             ETOOMANYREFS => Ok(TooManyReferences),
-            EPROCLIM => Ok(ProcessLimitExceeded),
             EUSERS => Ok(TooManyUsers),
             EDQUOT => Ok(DiskQuotaExceeded),
             ESTALE => Ok(StaleNfsFileHandle),
             ENOTSUP => Ok(NotSupported),
             ENOMEDIUM => Ok(NoMedium),
-            ENOSHARE => Ok(NoShare),
-            ECASECLASH => Ok(CaseClash),
             EILSEQ => Ok(IllegalSequence),
             EOVERFLOW => Ok(Overflow),
 
@@ -1479,7 +1402,6 @@ impl StandardErrno {
             NEG_ENOANO => Ok(NoAnodeNeg),
             NEG_EBADRQC => Ok(InvalidRequestCodeNeg),
             NEG_EBADSLT => Ok(InvalidSlotNeg),
-            NEG_EDEADLOCK => Ok(FileLockingDeadlockNeg),
             NEG_EBFONT => Ok(BadFontFileFormatNeg),
             NEG_ENOSTR => Ok(DeviceNotAStreamNeg),
             NEG_ENODATA => Ok(NoDataAvailableNeg),
@@ -1494,10 +1416,8 @@ impl StandardErrno {
             NEG_ECOMM => Ok(CommunicationErrorOnSendNeg),
             NEG_EPROTO => Ok(ProtocolErrorNeg),
             NEG_EMULTIHOP => Ok(MultihopAttemptedNeg),
-            NEG_ELBIN => Ok(InodeIsRemoteNeg),
-            NEG_EDOTDOT => Ok(CrossMountPointNeg),
+            NEG_EDOTDOT => Ok(RfsSpecificNeg),
             NEG_EBADMSG => Ok(TryingToReadUnreadableMessageNeg),
-            NEG_EFTYPE => Ok(InappropriateFileTypeOrFormatNeg),
             NEG_ENOTUNIQ => Ok(GivenLogNameNotUniqueNeg),
             NEG_EBADFD => Ok(FdInvalidForThisOperationNeg),
             NEG_EREMCHG => Ok(RemoteAddressChangedNeg),
@@ -1507,11 +1427,9 @@ impl StandardErrno {
             NEG_ELIBMAX => Ok(AttemptingToLinkInTooManyLibsNeg),
             NEG_ELIBEXEC => Ok(AttemptingToExecASharedLibraryNeg),
             NEG_ENOSYS => Ok(FunctionNotImplementedNeg),
-            NEG_ENMFILE => Ok(NoMoreFilesNeg),
             NEG_ENOTEMPTY => Ok(DirectoryNotEmptyNeg),
             NEG_ENAMETOOLONG => Ok(FileOrPathNameTooLongNeg),
             NEG_ELOOP => Ok(TooManySymbolicLinksNeg),
-            NEG_EOPNOTSUPP => Ok(OperationNotSupportedOnTransportEndpointNeg),
             NEG_EPFNOSUPPORT => Ok(ProtocolFamilyNotSupportedNeg),
             NEG_ECONNRESET => Ok(ConnectionResetByPeerNeg),
             NEG_ENOBUFS => Ok(NoBufferSpaceAvailableNeg),
@@ -1528,8 +1446,8 @@ impl StandardErrno {
             NEG_ETIMEDOUT => Ok(ConnectionTimedOutNeg),
             NEG_EHOSTDOWN => Ok(HostIsDownNeg),
             NEG_EHOSTUNREACH => Ok(HostIsUnreachableNeg),
-            NEG_EINPROGRESS => Ok(ConnectionAlreadyInProgressNeg),
-            NEG_EALREADY => Ok(SocketAlreadyConnectedNeg),
+            NEG_EINPROGRESS => Ok(InProgressNeg),
+            NEG_EALREADY => Ok(AlreadyInProgressNeg),
             NEG_EDESTADDRREQ => Ok(DestinationAddressRequiredNeg),
             NEG_EMSGSIZE => Ok(MessageTooLongNeg),
             NEG_EPROTONOSUPPORT => Ok(UnknownProtocolNeg),
@@ -1539,14 +1457,11 @@ impl StandardErrno {
             NEG_EISCONN => Ok(SocketIsAlreadyConnectedNeg),
             NEG_ENOTCONN => Ok(SocketIsNotConnectedNeg),
             NEG_ETOOMANYREFS => Ok(TooManyReferencesNeg),
-            NEG_EPROCLIM => Ok(ProcessLimitExceededNeg),
             NEG_EUSERS => Ok(TooManyUsersNeg),
             NEG_EDQUOT => Ok(DiskQuotaExceededNeg),
             NEG_ESTALE => Ok(StaleNfsFileHandleNeg),
             NEG_ENOTSUP => Ok(NotSupportedNeg),
             NEG_ENOMEDIUM => Ok(NoMediumNeg),
-            NEG_ENOSHARE => Ok(NoShareNeg),
-            NEG_ECASECLASH => Ok(CaseClashNeg),
             NEG_EILSEQ => Ok(IllegalSequenceNeg),
             NEG_EOVERFLOW => Ok(OverflowNeg),
             _ => Err(value),

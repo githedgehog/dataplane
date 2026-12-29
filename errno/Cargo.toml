@@ -11,4 +11,5 @@ test = false
 
 [dependencies]
 
+libc = { workspace = true }
 thiserror = { workspace = true }
