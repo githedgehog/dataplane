@@ -116,6 +116,19 @@ pub(crate) struct Worker {
     pending: WorkerSamples,
 }
 
+/// The production pipeline's ingredients along with the objects that must outlive the pipelines
+/// we build from them
+pub(crate) struct Production {
+    pub(crate) ingredients: super::PipelineIngredients,
+    /// We keep the collector alive because the workers' stats stage panics if nothing collects
+    /// what it sends.
+    _stats: stats::StatsCollector,
+    _rate_limits: (
+        rate_limit::RateLimitWriter<rate_limit::PeeringRules>,
+        rate_limit::RateLimitWriter<rate_limit::IngressRules>,
+    ),
+}
+
 /// A packet with a sample, in the state the report stage sees it
 #[derive(Debug, Clone)]
 pub(crate) struct Sampled {
@@ -345,6 +358,52 @@ impl Blueprint {
     /// Return the SYN proxy control.  The proxy is off unless a test turns it on.
     pub(crate) fn syn_proxy(&self) -> &SynProxyControl {
         &self.syn_proxy
+    }
+
+    /// Build the production pipeline's ingredients over this blueprint's tables
+    ///
+    /// Tests use this to check the pipeline the gateway builds.  The blueprint must have a routed
+    /// fabric.
+    pub(crate) fn production(&self) -> Production {
+        let underlay = self
+            .underlay
+            .as_ref()
+            .expect("the production pipeline needs a routed fabric");
+        let one = std::num::NonZeroUsize::MIN;
+        let rate_limits = rate_limit::RateLimitWriter::new(rate_limit::RateLimits::empty(), one);
+        let ingress = rate_limit::RateLimitWriter::new(rate_limit::RateLimits::empty(), one);
+        let (stats, stats_w, _) = stats::StatsCollector::new_with_store(
+            vpcmap::map::VpcMapWriter::<stats::VpcMapName>::new().get_reader(),
+            stats::VpcStatsStore::new(),
+        );
+        let ingredients = super::PipelineIngredients {
+            pdata: self.pipeline.clone(),
+            iftr_factory: underlay.interfaces.handle().factory(),
+            fibtr_factory: underlay.fibs.handle().factory(),
+            neigh_factory: underlay.neighbors.handle().factory(),
+            nattabler_factory: self.static_nat.handle().factory(),
+            natallocator_factory: self.masquerade.handle().factory(),
+            flow_filter_reader_factory: self.flow_filter.clone(),
+            aclfiltertablesr_factory: self.acl.clone(),
+            rate_limits: rate_limits.reader(),
+            ingress: ingress.reader(),
+            portfw_factory: self.portfw.handle().factory(),
+            stats_w,
+            pkt_stats: Arc::new(net::packet::PacketStats::new()),
+            flow_table: self.flow_table.clone(),
+            timers: flow_entry::flow_table::TimerRegistry::new(),
+            capture: capture::CaptureController::new(),
+            syn_proxy: self.syn_proxy.clone(),
+            arpnd_factory: arp::ArpSetup::new().nf_factory(),
+            flow_export: self.flow_export.clone(),
+            flow_export_status: self.flow_export_status.clone(),
+            flow_records: self.flow_records.clone(),
+        };
+        Production {
+            ingredients,
+            _stats: stats,
+            _rate_limits: (rate_limits, ingress),
+        }
     }
 
     pub(crate) fn worker(&self) -> Worker {

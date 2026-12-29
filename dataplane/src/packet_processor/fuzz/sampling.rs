@@ -5,13 +5,18 @@
 //! samples, with the flow filter and the SYN proxy in the pipeline around them.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 
 use config::external::flowexport::{
     Attribute, Direction, Exporter, PacketRecord, SflowExporter, ValidatedFlowExport,
     ValidatedSampler,
 };
+use config::external::overlay::acl::{
+    Acl, AclAction, AclPattern, AclProtoMatch, AclRule, AclScope,
+};
 use config::external::synproxy::SynProxyMode;
 use flow_export::{Backend, Plan, if_index};
+use lpm::prefix::PrefixPortsSet;
 use net::packet::test_utils::{build_test_tcp_ipv4_packet, build_test_udp_ipv4_packet};
 use sflow::{DiscardReason, Interface};
 
@@ -34,10 +39,16 @@ pub(super) fn sampler(from: Option<Vni>, to: Option<Vni>, rate: Option<u32>) -> 
 
 /// Create a plan with `samplers` for the VPCs in `vnis` that exports to a fixed collector
 pub(super) fn plan(samplers: Vec<ValidatedSampler>, vnis: &[Vni]) -> Plan {
+    let collector = "192.0.2.1:6343".parse().unwrap_or_else(|_| unreachable!());
+    plan_to(samplers, vnis, collector)
+}
+
+/// Create a plan with `samplers` for the VPCs in `vnis` that exports to `collector`
+fn plan_to(samplers: Vec<ValidatedSampler>, vnis: &[Vni], collector: SocketAddr) -> Plan {
     let exporter = Exporter::Sflow(SflowExporter {
         agent: "10.0.0.1".parse().unwrap_or_else(|_| unreachable!()),
         sub_agent_id: 0,
-        collectors: vec!["192.0.2.1:6343".parse().unwrap_or_else(|_| unreachable!())],
+        collectors: vec![collector],
     });
     Plan::new(
         &ValidatedFlowExport {
@@ -146,6 +157,189 @@ async fn a_syn_the_proxy_answers_went_to_the_gateway() {
         .map(|r| (r.sample.sampler, r.output, r.dst))
         .collect();
     assert_eq!(seen, [(0, Interface::Internal, Some(remote))]);
+}
+
+/// Check that the pipeline the gateway builds samples the packets the plan selects and that the
+/// exporter sends those samples to the collector
+///
+/// We send one packet the gateway delivers, one the ACL drops, and one the flow filter drops.  We
+/// then check the samples a collector parses and the counts in `show flow-export` and the
+/// metrics.
+#[tokio::test]
+#[dpdk::with_eal]
+#[allow(clippy::too_many_lines)] // one walk from configuration to collector
+async fn the_gateway_pipeline_exports_what_it_samples() {
+    use super::super::WorkerContext;
+    use clock::Duration;
+    use net::buffer::TestBufferPool;
+
+    // The ACL denies TCP from VPC-1 to VPC-2 and allows UDP
+    let acl = Acl::new(
+        AclAction::Allow,
+        vec![AclRule {
+            name: "no-tcp".to_owned(),
+            from: "VPC-1".to_owned(),
+            to: "VPC-2".to_owned(),
+            action: AclAction::Deny,
+            pattern: AclPattern {
+                src: PrefixPortsSet::new(),
+                dst: PrefixPortsSet::new(),
+                src_any_ports: Vec::new(),
+                dst_any_ports: Vec::new(),
+                proto: AclProtoMatch::tcp(),
+            },
+            scope: AclScope::Packet,
+            log: false,
+        }],
+    );
+    let fabric =
+        Fabric::routed(&super::routed::exposes(), Some(&acl)).expect("a valid configuration");
+    let (local, remote) = (vni_of(local()), vni_of(remote()));
+
+    let collector = std::net::UdpSocket::bind("127.0.0.1:0").expect("a collector socket");
+    collector
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let to = collector.local_addr().expect("the collector's address");
+    let stored = fabric.fleet().flow_export().store(plan_to(
+        vec![sampler(Some(local), None, Some(1))],
+        &[local, remote],
+        to,
+    ));
+    assert!(stored);
+
+    let blueprint = fabric.fleet().blueprint();
+    let production = blueprint.production();
+    let status = blueprint.flow_export_status().clone();
+    let factory = production
+        .ingredients
+        .factory::<TestBuffer, TestBufferPool>();
+    let mut worker = factory(WorkerContext::new(TestBufferPool));
+
+    let tunnelled = super::routed::tunnelled;
+    let burst = vec![
+        tunnelled(&build_test_udp_ipv4_packet("1.1.0.1", "3.3.3.1", 1234, 80)),
+        tunnelled(&build_test_tcp_ipv4_packet("1.1.0.1", "3.3.3.1", 1234, 80)),
+        tunnelled(&build_test_udp_ipv4_packet("9.9.9.9", "3.3.3.1", 1234, 80)),
+    ];
+    let out: Vec<_> = worker.pipeline.process(burst.into_iter()).collect();
+    let fates: Vec<_> = out.iter().map(Packet::get_done).collect();
+    assert_eq!(
+        fates,
+        [
+            Some(DoneReason::Delivered),
+            Some(DoneReason::AclDropped),
+            Some(DoneReason::Filtered)
+        ]
+    );
+
+    // Start the exporter thread the same way the gateway does and feed it the worker's samples
+    let (queue, records) = flow_export::queue(16);
+    let plans = fabric.fleet().flow_export().reader();
+    let exporter = flow_export::spawn(records, plans, status.clone()).expect("an exporter thread");
+    for record in fabric.fleet().flow_records() {
+        queue.send(record).expect("the exporter is running");
+    }
+    let mut datagram = [0u8; 2048];
+    let len = collector.recv(&mut datagram).expect("a datagram in time");
+    let parsed = sflow_parser::parse_datagram(&datagram[..len]).expect("a datagram that parses");
+    drop(queue);
+    exporter.join().expect("the exporter ends with its queue");
+    let samples: Vec<_> = parsed
+        .samples
+        .iter()
+        .map(|record| match &record.sample_data {
+            sflow_parser::SampleData::FlowSampleExpanded(sample) => sample,
+            other => panic!("not an expanded flow sample: {other:?}"),
+        })
+        .collect();
+
+    let (ifindex, acl) = (0, 1);
+    let seen: Vec<_> = samples
+        .iter()
+        .map(|s| {
+            (
+                s.sequence_number,
+                (s.source_id.source_id_type, s.source_id.source_id_index),
+                s.sample_pool,
+                (s.input.format, s.input.value),
+                (s.output.format, s.output.value),
+            )
+        })
+        .collect();
+    let at = |vni| (0, if_index(vni));
+    assert_eq!(
+        seen,
+        [
+            (1, at(local), 1, at(local), (ifindex, if_index(remote))),
+            (2, at(local), 2, at(local), (acl, DiscardReason::Acl.code())),
+            (3, at(local), 3, at(local), (acl, DiscardReason::Acl.code())),
+        ]
+    );
+
+    // Each sample holds the frame as it arrived from its VPC.  That is after decapsulation and
+    // before NAT.
+    for (sample, source) in samples.iter().zip(["1.1.0.1", "1.1.0.1", "9.9.9.9"]) {
+        let sflow_parser::models::FlowData::SampledHeader(header) =
+            &sample.flow_records[0].flow_data
+        else {
+            panic!("the first record is not the sampled header: {sample:?}");
+        };
+        let source: std::net::Ipv4Addr = source.parse().unwrap();
+        assert_eq!(&header.header[14 + 12..14 + 16], &source.octets());
+    }
+    // Every packet reports its source VPC
+    for sample in &samples {
+        let ingress = sample.flow_records.iter().find_map(|r| match &r.flow_data {
+            sflow_parser::models::FlowData::ExtendedVniIngress(i) => Some(i.vni),
+            _ => None,
+        });
+        assert_eq!(ingress, Some(local.as_u32()));
+    }
+    // Only the packets a peering admitted report a destination VPC
+    let egress: Vec<_> = samples
+        .iter()
+        .map(|s| {
+            s.flow_records.iter().find_map(|r| match &r.flow_data {
+                sflow_parser::models::FlowData::ExtendedVniEgress(e) => Some(e.vni),
+                _ => None,
+            })
+        })
+        .collect();
+    let remote_vni = Some(remote.as_u32());
+    assert_eq!(egress, [remote_vni, remote_vni, None]);
+
+    let cli = flow_export::FlowExportCli {
+        plans: fabric.fleet().flow_export().reader(),
+        status: status.clone(),
+    };
+    let shown = cli.provide();
+    for line in [
+        format!("{:>10} {:>16} {:>12} {:>12}", local.as_u32(), 3, 3, 0),
+        "exported 3 samples in 1 datagrams; 0 send errors; dropped 0 stale and 0 too large \
+         samples"
+            .to_owned(),
+    ] {
+        assert!(shown.lines().any(|l| l == line), "no {line:?} in:\n{shown}");
+    }
+
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let scrape = recorder.handle();
+    let _recording = metrics::set_default_local_recorder(&recorder);
+    status.publish_metrics();
+    let rendered = scrape.render();
+    let vni = local.as_u32();
+    for line in [
+        format!("flow_export_packets_total{{vni=\"{vni}\"}} 3"),
+        format!("flow_export_samples_total{{vni=\"{vni}\"}} 3"),
+        format!("flow_export_lost_samples_total{{vni=\"{vni}\"}} 0"),
+        "flow_export_datagrams_total 1".to_owned(),
+    ] {
+        assert!(
+            rendered.lines().any(|l| l == line),
+            "no {line} in:\n{rendered}"
+        );
+    }
 }
 
 mod generated {

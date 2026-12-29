@@ -1388,6 +1388,7 @@ dependencies = [
  "pyroscope",
  "rtnetlink",
  "serde",
+ "sflow-parser",
  "strum",
  "thiserror 2.0.27",
  "tokio",
