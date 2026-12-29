@@ -11,6 +11,7 @@ pub mod bgp;
 pub mod communities;
 pub mod device;
 pub mod expose;
+pub mod flowexport;
 pub mod gateway_config;
 pub mod gwgroups;
 pub mod ingress;
