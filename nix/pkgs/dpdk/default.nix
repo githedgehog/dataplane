@@ -51,6 +51,11 @@ stdenv.mkDerivation {
     # Check MSI-X capacity before allocating eventfds: some PMDs ignore later enable failures,
     # preventing callers from detecting unusable interrupts and falling back to polling.
     ./patches/vfio-msix-vector-capacity.patch
+    # Order the updates of a ring's tail when several threads enqueue or dequeue at once. Each waits
+    # for the one before it with a relaxed load, so whoever then sees the tail synchronizes with the
+    # last of them alone. The hardware we run on orders the rest anyway, but the C11 memory model
+    # does not, and ThreadSanitizer reports it for the ring behind every mbuf pool.
+    ./patches/ring-tail-acquire.patch
   ];
 
   postPatch = ''
