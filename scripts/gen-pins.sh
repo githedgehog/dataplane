@@ -63,6 +63,11 @@ npins add github --name frr-dp githedgehog frr --branch hh-master-10.7.1 # float
 # supports libyang >= 6.
 npins add github CESNET libyang --upper-bound 4 # floats within 3.x on pin bump
 
+# QEMU before 11.2.0 can hang the receive queues of its emulated igb and e1000e, and nixpkgs is still on 11.1.
+# The release tarball, not a git tag: it bundles the subprojects that the build needs.
+# TODO: remove this pin (and the qemu_test override in nix/overlays/dataplane-dev.nix) once nixpkgs has 11.2.0.
+npins add url --name qemu https://download.qemu.org/qemu-11.2.0.tar.xz --frozen
+
 npins add github githedgehog frr-agent --branch master # floats with branch on pin bump
 npins add github githedgehog dplane-rpc --branch hh-master-10.7 # floats with branch on pin bump
 npins add github githedgehog dplane-plugin --branch pr/daniel-noland/addr-install-no-hold # floats with branch on pin bump
