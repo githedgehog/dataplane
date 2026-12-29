@@ -13,6 +13,30 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
+
+/// A batch lookup got a different number of keys and output slots
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("batch size mismatch: {keys} keys but {out} output slots")]
+pub struct LengthMismatch {
+    pub keys: usize,
+    pub out: usize,
+}
+
+impl LengthMismatch {
+    /// Check that a batch of `keys` keys has as many output slots
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `keys` and `out` differ.
+    pub fn check(keys: usize, out: usize) -> Result<(), Self> {
+        if keys == out {
+            Ok(())
+        } else {
+            Err(LengthMismatch { keys, out })
+        }
+    }
+}
+
 pub trait Projection<T> {
     fn project(self) -> T;
 }
@@ -22,7 +46,34 @@ impl<K> Projection<Option<K>> for Option<K> {
     }
 }
 pub trait Lookup<K, A> {
+    /// The reasons a batch lookup can fail.  Backends that can only fail because of the lengths of
+    /// the slices use [`LengthMismatch`].
+    type BatchError: std::error::Error + From<LengthMismatch>;
+
     fn lookup(&self, key: &K) -> Option<&A>;
+
+    /// Look up each key in `keys` and write its action to the same position in `out`.  A batch can
+    /// have any number of keys.
+    ///
+    /// This looks the keys up one at a time.  Backends that can look up many keys at once override
+    /// it and split the batch into whatever sizes they need.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `keys` and `out` have different lengths, or if the backend fails.  The
+    /// contents of `out` are unspecified after an error.
+    fn lookup_batch<'a>(
+        &'a self,
+        keys: &[K],
+        out: &mut [Option<&'a A>],
+    ) -> Result<(), Self::BatchError> {
+        LengthMismatch::check(keys.len(), out.len())?;
+        for (key, slot) in keys.iter().zip(out) {
+            *slot = self.lookup(key);
+        }
+        Ok(())
+    }
+
     fn classify<S>(&self, source: S) -> Option<&A>
     where
         S: Projection<K>,
@@ -38,12 +89,16 @@ pub trait Lookup<K, A> {
 }
 
 impl<K: Ord, V> Lookup<K, V> for BTreeMap<K, V> {
+    type BatchError = LengthMismatch;
+
     fn lookup(&self, key: &K) -> Option<&V> {
         BTreeMap::get(self, key)
     }
 }
 
 impl<K: Eq + Hash, V, S: std::hash::BuildHasher> Lookup<K, V> for HashMap<K, V, S> {
+    type BatchError = LengthMismatch;
+
     fn lookup(&self, key: &K) -> Option<&V> {
         HashMap::get(self, key)
     }
@@ -51,6 +106,8 @@ impl<K: Eq + Hash, V, S: std::hash::BuildHasher> Lookup<K, V> for HashMap<K, V, 
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     struct Pkt {
@@ -173,6 +230,18 @@ mod tests {
         let built: Option<(u32, u32)> = Some((10, 20));
         assert_eq!(table.classify_opt(built), Some(&Action::Drop));
         assert_eq!(table.classify_opt(None::<(u32, u32)>), None);
+    }
+
+    #[test]
+    fn the_default_batch_agrees_with_single_lookups() {
+        let table: BTreeMap<u32, u32> = [(1, 10), (3, 30)].into();
+        let mut out = [None; 4];
+        table.lookup_batch(&[3, 2, 1, 3], &mut out).unwrap();
+        assert_eq!(out, [Some(&30), None, Some(&10), Some(&30)]);
+        assert_eq!(
+            table.lookup_batch(&[1], &mut out),
+            Err(LengthMismatch { keys: 1, out: 4 })
+        );
     }
 
     #[test]

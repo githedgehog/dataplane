@@ -1877,6 +1877,9 @@ dependencies = [
 [[package]]
 name = "dataplane-lookup"
 version = "0.42.0"
+dependencies = [
+ "thiserror 2.0.27",
+]
 
 [[package]]
 name = "dataplane-lpm"

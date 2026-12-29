@@ -3,7 +3,7 @@
 
 use core::marker::PhantomData;
 
-use lookup::Lookup;
+use lookup::{LengthMismatch, Lookup};
 use match_action::{FieldPredicate, FieldSpec, MatchKey};
 const MAX_KEY_BYTES: usize = 256;
 #[derive(Clone, Debug)]
@@ -91,6 +91,8 @@ impl<K: MatchKey, A> ReferenceTable<K, A> {
 }
 
 impl<K: MatchKey, A> Lookup<K, A> for ReferenceTable<K, A> {
+    type BatchError = LengthMismatch;
+
     fn lookup(&self, key: &K) -> Option<&A> {
         let buf = Self::pack(key)?;
         let specs = K::field_specs();

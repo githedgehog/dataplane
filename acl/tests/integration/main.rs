@@ -13,3 +13,4 @@ mod metadata_projection;
 mod net_field_types;
 mod property_dyn_shape;
 mod property_predicate;
+mod table_batch;
