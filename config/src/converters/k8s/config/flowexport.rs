@@ -422,6 +422,32 @@ samplers:
         assert_eq!(export.samplers[0].annotate, reference.samplers[0].annotate);
     }
 
+    /// Check that the YAML quick start in `docs/flow-export.md` matches its first JSON example
+    #[test]
+    fn the_quick_start_is_the_first_example() {
+        let quick_start = "\
+version: 0
+exporters:
+  noc:
+    sflow:
+      # The agent address defaults to the gateway's protocolIP, the port to 6343.
+      collectors:
+        - address: 172.30.1.10
+samplers:
+  # First match wins: put specific samplers before general ones.
+  - direction: ingress     # as received, before NAT
+    from: internet
+    sampling:
+      - uniform: { rate: 1000 }
+    annotate: [dstVpc]
+    exporters: [noc]
+";
+        assert_eq!(
+            converted(quick_start).unwrap(),
+            converted(DOC_EXAMPLES[0]).unwrap()
+        );
+    }
+
     /// Check that we return empty settings if there is no annotation
     #[test]
     fn absent_is_empty() {

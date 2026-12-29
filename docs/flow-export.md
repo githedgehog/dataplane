@@ -3,18 +3,53 @@ SPDX-License-Identifier: Apache-2.0
 Copyright Open Network Fabric Authors
 -->
 
-# Flow export (experimental, design)
+# Flow export (experimental)
 
 > [!WARNING]
-> This is a design proposal for a `gateway.alpha.githedgehog.com/flow-export` annotation.
-> The annotation is an experiment and is not a committed API.
+> The `gateway.alpha.githedgehog.com/flow-export` annotation is an experiment and is not a committed API.
 > We may change its format or behavior, or remove it.
-> We reserve parts of the schema for later and reject them today (see [What v0 accepts]).
+> This page describes the whole design.
+> v0 implements only part of it and rejects the rest (see [What v0 accepts]).
 
 The gateway samples the packets it forwards and sends the samples to collectors.
 We label each sample with the VPCs its packet belongs to.
 The first use case is sFlow for the traffic arriving at the gateway.
-We label each of those samples with its **destination VPC**, because the packet as we receive it does not show it.
+We label each of those samples with its **destination VPC** if we know it, because the packet as we receive it does not
+show it.
+
+## Quick start
+
+You configure flow export by annotating the `Gateway` with a JSON or YAML document.
+YAML lets you add comments.
+The example below samples 1 in 1000 packets arriving from the VPC `internet` and sends the samples to an sFlow
+collector.
+We label each sample with the VPC its packet is going to, if we know it.
+
+```yaml
+apiVersion: gateway.githedgehog.com/v1alpha1
+kind: Gateway
+metadata:
+  annotations:
+    gateway.alpha.githedgehog.com/flow-export: |
+      version: 0
+      exporters:
+        noc:
+          sflow:
+            # The agent address defaults to the gateway's protocolIP, the port to 6343.
+            collectors:
+              - address: 172.30.1.10
+      samplers:
+        # First match wins: put specific samplers before general ones.
+        - direction: ingress     # as received, before NAT
+          from: internet
+          sampling:
+            - uniform: { rate: 1000 }
+          annotate: [dstVpc]
+          exporters: [noc]
+```
+
+You can then run `show flow-export` on the gateway's CLI to see what the gateway samples and what it has exported
+(see [Watching it work]).
 
 ## Design
 
@@ -59,8 +94,12 @@ to estimate traffic volumes.
 A sampler with an empty `sampling` list still matches packets but samples none of them, so you can use it to exclude
 traffic from the samplers that come after it.
 
-A sampler with `to` can only match once we know the destination VPC.
-If we drop a packet before that, for example by the ingress policy, it matches only samplers without `to`.
+We know a packet's destination VPC once a peering admits the packet.
+Some packets have no destination VPC.
+These are the packets the gateway denies (by the ingress policy, or because no peering lets their source reach the
+destination), and the packets of a flow that is no longer active or that became stale after a configuration change.
+These packets belong only to their source VPC, and they match only samplers without `to`.
+A sampler with `to` matches only packets where we know the destination VPC.
 
 ### Sampling strategies
 
@@ -122,8 +161,13 @@ attribute.
 | `samplers[].annotate`                  | Attributes to attach to each sample                                          | `[]`                     |
 | `samplers[].exporters`                 | Exporter names; at least one unless `sampling` is empty                      | required                 |
 
+The annotation's value is a JSON or YAML document.
+If the value is valid JSON, we always read it as JSON.
 `record` defaults to `{ "packet": {} }`.
+`headerBytes` must be from 64 to 256.
 We reject unknown fields, unknown versions, unknown VPC names and unknown exporter names.
+Two sFlow exporters that send to the same collector need different agent addresses or sub-agent IDs.
+Otherwise the collector would see two sequences of datagrams from the same agent.
 
 ### Attributes
 
@@ -136,8 +180,7 @@ We reject unknown fields, unknown versions, unknown VPC names and unknown export
 In sFlow, we represent each VPC as a logical interface, so collectors that report by input and output interface show
 VPCs without knowing anything about Hedgehog.
 The VNI records also give the VPC identity explicitly.
-If the gateway drops a sampled packet before we know its destination VPC, we use the sFlow "discarded" output format
-with a reason.
+If the gateway drops a sampled packet, we use the sFlow "discarded" output format with a reason.
 
 `nat` gives the packet's addresses and ports on the other side of its translation so that a sample has both sides.
 A sample at `ingress` shows the packet before NAT, and `nat` adds what the packet becomes after NAT.
@@ -167,6 +210,98 @@ v0 accepts only the following:
 - `record`: `packet` with `header: "inner"` only
 - `annotate`: `dstVpc` only
 
+For now, each sampler can have at most one strategy.
+
+## sFlow, as v0 sends it
+
+The gateway sends sFlow version 5 datagrams that contain expanded flow samples.
+
+- **Each source VPC is a data source** and also a logical interface, with ifIndex 2^24 + the VPC's VNI.
+  The offset keeps VPC indices apart from physical port indices in case we export physical ports too.
+  It also makes the indices too large for the compact encoding, which is why we send expanded samples.
+  Each data source has its own sample sequence numbers, sample pool and drop count, which we total across the
+  gateway's workers.
+  These keep counting across configuration changes for as long as some sampler covers the VPC.
+- **Input interface**: always the source VPC's ifIndex, since the source VPC is also the data source.
+  Every sample also has the source VPC's VNI in an `extended_vni_ingress` record, with no attribute to ask for it.
+- **Output interface** with `dstVpc`: the destination VPC's ifIndex if the gateway forwarded the packet to it.
+  If the gateway dropped the packet, the output is "discarded" with a reason (ACL for policy drops, rate limit, TTL
+  exceeded, unreachable for routing failures, no buffer space for resource exhaustion, and unknown for the rest).
+  The output is "internal" for packets addressed to the gateway and for packets the gateway answers directly, such as
+  a SYN that the SYN proxy answers.
+  Whenever we know the destination VPC (see [Samplers are an ordered, first-match list]), we put its VNI in an
+  `extended_vni_egress` record, whether or not the gateway dropped the packet.
+  For a packet the gateway answers, the destination VPC is the VPC the packet was addressed to.
+  Without `dstVpc`, the output interface is unknown for packets the gateway forwarded.
+  Dropped packets are still "discarded", and packets the gateway answers or that are addressed to it are still
+  "internal".
+- **Sampled header**: the decapsulated Ethernet frame as the source VPC sent it, up to `headerBytes` bytes.
+  The frame length includes the 4 bytes of the frame check sequence as sFlow requires, and the "stripped" field says
+  so.
+- **Sampling**: each worker draws random 1-in-`rate` skip counts with mean `rate`, separately for each sampler and
+  source VPC.
+  The sample pool counts every packet that a sampler with a rate looked at, whether we sampled it or not.
+  If we lose a sample before export because there is no free buffer or no room in a queue, we count it in the drops of
+  its data source, and its packet stays in the pool.
+- **Datagrams** hold up to 1400 bytes, which leaves room for the IP and UDP headers in a 1500-byte MTU.
+  We send each datagram at most one second after we add its first sample.
+  Each exporter has its own datagram sequence and sends each datagram to each of its collectors.
+  The sequence continues across configuration changes as long as the exporter keeps its name, agent address and
+  sub-agent ID, even if its collectors change.
+- **Collectors**: we reach them through the gateway host's routing, from a source address the host chooses.
+  They have to be on a network the host itself can reach, such as the management network.
+  We never send samples through a VPC.
+  The agent address in the datagrams is the one you configure, which defaults to the gateway's protocolIP.
+
+## Watching it work
+
+`show flow-export` on the gateway's CLI shows the exporters and samplers as the gateway applied them.
+It then shows what the gateway did for each source VPC.
+
+```text
+exporter noc: sFlow, agent 10.0.0.1 sub-agent 0, to 172.30.1.10:6343
+sampler 0: from VNI 3000 to any VPC, 1 in 1000, 128 header bytes, with the destination VPC, to noc
+
+source VNI          packets      samples         lost
+      3000          1250000         1250            0
+
+exported 1250 samples in 32 datagrams; 0 send errors; dropped 0 stale and 0 too large samples
+```
+
+We count a sample as exported when we add it to a datagram, once for each exporter, even if sending that datagram
+then fails.
+
+The `/metrics` endpoint has the same counts, except for the number of exported samples.
+
+| Metric                                      | Counts                                                                                           |
+|---------------------------------------------|--------------------------------------------------------------------------------------------------|
+| `flow_export_packets_total{vni}`            | Packets a sampler with a rate considered, sampled or not, by source VNI                          |
+| `flow_export_samples_total{vni}`            | Packets selected for a sample, by source VNI                                                     |
+| `flow_export_lost_samples_total{vni}`       | Samples lost before the exporter's queue, by source VNI                                          |
+| `flow_export_failed_lookups_total`          | Packets we could not match against the samplers because of an internal error, normally 0         |
+| `flow_export_datagrams_total`               | Datagrams sent, once per collector                                                               |
+| `flow_export_send_errors_total`             | Datagrams that could not be sent                                                                 |
+| `flow_export_dropped_samples_total{reason}` | Samples the exporter dropped: `stale`, of a VPC or exporter no longer configured, or `too_large` |
+
+The workers count packets, samples and lost samples directly, so the counts stay correct even when the exporter is
+stuck or gone.
+They also stay current for a VPC that we rarely sample.
+Losing a sample never loses the packet, because the gateway forwards a packet whether or not we send its sample.
+
+## Limitations
+
+- **We do not sample packets dropped in the NIC.** When the NIC enforces the ingress policy or rate limits, the
+  software never sees the packets the NIC drops, so the samples undercount them.
+  The sample pools do not count them either.
+- **Some samples differ from the packet the source VPC sent.** An ingress policy that changes a packet's DSCP does so
+  before we sample it, so the sample shows the new DSCP.
+  We also translate ICMP errors for flows with NAT before we sample them, so their samples show the addresses after
+  NAT, both in the outer header and in the packet the error quotes.
+- If a configuration stops sampling a VPC and a later configuration samples it again, the VPC's data source starts
+  over and its sequence numbers restart from 1.
+- We identify VPCs by VNI in the samples and in `show flow-export`.
+  Collectors that want VPC names need a mapping from VNI to name.
+
 ## Examples
 
 In every example, `ingress` samplers capture packets as we receive them, **before NAT**, and `egress` samplers capture
@@ -175,7 +310,8 @@ The addresses in a sample are the ones at its capture point, regardless of the a
 
 ### Destination VPC of internet traffic
 
-This samples 1 in 1000 packets arriving from `internet` and labels each sample with the VPC its packet is going to.
+This samples 1 in 1000 packets arriving from `internet` and labels each sample with the VPC its packet is going to, if
+we know it.
 
 ```yaml
 apiVersion: gateway.githedgehog.com/v1alpha1
@@ -252,7 +388,7 @@ NOC collector and a security collector.
 
 ### Both directions of internet traffic, as the internet sees them
 
-This samples traffic from `internet` to every VPC and labels it with the VPC it is going to.
+This samples traffic from `internet` to every VPC and labels it with the VPC it is going to, if we know it.
 It also samples traffic from every VPC to `internet` and labels it with the VPC it came from.
 Both samplers show the addresses that `internet` sees.
 This example needs `egress`, `srcVpc` and `nat`, which v0 does not accept yet.
@@ -326,23 +462,23 @@ only), a `newFlow` sampling strategy, and a `match` on addresses and ports that 
 
 ## Open questions
 
-- **Reaching collectors**: should we reach collectors only through the host's routing (management or underlay
-  network), or also inside a VPC?
-  Reaching them inside a VPC would add a `vpc` field to collectors.
-- **VPC ifIndex**: using the VNI is simplest, and it fits under sFlow's 2^30 limit.
-  But it would collide with physical ports if we export those later, and an offset avoids that.
-- **sFlow data sources**: when samplers with different rates cover the same VPC, which data source does a sample
-  belong to (the sampled VPC, or one per sampler)?
+- **Reaching collectors inside a VPC**: v0 reaches collectors through the host's routing.
+  To reach a collector inside a VPC, we would add a `vpc` field to collectors.
+- **sFlow data sources** when samplers with different rates cover the same source VPC: v0 keeps one data source per
+  source VPC, so the samples of one data source can have different rates, which sFlow allows.
+  If collectors have trouble with that, the alternative is a data source per sampler.
 - **sFlow NAT records at egress**: `extended_nat` and `extended_nat_port` say they hold the translated addresses and
   ports, but an egress header is already translated.
   If we put the original addresses there at egress, we follow the intent of the records, which is to give the other
   side of the translation.
   Collectors may assume something else, though.
   We should check what collectors do before we decide, or use an enterprise record instead.
-- **Packets dropped in the NIC**: if the NIC enforces the ingress policy or rate limits, the software never sees the
-  packets the NIC drops.
-  Ingress samples then undercount those packets unless the NIC samples too.
+- **Packets dropped in the NIC**: see [Limitations].
+  The NIC could select the samples itself and pass only those packets to software.
 
 [What v0 accepts]: #what-v0-accepts
+[Watching it work]: #watching-it-work
+[Limitations]: #limitations
+[Samplers are an ordered, first-match list]: #samplers-are-an-ordered-first-match-list
 [Attributes]: #attributes
 [Open questions]: #open-questions
