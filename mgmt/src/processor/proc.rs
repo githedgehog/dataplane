@@ -10,12 +10,13 @@ use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
+use flow_export::{FlowExportWriter, Plan};
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 
-use config::external::overlay::vpc::ValidatedVpcTable;
+use config::external::overlay::vpc::{ValidatedVpc, ValidatedVpcTable};
 use config::internal::device::tracecfg::TracingConfig;
 use config::internal::status::{
     DataplaneStatus, FrrStatus, PortsSnapshot, VpcCounters, VpcPeeringCounters, VpcStatus,
@@ -117,6 +118,9 @@ pub struct ConfigProcessorParams {
 
     // writer for port forwarding table
     pub portfw_w: PortFwTableWriter,
+
+    /// Writer that publishes the flow export plan to the workers and the exporter
+    pub flow_export: FlowExportWriter,
 
     // store for vpc stats
     pub vpc_stats_store: Arc<VpcStatsStore>,
@@ -608,6 +612,37 @@ fn apply_rate_limit_config(
     Ok(())
 }
 
+/// Publish the flow export plan for the VPCs in `config`.  The plan says what we sample and where
+/// we send the samples.
+fn apply_flow_export_config(
+    config: &ValidatedGwConfig,
+    flow_export: &FlowExportWriter,
+) -> ConfigResult {
+    let vnis = config
+        .external()
+        .overlay()
+        .vpc_table()
+        .values()
+        .map(ValidatedVpc::vni);
+    let plan = Plan::new(config.external().flow_export(), vnis, Backend::Dpdk)
+        .map_err(|e| ConfigError::FailureApply(e.to_string()))?;
+    let (inert, samplers, exporters) = (
+        plan.is_inert(),
+        plan.samplers().len(),
+        plan.exporters().len(),
+    );
+    if !flow_export.store(plan) {
+        debug!("Flow export is unchanged");
+        return Ok(());
+    }
+    if inert {
+        info!("flow export: sampling nothing");
+    } else {
+        info!("flow export: sampling for {samplers} samplers, to {exporters} exporters");
+    }
+    Ok(())
+}
+
 fn apply_ingress_config(
     overlay: &ValidatedOverlay,
     ingress: &RateLimitWriter<IngressRules>,
@@ -821,6 +856,9 @@ impl ConfigProcessor {
 
         /* apply the ingress policy */
         apply_ingress_config(overlay, ingress)?;
+
+        /* apply flow export */
+        apply_flow_export_config(&config, &self.proc_params.flow_export)?;
 
         /* apply static NAT config */
         apply_static_nat_config(overlay.vpc_table(), nattablesw)?;

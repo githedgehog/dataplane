@@ -36,6 +36,7 @@ dpdk = { workspace = true }
 errno = { workspace = true }
 ethtool2 = { workspace = true }
 flow-entry = { workspace = true }
+flow-export = { workspace = true }
 flow-filter = { workspace = true }
 futures = { workspace = true }
 hardware = { workspace = true }

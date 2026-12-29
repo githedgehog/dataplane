@@ -280,6 +280,32 @@ fn netns_runtime(
     Ok(runtime)
 }
 
+/// Start the flow exporter thread from the host runtime `host`.
+///
+/// The collectors are on the host's management network, so the exporter has to open its sockets in
+/// the host namespace.  Its thread inherits the namespace of the thread that starts it, which is
+/// why we do not start it from the caller's.
+///
+/// If we cannot start the thread, we log it and the workers count every sample as lost.
+fn start_flow_export(
+    host: &tokio::runtime::Handle,
+    records: concurrency::sync::mpsc::Receiver<flow_export::Record>,
+    plans: flow_export::FlowExportReader,
+) -> Option<std::thread::JoinHandle<()>> {
+    let spawn = move || flow_export::spawn(records, plans);
+    match host.block_on(host.spawn_blocking(spawn)) {
+        Ok(Ok(exporter)) => Some(exporter),
+        Ok(Err(e)) => {
+            error!("cannot start the flow exporter, flow export will lose every sample: {e}");
+            None
+        }
+        Err(e) => {
+            error!("flow exporter startup task failed, flow export will lose every sample: {e}");
+            None
+        }
+    }
+}
+
 fn start_bmp(
     mgmt: &lifecycle::Subsystem,
     mgmt_handle: &tokio::runtime::Handle,
@@ -945,6 +971,13 @@ pub fn main() {
         },
     );
 
+    // The thread ends when the workers do, so we don't have to join it
+    let _exporter = start_flow_export(
+        &host_handle,
+        setup.flow_export_records,
+        setup.flow_export.reader(),
+    );
+
     let ingredients = setup.pipeline;
     let pipeline_data = ingredients.data();
 
@@ -1107,6 +1140,7 @@ pub fn main() {
                     rate_limits: setup.rate_limits,
                     ingress: setup.ingress,
                     portfw_w: setup.portfw_w,
+                    flow_export: setup.flow_export,
                     vpc_stats_store: setup.vpc_stats_store,
                     dp_status_r: dp_status.clone(),
                     bmp_options: bmp_client_opts,
@@ -1335,8 +1369,9 @@ mod probe_tests {
 
 #[cfg(test)]
 mod test {
-    use super::host_runtime;
+    use super::{host_runtime, start_flow_export};
     use caps::Capability;
+    use clock::Duration;
     use fixin::wrap;
     use hardware::netns::NetworkNamespace;
     use test_utils::with_caps;
@@ -1416,5 +1451,50 @@ mod test {
         let runtime = host_runtime(&ours).expect("entering the namespace we are in should succeed");
         let observed = runtime.block_on(runtime.spawn(async { here() })).unwrap();
         assert_eq!(observed, here());
+    }
+
+    /// Check that the exporter's thread, and so its sockets, are in the host namespace even though
+    /// we start it from another one
+    #[n_vm::test]
+    #[wrap(with_caps([Capability::CAP_SYS_ADMIN]))]
+    fn the_flow_exporter_runs_in_the_host_namespace() {
+        let host = NetworkNamespace::create().expect("should be able to make a namespace");
+        let runtime = host_runtime(&host).expect("the host runtime should build and verify");
+        let expected = runtime
+            .block_on(runtime.spawn(async { here() }))
+            .expect("the task should run");
+        assert_ne!(expected, here());
+
+        let (queue, records) = flow_export::queue(1);
+        let exporter = start_flow_export(
+            runtime.handle(),
+            records,
+            flow_export::FlowExportWriter::default().reader(),
+        )
+        .expect("the exporter should start");
+
+        // A thread sets its own name as it starts, so it may take a moment to show up
+        let namespace = || {
+            std::fs::read_dir("/proc/self/task")
+                .expect("our threads should be listed")
+                .filter_map(|task| Some(task.ok()?.path()))
+                .find(|task| {
+                    std::fs::read_to_string(task.join("comm"))
+                        .is_ok_and(|name| name.trim_end() == "flow-export")
+                })
+                .and_then(|task| std::fs::read_link(task.join("ns/net")).ok())
+        };
+        let deadline = clock::deadline(Duration::from_secs(5));
+        let observed = loop {
+            if let Some(observed) = namespace() {
+                break observed.display().to_string();
+            }
+            assert!(clock::now() < deadline, "no flow-export thread");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(observed, expected);
+
+        drop(queue);
+        exporter.join().expect("the exporter ends with its queue");
     }
 }

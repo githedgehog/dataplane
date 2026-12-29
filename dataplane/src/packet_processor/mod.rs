@@ -14,6 +14,7 @@ use concurrency::sync::Arc;
 
 use acl_filter::{AclFilter, AclFilterContextReaderFactory, AclFilterContextWriter};
 use flow_entry::flow_table::{FlowLookup, FlowTable, FlowTableSummary};
+use flow_export::{FlowExportReader, FlowExportWriter, ReportStage, SampleStage, WorkerSamples};
 use flow_filter::{FlowFilter, FlowFilterContextReaderFactory, FlowFilterContextWriter};
 use rate_limit::{
     IngressRules, PeeringRules, RateLimitReader, RateLimitWriter, RateLimiter, RateLimits,
@@ -57,6 +58,11 @@ pub(crate) struct InternalSetup {
     pub aclfiltertablesw: AclFilterContextWriter,
     pub rate_limits: RateLimitWriter<PeeringRules>,
     pub ingress: RateLimitWriter<IngressRules>,
+    /// The handle management uses to publish which traffic flow export samples and where the
+    /// samples go
+    pub flow_export: FlowExportWriter,
+    /// The workers' samples, for the exporter thread
+    pub flow_export_records: concurrency::sync::mpsc::Receiver<flow_export::Record>,
     pub stats: StatsCollector,
     pub vpc_stats_store: Arc<VpcStatsStore>,
     pub portfw_w: PortFwTableWriter,
@@ -92,6 +98,9 @@ pub(crate) struct PipelineIngredients {
     capture: CaptureController,
     syn_proxy: SynProxyControl,
     arpnd_factory: ArpNfFactory,
+    flow_export: FlowExportReader,
+    /// The queue workers use to send their samples to the exporter
+    flow_records: concurrency::sync::mpsc::SyncSender<flow_export::Record>,
 }
 
 /// The VTEPs software decapsulates VXLAN for: each VNI's FIB's.
@@ -150,7 +159,11 @@ impl PipelineIngredients {
     }
 
     /// The OVERLAY pipeline to process VPC traffic
-    fn overlay_pipeline<'nf, Buf>(&self, flows: &WorkerFlowTable) -> DynPipeline<'nf, Buf>
+    fn overlay_pipeline<'nf, Buf>(
+        &self,
+        flows: &WorkerFlowTable,
+        samples: &WorkerSamples,
+    ) -> DynPipeline<'nf, Buf>
     where
         Buf: Rebuffer + DeepCopy + 'nf,
     {
@@ -177,6 +190,7 @@ impl PipelineIngredients {
         let flow_lookup = FlowLookup::new("flow-lookup", self.flow_table.clone());
         let cookie_checker = SynCookieChecker::new("syn-cookie-checker", self.syn_proxy.clone());
         let syn_proxy = SynProxy::new("syn-proxy", self.syn_proxy.clone());
+        let flow_sample = SampleStage::new(self.flow_export.clone(), samples.clone());
 
         // Build pipeline for overlay packet processing.
         // Flows expire on the worker's timer wheel, which the worker
@@ -188,6 +202,12 @@ impl PipelineIngredients {
             .add_stage(icmp_error_handler)
             .add_stage(flow_lookup)
             .add_stage(flow_filter)
+            // Sample after the flow filter so that we know the destination VPC, and before NAT so
+            // that samples show packets as the source VPC sent them.  There are two exceptions.
+            // The ingress policy may have changed a packet's DSCP, and the ICMP error handler has
+            // already translated the ICMP errors for flows with NAT.  We sample packets that later
+            // stages drop as well.
+            .add_stage(flow_sample)
             // Before the ACLs, so that they see the SYN built from a client's ACK echoing a
             // cookie, as they would see the client's own SYN without the proxy.
             .add_stage(cookie_checker)
@@ -209,6 +229,7 @@ impl PipelineIngredients {
         &self,
         context: WorkerContext<P>,
         flows: &WorkerFlowTable,
+        samples: &WorkerSamples,
     ) -> DynPipeline<'nf, Buf>
     where
         Buf: Rebuffer + DeepCopy + 'nf,
@@ -229,6 +250,7 @@ impl PipelineIngredients {
 
         let stats_stage = Stats::new("stats", self.stats_w.clone());
         let pkt_stats = PacketStatsNF::new(self.pkt_stats.clone());
+        let flow_report = ReportStage::new(samples.clone(), self.flow_records.clone());
 
         // First and right after egress, so the two views of a packet can be compared.
         let capture_ingress =
@@ -237,7 +259,7 @@ impl PipelineIngredients {
             CaptureStage::new(Direction::Egress, self.capture.sink(Direction::Egress));
 
         // Build OVERLAY pipeline, handing off the worker flow table
-        let overlay = self.overlay_pipeline(flows);
+        let overlay = self.overlay_pipeline(flows, samples);
 
         // Build the MAIN pipeline for a router
         DynPipeline::new()
@@ -252,6 +274,10 @@ impl PipelineIngredients {
             .add_stage(local_filter) // after stages that may hand a packet to the kernel
             .add_stage(capture_egress)
             .add_stage(pktdump)
+            // After every stage that can drop or redirect a packet, so that the samples report
+            // what happened to their packets.  The stats stages only count packets, and they
+            // stay last.
+            .add_stage(flow_report)
             .add_stage(pkt_stats)
             .add_stage(stats_stage)
     }
@@ -267,8 +293,12 @@ impl PipelineIngredients {
             // This worker's handle on the shared flow table, for the stages that create flows (overlay)
             let flows = WorkerFlowTable::registered(self.flow_table.clone(), &self.timers);
 
+            // The overlay sampling stage and the report stage near the end of the pipeline share
+            // this worker's pending samples.
+            let samples = WorkerSamples::default();
+
             // Build the main pipeline, with a nested overlay pipeline
-            let pipeline = self.main_pipeline(context, &flows);
+            let pipeline = self.main_pipeline(context, &flows, &samples);
 
             WorkerPipeline { pipeline, flows }
         })
@@ -303,7 +333,13 @@ pub(crate) fn expiry_budget(burst: usize, bursts: usize, behind: bool) -> usize 
 pub(crate) type PipelineFactory<'nf, Buf, P> =
     Arc<dyn Send + Sync + Fn(WorkerContext<P>) -> WorkerPipeline<'nf, Buf> + 'nf>;
 
+/// The number of samples the exporter can fall behind the workers.  This covers a fraction of a
+/// second of samples on a busy gateway.  Once the queue is full, workers count the samples they
+/// cannot queue as lost.
+const FLOW_RECORDS: usize = 16 * 1024;
+
 /// Start a router and provide the ingredients for its pipeline
+#[allow(clippy::too_many_lines)] // each entity the workers and management share adds a line or two
 pub(crate) fn start_router(
     router: &lifecycle::Subsystem,
     params: RouterParams,
@@ -327,6 +363,8 @@ pub(crate) fn start_router(
     let aclfiltertablesr_factory = aclfiltertablesw.get_reader_factory();
     let rate_limits = RateLimitWriter::new(RateLimits::empty(), workers);
     let ingress = RateLimitWriter::new(RateLimits::empty(), workers);
+    let flow_export = FlowExportWriter::default();
+    let (flow_records, flow_export_records) = flow_export::queue(FLOW_RECORDS);
     let nattablesw = NatTablesWriter::new();
     // Workers register with this as they build their pipelines. Through it, the control plane puts
     // the reapers of mappings it carries over on a configuration change on the workers' wheels.
@@ -399,6 +437,8 @@ pub(crate) fn start_router(
         capture,
         syn_proxy: syn_proxy.clone(),
         arpnd_factory,
+        flow_export: flow_export.reader(),
+        flow_records,
     };
 
     Ok(InternalSetup {
@@ -413,6 +453,8 @@ pub(crate) fn start_router(
         aclfiltertablesw,
         rate_limits,
         ingress,
+        flow_export,
+        flow_export_records,
         stats,
         vpc_stats_store,
         portfw_w,
