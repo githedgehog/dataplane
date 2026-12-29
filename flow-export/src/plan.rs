@@ -432,6 +432,87 @@ pub(crate) mod tests {
         assert!(nothing.is_inert());
     }
 
+    /// Samplers and VPCs as bolero draws them
+    type Drawn = (Vec<(Option<u8>, Option<u8>, Option<u8>)>, Vec<u8>);
+
+    /// Turn what bolero drew into samplers and VPCs.  Samplers use VNIs 1 to 4 or any VNI, and a
+    /// rate of 1 to 3 or none.  The set of VPCs holds some of VNIs 1 to 4.
+    fn drawn((samplers, vpcs): &Drawn) -> (Vec<ValidatedSampler>, Vec<u32>) {
+        let some = |n: u8| u32::from(n % 4) + 1;
+        let samplers = samplers
+            .iter()
+            .take(8)
+            .map(|&(f, t, r)| sampler(f.map(some), t.map(some), r.map(|r| u32::from(r % 4))))
+            .collect();
+        let vpcs = vpcs.iter().take(4).map(|&n| some(n)).collect();
+        (samplers, vpcs)
+    }
+
+    /// Every pair of a source VNI and a destination we look up.  VNI 5 does not belong to any VPC.
+    fn every_key() -> impl Iterator<Item = (Vni, Option<Vni>)> {
+        (1..=5).flat_map(|from| {
+            std::iter::once(None)
+                .chain((1..=4).map(|to| Some(vni(to))))
+                .map(move |to| (vni(from), to))
+        })
+    }
+
+    /// Check that `lookup` agrees with trying the samplers one at a time in configured order.  It
+    /// should find the first sampler that matches a packet's source and destination VPCs.  It
+    /// should only miss packets we never sample.  We never sample a packet if its source VPC is
+    /// not in the configuration or if the first sampler that matches it has no rate.
+    #[test]
+    fn lookup_is_first_match() {
+        bolero::check!().with_type::<Drawn>().for_each(|drawn| {
+            let (samplers, vpcs) = super::tests::drawn(drawn);
+            let plan = plan(samplers.clone(), &vpcs);
+            for (from, to) in every_key() {
+                let first = vpcs
+                    .contains(&from.as_u32())
+                    .then(|| {
+                        samplers.iter().position(|s| {
+                            s.from.is_none_or(|f| f == from) && s.to.is_none_or(|t| Some(t) == to)
+                        })
+                    })
+                    .flatten();
+                match plan.lookup(from, to) {
+                    Some(found) => {
+                        assert_eq!(Some(found.sampler), first);
+                        assert_eq!(plan.source_vni(found.source), Some(from));
+                    }
+                    None => assert!(first.is_none_or(|i| samplers[i].rate.is_none())),
+                }
+            }
+        });
+    }
+
+    /// Check that the `rte_acl` table finds the same rule as the reference table for every packet,
+    /// when we look the packets up in a batch
+    #[test]
+    #[dpdk::with_eal]
+    fn dpdk_and_reference_tables_agree() {
+        bolero::check!().with_type::<Drawn>().for_each(|drawn| {
+            let (samplers, vpcs) = super::tests::drawn(drawn);
+            let reference = plan(samplers.clone(), &vpcs);
+            let export = ValidatedFlowExport {
+                exporters: reference.exporters.to_vec(),
+                samplers,
+            };
+            let dpdk = Plan::new(&export, vpcs.iter().copied().map(vni), Backend::Dpdk).unwrap();
+            let keys: Vec<SampleKey> = every_key()
+                .map(|(from, to)| SampleKey::new(from, to))
+                .collect();
+            let mut found = vec![None; keys.len()];
+            dpdk.lookup_batch(&keys, &mut found).unwrap();
+            let expected: Vec<Option<Match>> = every_key()
+                .map(|(from, to)| reference.lookup(from, to))
+                .collect();
+            let found: Vec<Option<Match>> =
+                found.into_iter().map(Option::<&Match>::copied).collect();
+            assert_eq!(found, expected);
+        });
+    }
+
     /// Check that VPC logical interface indices are above every 24-bit index
     #[test]
     fn vpc_interfaces_are_above_2_to_the_24() {

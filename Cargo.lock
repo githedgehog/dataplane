@@ -1687,6 +1687,7 @@ dependencies = [
 name = "dataplane-flow-export"
 version = "0.42.0"
 dependencies = [
+ "bolero",
  "crossbeam-utils",
  "dataplane-acl",
  "dataplane-capture",
@@ -1694,6 +1695,7 @@ dependencies = [
  "dataplane-common",
  "dataplane-concurrency",
  "dataplane-config",
+ "dataplane-dpdk",
  "dataplane-lookup",
  "dataplane-match-action",
  "dataplane-net",
