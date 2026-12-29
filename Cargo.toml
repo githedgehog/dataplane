@@ -50,6 +50,7 @@ members = [
     "rate-limit",
     "rekon",
     "routing",
+    "sflow",
     "stats",
     "syn-proxy",
     "sysfs",
@@ -130,6 +131,7 @@ policer = { path = "./policer", package = "dataplane-policer", features = [] }
 rate-limit = { path = "./rate-limit", package = "dataplane-rate-limit", features = [] }
 rekon = { path = "./rekon", package = "dataplane-rekon", features = [] }
 routing = { path = "./routing", package = "dataplane-routing", features = [] }
+sflow = { path = "./sflow", package = "dataplane-sflow", features = [] }
 stats = { path = "./stats", package = "dataplane-stats", features = [] }
 syn-proxy = { path = "./syn-proxy", package = "dataplane-syn-proxy", features = [] }
 sysfs = { path = "./sysfs", package = "dataplane-sysfs", features = [] }
@@ -240,6 +242,7 @@ serde = { version = "1.0.230", default-features = false, features = [] }
 serde_json = { version = "1.0.157", default-features = false, features = [] }
 serde_yaml_ng = { version = "0.10.0", default-features = false, features = [] }
 serial_test = { version = "4.0.1", default-features = false, features = [] }
+sflow-parser = { version = "0.7.0", default-features = false, features = [] }
 sha2 = { version = "0.11.3", default-features = false, features = [] }
 shuttle = { version = "0.9.12", default-features = false, features = [] }
 siphasher = { version = "1.0.6", default-features = false, features = [] }
@@ -557,6 +560,11 @@ wasm = false # DPDK is unavailable on wasm32
 package = "dataplane-routing"
 miri = true
 wasm = false # split
+
+[workspace.metadata.package.sflow]
+package = "dataplane-sflow"
+miri = true
+wasm = true
 
 [workspace.metadata.package.stats]
 package = "dataplane-stats"

@@ -2265,6 +2265,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dataplane-sflow"
+version = "0.42.0"
+dependencies = [
+ "bolero",
+ "sflow-parser",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "dataplane-stats"
 version = "0.42.0"
 dependencies = [
@@ -6392,6 +6401,12 @@ dependencies = [
  "quote",
  "syn 3.0.12",
 ]
+
+[[package]]
+name = "sflow-parser"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a88b632441c2e1146ff0c22a3c7e8b765e5e439aa00f3d941cc5ec401710677"
 
 [[package]]
 name = "sha1_smol"
