@@ -6,6 +6,24 @@ import { readFile } from "node:fs/promises";
 import * as z from "zod";
 
 /**
+ * Validate an already parsed value, such as a TOML document, against
+ * `schema`. `source` names the input in error messages.
+ */
+export const validate = <const T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+  source: string,
+): z.output<T> => {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(
+      `${source}: unexpected shape:\n${z.prettifyError(parsed.error)}`,
+    );
+  }
+  return parsed.data;
+};
+
+/**
  * Parse `text` as JSON and validate it against `schema`.
  * `source` names the input in error messages, such as a path or a command.
  */
@@ -20,13 +38,7 @@ export const parseJson = <const T extends z.ZodType>(
   } catch (e) {
     throw new Error(`${source}: not JSON: ${(e as Error).message}`);
   }
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) {
-    throw new Error(
-      `${source}: unexpected shape:\n${z.prettifyError(parsed.error)}`,
-    );
-  }
-  return parsed.data;
+  return validate(schema, value, source);
 };
 
 /** Read the file at `path` as JSON and validate it against `schema`. */
