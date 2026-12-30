@@ -162,6 +162,8 @@ impl PipelineIngredients {
             rate_limits: self.rate_limits.clone(),
             ingress: self.ingress.clone(),
             vteps: Arc::new(FibVteps(self.fibtr_factory.handle().factory())),
+            flow_export: self.flow_export.clone(),
+            flow_export_status: self.flow_export_status.clone(),
         }
     }
 

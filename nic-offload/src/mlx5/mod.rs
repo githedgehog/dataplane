@@ -13,6 +13,18 @@
 //!   colors   green/yellow -> software; red -> drop
 //! ```
 //!
+//! Flow export can sample a VPC's packets, including those the NIC drops.  Such a VPC's drops jump
+//! to its pick group instead, which marks a random few and sends them to software, and drops the
+//! rest:
+//!
+//! ```text
+//!  pick      random bits all zero -> mark, software; otherwise -> drop
+//! ```
+//!
+//! The pick group counts what it does with the packets, so that flow export knows how many packets
+//! the picked ones stand for.  Software applies the whole policy to a picked packet, so it still
+//! drops the packet.
+//!
 //! Each stage preserves software's first-match behavior; empty stages are omitted.
 //! Unsupported matches pass a superset of their traffic to software, skipping later NIC stages.
 //! [`Port`] detaches changed VPCs during rebuilds and preserves unchanged generations.
@@ -34,6 +46,7 @@ use dpdk::flow::{
     PortRange as FlowPortRange, Priority, TcpMatch, UdpMatch, VxlanMatch,
 };
 use lpm::prefix::PortRange;
+use net::packet::SampleRatio;
 use net::vxlan::Vni;
 use rate_limit::{Billing, Unit};
 
@@ -562,14 +575,17 @@ pub enum Group {
     Switch,
     /// A source VPC's ingress rules: the generation's first group, if it has any.
     Ingress(Vni),
-    /// The colors a meter (by index into [`Plan::meters`]) gave a source VPC's ingress traffic.
-    IngressColor(Vni, usize),
+    /// The colors a meter (by index into [`Plan::meters`]) gave one source VPC's traffic: an
+    /// ingress meter, or a peering meter if we sample the VPC.
+    VpcColor(Vni, usize),
     /// A source VPC's ACL denies.
     Deny(Vni),
     /// A source VPC's rate limits.
     Police(Vni),
     /// A meter's colors, by index into [`Plan::meters`].
     Color(usize),
+    /// Where the NIC picks samples from the packets it is about to drop from a source VPC.
+    Pick(Vni),
 }
 
 /// What a rule is for, to report its counts and refusals.
@@ -581,8 +597,9 @@ pub enum Role {
     Switch(Vni),
     /// An ingress rule of the program, by index into [`Program::ingress`].
     Ingress(usize),
-    /// What a meter, by index into [`Plan::meters`], colored of a source VPC's ingress traffic.
-    IngressColor(Vni, usize, Color),
+    /// What a meter, by index into [`Plan::meters`], colored of one source VPC's traffic.  See
+    /// [`Group::VpcColor`].
+    VpcColor(Vni, usize, Color),
     /// An ACL deny of the program, by index into [`Program::denies`].
     Deny(usize),
     /// A rate limit of the program, by index into [`Program::rules`].
@@ -594,6 +611,31 @@ pub enum Role {
     CatchAll(Group),
     /// What a meter, by index into [`Plan::meters`], colored.
     Color(usize, Color),
+    /// The packets of a source VPC the NIC picked for a sample instead of dropping them.
+    Picked(Vni),
+    /// The packets of a source VPC the NIC dropped because it did not pick them.
+    NotPicked(Vni),
+}
+
+impl Role {
+    /// The source VPC whose generation the rule is of, if the role names one.
+    fn of_generation(self) -> Option<Vni> {
+        match self {
+            Role::Switch(vni)
+            | Role::Pass(vni)
+            | Role::VpcColor(vni, ..)
+            | Role::Picked(vni)
+            | Role::NotPicked(vni)
+            | Role::CatchAll(
+                Group::Ingress(vni)
+                | Group::VpcColor(vni, _)
+                | Group::Deny(vni)
+                | Group::Police(vni)
+                | Group::Pick(vni),
+            ) => Some(vni),
+            _ => None,
+        }
+    }
 }
 
 /// A per-rule argument, by reference into the plan.
@@ -653,7 +695,8 @@ pub struct PlannedMeter {
     /// What identifies it.
     pub key: MeterKey,
     /// Its color table, in [`Group::Color`] of its index: a peering meter's. An ingress meter's
-    /// colors are matched in its source VPCs' [`Group::IngressColor`] groups instead.
+    /// colors are matched in its source VPCs' [`Group::VpcColor`] groups instead.  So are a peering
+    /// meter's for the source VPCs we sample, since this group does not know the source VPC.
     pub colors: Option<PlannedTable>,
 }
 
@@ -686,6 +729,8 @@ pub struct VpcSpec {
     pub vtep: Ipv4Addr,
     /// The peerings its rules are of: those the NIC enforces while it is attached.
     pub peerings: BTreeSet<Peering>,
+    /// How often the NIC picks a packet for a sample instead of dropping it, if we sample the VPC.
+    pub sampling: Option<SampleRatio>,
 }
 
 /// A source VPC's generation of rules.
@@ -800,6 +845,18 @@ struct Slot {
     shape: Shape,
 }
 
+/// An actions template of a [`Plan`], by index, with the arguments for its per-rule actions.
+type Action = (usize, Vec<Arg>);
+
+/// What the NIC does with a packet it is about to drop from source VPC `vni`: drop it, or let the
+/// VPC's pick group decide if we sample the VPC.
+fn dropping(vni: Vni, sampling: Option<SampleRatio>) -> Action {
+    match sampling {
+        Some(_) => (COUNT_JUMP, vec![Arg::Jump(Group::Pick(vni))]),
+        None => (DISCARD, Vec::new()),
+    }
+}
+
 /// A table holding one rule.
 fn single(
     group: Group,
@@ -910,6 +967,22 @@ impl Plan {
         vteps: &BTreeMap<Vni, Ipv4Addr>,
         fate: &TemplateAction,
     ) -> Result<Plan, Error> {
+        Self::with_sampling(program, vteps, fate, &BTreeMap::new())
+    }
+
+    /// Lower `program` like [`Plan::new`], and pick samples from the packets the NIC drops from the
+    /// source VPCs in `sampling`, as often as it says.  The NIC marks the packets it picks with
+    /// [`SampleRatio::mark`] and sends them to `fate`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Plan::new`].
+    pub fn with_sampling(
+        program: &Program,
+        vteps: &BTreeMap<Vni, Ipv4Addr>,
+        fate: &TemplateAction,
+        sampling: &BTreeMap<Vni, SampleRatio>,
+    ) -> Result<Plan, Error> {
         if program.meters.len() > RESOURCES.meters as usize {
             return Err(Error::TooManyMeters(program.meters.len()));
         }
@@ -969,14 +1042,19 @@ impl Plan {
             .collect();
         for vni in vnis {
             let vtep = *vteps.get(&vni).ok_or(Error::NoVtep(vni))?;
-            let vpc = plan.vpc(
+            let ratio = sampling.get(&vni).copied();
+            let mut vpc = plan.vpc(
                 program,
                 vni,
                 vtep,
+                ratio,
                 &ingress.remove(&vni).unwrap_or_default(),
                 &denies.remove(&vni).unwrap_or_default(),
                 &limits.remove(&vni).unwrap_or_default(),
             );
+            if let Some(ratio) = ratio {
+                vpc.tables.extend(plan.pick(vni, ratio, fate));
+            }
             plan.vpcs.insert(vni, vpc);
         }
         if !plan.vpcs.is_empty() {
@@ -985,7 +1063,8 @@ impl Plan {
         Ok(plan)
     }
 
-    /// What source VPC `vni`'s generation enforces, from its rules (indices into `program`).
+    /// What source VPC `vni`'s generation enforces without sampling, from its rules (indices into
+    /// `program`).
     fn spec(
         &self,
         program: &Program,
@@ -1037,16 +1116,20 @@ impl Plan {
                 .map(|&i| program.denies[i].peering)
                 .chain(vni_limits.iter().map(|&i| program.rules[i].peering))
                 .collect(),
+            sampling: None,
         }
     }
 
     /// The generation of source VPC `vni`, from its ingress rules, denies and rate limits
-    /// (indices into `program`).
+    /// (indices into `program`).  If we sample the VPC, its drops jump to its pick group, which the
+    /// caller adds.
+    #[allow(clippy::too_many_arguments)]
     fn vpc(
         &mut self,
         program: &Program,
         vni: Vni,
         vtep: Ipv4Addr,
+        sampling: Option<SampleRatio>,
         vni_ingress: &[usize],
         vni_denies: &[usize],
         vni_limits: &[usize],
@@ -1065,7 +1148,11 @@ impl Plan {
             .copied()
             .filter(|&i| seen.insert(&program.rules[i].matches))
             .collect();
-        let spec = self.spec(program, vni, vtep, vni_ingress, &vni_denies, &vni_limits);
+        let spec = VpcSpec {
+            sampling,
+            ..self.spec(program, vni, vtep, vni_ingress, &vni_denies, &vni_limits)
+        };
+        let drop = dropping(vni, sampling);
         // What another peer takes of a rule's destination passes, in both groups: a pass in the
         // deny group leaves the traffic to the police group, whose own passes deliver it.
         let passes = pass_matches(vni, &spec.passes);
@@ -1078,7 +1165,7 @@ impl Plan {
                     matches: &program.denies[i].matches,
                     level: program.denies[i].level,
                     role: Role::Deny(i),
-                    args: Vec::new(),
+                    args: drop.1.clone(),
                 })
                 .collect();
             let otherwise = if police {
@@ -1086,9 +1173,13 @@ impl Plan {
             } else {
                 (DELIVER, Vec::new())
             };
-            tables.extend(self.classify(Group::Deny(vni), &passes, rules, DISCARD, otherwise));
+            tables.extend(self.classify(Group::Deny(vni), &passes, rules, drop.0, otherwise));
         }
         if police {
+            let colors = |meter| match sampling {
+                Some(_) => Group::VpcColor(vni, meter),
+                None => Group::Color(meter),
+            };
             let rules = vni_limits
                 .iter()
                 .map(|&i| {
@@ -1097,7 +1188,7 @@ impl Plan {
                         matches: &rule.matches,
                         level: rule.level,
                         role: Role::Police(i),
-                        args: vec![Arg::Meter(rule.meter), Arg::Jump(Group::Color(rule.meter))],
+                        args: vec![Arg::Meter(rule.meter), Arg::Jump(colors(rule.meter))],
                     }
                 })
                 .collect();
@@ -1108,6 +1199,15 @@ impl Plan {
                 POLICE_RULE,
                 (DELIVER, Vec::new()),
             ));
+            if sampling.is_some() {
+                let meters: BTreeSet<usize> =
+                    vni_limits.iter().map(|&i| program.rules[i].meter).collect();
+                tables.extend(
+                    meters
+                        .into_iter()
+                        .map(|meter| vpc_color_table(vni, meter, &(PASS, Vec::new()), &drop)),
+                );
+            }
         }
         let entry = if !vni_ingress.is_empty() {
             Group::Ingress(vni)
@@ -1125,7 +1225,7 @@ impl Plan {
             } else {
                 (PASS, Vec::new())
             };
-            let mut ingress = self.ingress(program, vni, vni_ingress, &next);
+            let mut ingress = self.ingress(program, vni, vni_ingress, &next, &drop);
             ingress.append(&mut tables);
             tables = ingress;
         }
@@ -1136,7 +1236,42 @@ impl Plan {
         }
     }
 
-    /// Build `vni`'s ingress and color groups, continuing to `next` on pass.
+    /// Build the group that picks samples from the packets the NIC is about to drop from source VPC
+    /// `vni`.  One rule matches at random, and marks its packets and sends them to `fate`.  The
+    /// other rule drops the rest.
+    fn pick(&mut self, vni: Vni, ratio: SampleRatio, fate: &TemplateAction) -> [PlannedTable; 2] {
+        let group = Group::Pick(vni);
+        let picked = || Pattern::new().eth(EthMatch::default()).random(ratio.mask());
+        self.patterns.push(picked());
+        self.actions.push(vec![
+            TemplateAction::Mark(ratio.mark()),
+            TemplateAction::Count,
+            fate.clone(),
+        ]);
+        let (pattern, actions) = (self.patterns.len() - 1, self.actions.len() - 1);
+        [
+            single(
+                group,
+                0,
+                pattern,
+                actions,
+                picked(),
+                Vec::new(),
+                Role::Picked(vni),
+            ),
+            single(
+                group,
+                1,
+                ANY,
+                DISCARD,
+                any_pattern(),
+                Vec::new(),
+                Role::NotPicked(vni),
+            ),
+        ]
+    }
+
+    /// Build `vni`'s ingress and color groups, continuing to `next` on pass and to `drop` on drop.
     /// Tables are ordered by [`IngressRule::layer`](crate::program::IngressRule::layer), then shape.
     /// Overlapping rules in one table have the same verdict; `Program::compile` removes duplicates.
     fn ingress(
@@ -1144,7 +1279,8 @@ impl Plan {
         program: &Program,
         vni: Vni,
         rules: &[usize],
-        next: &(usize, Vec<Arg>),
+        next: &Action,
+        drop: &Action,
     ) -> Vec<PlannedTable> {
         let group = Group::Ingress(vni);
         let mut slots: BTreeMap<(u32, Shape), Vec<usize>> = BTreeMap::new();
@@ -1166,12 +1302,12 @@ impl Plan {
             for i in indices {
                 let rule = &program.ingress[i];
                 let (template, args) = match rule.verdict {
-                    IngressVerdict::Drop => (DISCARD, Vec::new()),
+                    IngressVerdict::Drop => drop.clone(),
                     IngressVerdict::Police(m, then) => {
                         colored.insert(m, then);
                         (
                             POLICE_RULE,
-                            vec![Arg::Meter(m), Arg::Jump(Group::IngressColor(vni, m))],
+                            vec![Arg::Meter(m), Arg::Jump(Group::VpcColor(vni, m))],
                         )
                     }
                     // As the catch-all, but uncounted: an ingress rule's count is what it dropped.
@@ -1214,7 +1350,7 @@ impl Plan {
             next.1.clone(),
             Role::CatchAll(group),
         ));
-        tables.extend(ingress_colors(vni, &colored, next));
+        tables.extend(ingress_colors(vni, &colored, next, drop));
         tables
     }
 
@@ -1283,14 +1419,14 @@ impl Plan {
 
 /// Source VPC `vni`'s ingress color groups, for the meters in `colored` (charged first, and the
 /// one each chains to, if any): a first meter's green and yellow are charged to the second, whose
-/// own go to `next`, as do a meter's that chains to none; red is dropped.
+/// own go to `next`, as do a meter's that chains to none; red goes to `drop`.
 fn ingress_colors(
     vni: Vni,
     colored: &BTreeMap<usize, Option<usize>>,
-    next: &(usize, Vec<Arg>),
+    next: &Action,
+    drop: &Action,
 ) -> Vec<PlannedTable> {
-    let mut tables = Vec::new();
-    let mut chains: Vec<(usize, (usize, Vec<Arg>))> = Vec::new();
+    let mut chains: Vec<(usize, Action)> = Vec::new();
     for (&meter, &then) in colored {
         match then {
             Some(second) => {
@@ -1298,10 +1434,7 @@ fn ingress_colors(
                     meter,
                     (
                         COUNT_POLICE,
-                        vec![
-                            Arg::Meter(second),
-                            Arg::Jump(Group::IngressColor(vni, second)),
-                        ],
+                        vec![Arg::Meter(second), Arg::Jump(Group::VpcColor(vni, second))],
                     ),
                 ));
                 chains.push((second, next.clone()));
@@ -1311,48 +1444,57 @@ fn ingress_colors(
     }
     chains.sort_by_key(|(meter, _)| *meter);
     chains.dedup_by_key(|(meter, _)| *meter);
-    for (meter, (on, args)) in chains {
-        tables.push(PlannedTable {
-            group: Group::IngressColor(vni, meter),
-            priority: Priority(0),
-            capacity: 3,
-            pattern: COLOR,
-            actions: vec![on, DISCARD],
-            rules: Color::ALL
-                .into_iter()
-                .map(|c| PlannedRule {
-                    pattern: Pattern::meter_color(c).complete(),
-                    actions: usize::from(c == Color::Red),
-                    args: if c == Color::Red {
-                        Vec::new()
-                    } else {
-                        args.clone()
-                    },
-                    role: Role::IngressColor(vni, meter, c),
-                })
-                .collect(),
-        });
-    }
-    tables
+    chains
+        .into_iter()
+        .map(|(meter, on)| vpc_color_table(vni, meter, &on, drop))
+        .collect()
+}
+
+/// The color table of meter `meter` for the traffic of source VPC `vni` alone: green and yellow go
+/// to `pass`, and red goes to `drop`.
+fn vpc_color_table(vni: Vni, meter: usize, pass: &Action, drop: &Action) -> PlannedTable {
+    let group = Group::VpcColor(vni, meter);
+    colors(group, pass, drop, |c| Role::VpcColor(vni, meter, c))
 }
 
 /// Meter `meter`'s color group: green and yellow are counted and passed, red counted and
 /// dropped.
 fn color_table(meter: usize) -> PlannedTable {
+    colors(
+        Group::Color(meter),
+        &(PASS, Vec::new()),
+        &(DISCARD, Vec::new()),
+        |c| Role::Color(meter, c),
+    )
+}
+
+/// A table that sends green and yellow to `pass`, and red to `drop`.
+fn colors(
+    group: Group,
+    pass: &Action,
+    drop: &Action,
+    role: impl Fn(Color) -> Role,
+) -> PlannedTable {
+    // Both may use the same template, which a table takes only once
+    let mut actions = vec![pass.0, drop.0];
+    actions.dedup();
     PlannedTable {
-        group: Group::Color(meter),
+        group,
         priority: Priority(0),
         capacity: 3,
         pattern: COLOR,
-        actions: vec![PASS, DISCARD],
         rules: Color::ALL
             .into_iter()
-            .map(|c| PlannedRule {
-                pattern: Pattern::meter_color(c).complete(),
-                actions: usize::from(c == Color::Red),
-                args: Vec::new(),
-                role: Role::Color(meter, c),
+            .map(|c| {
+                let red = c == Color::Red;
+                PlannedRule {
+                    pattern: Pattern::meter_color(c).complete(),
+                    actions: if red { actions.len() - 1 } else { 0 },
+                    args: if red { drop.1.clone() } else { pass.1.clone() },
+                    role: role(c),
+                }
             })
             .collect(),
+        actions,
     }
 }

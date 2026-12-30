@@ -2160,6 +2160,7 @@ dependencies = [
  "dataplane-concurrency",
  "dataplane-config",
  "dataplane-dpdk",
+ "dataplane-flow-export",
  "dataplane-flow-filter",
  "dataplane-hardware",
  "dataplane-lpm",

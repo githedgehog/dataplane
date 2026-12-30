@@ -12,6 +12,7 @@ clock = { workspace = true }
 concurrency = { workspace = true }
 config = { workspace = true }
 dpdk = { workspace = true }
+flow-export = { workspace = true }
 flow-filter = { workspace = true }
 hardware = { workspace = true }
 lpm = { workspace = true }

@@ -4,8 +4,9 @@
 //! Probe mlx5 support for each generated rule shape.
 //!
 //! `install_probe <pci>` installs and removes rate-limit and ACL-deny plans with `dv_flow_en=2`,
-//! then reports refused plans and rules. Requires DPDK device privileges.
+//! each with and without picking samples from the packets the NIC drops, then reports refused plans and rules. Requires DPDK device privileges.
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU64;
 
@@ -20,6 +21,7 @@ use dpdk::queue::rx::{RxQueueConfig, RxQueueIndex};
 use dpdk::queue::tx::{TxQueueConfig, TxQueueIndex};
 use dpdk::socket;
 use lpm::prefix::PortRange;
+use net::packet::SampleRatio;
 use policer::{Profile, Rate};
 use rate_limit::Unit;
 
@@ -38,7 +40,7 @@ fn program(rules: Vec<PoliceRule>) -> Program {
         denies: Vec::new(),
         refused: Vec::new(),
         ingress: Vec::new(),
-        passes: std::collections::BTreeMap::new(),
+        passes: BTreeMap::new(),
     }
 }
 
@@ -289,8 +291,7 @@ fn main() {
                 .map(|d| d.matches.src_vni)
                 .chain(program.rules.iter().map(|r| r.matches.src_vni))
                 .map(|vni| (vni, Ipv4Addr::new(192, 0, 2, 2)))
-                .collect();
-            let plan = Plan::new(&program, &vteps, &fate).unwrap();
+                .collect::<BTreeMap<_, _>>();
             let refusals = |installed: &dataplane_nic_offload::mlx5::Installed<'_, '_>| {
                 installed
                     .refused()
@@ -298,19 +299,32 @@ fn main() {
                     .map(|(role, why)| (*role, why.to_string()))
                     .collect::<Vec<_>>()
             };
-            match with_installed(&flows, &plan, refusals) {
-                Ok(left_out) if left_out.is_empty() => println!("ok       {name}"),
-                Ok(left_out) => {
-                    refused += 1;
-                    let (role, why) = &left_out[0];
-                    println!(
-                        "REFUSED  {name}: {} rule(s) left in software, {role:?}: {why}",
-                        left_out.len()
-                    );
-                }
-                Err(e) => {
-                    refused += 1;
-                    println!("REFUSED  {name}: {e}");
+            // The most and the fewest random bits that we match
+            for (sampling, mark) in [
+                ("", None),
+                (", 1 in 256", Some(8)),
+                (", 1 in 65536", Some(16)),
+            ] {
+                let ratio = mark.and_then(SampleRatio::from_mark);
+                let ratios = vteps
+                    .keys()
+                    .filter_map(|&vni| Some((vni, ratio?)))
+                    .collect();
+                let plan = Plan::with_sampling(&program, &vteps, &fate, &ratios).unwrap();
+                match with_installed(&flows, &plan, refusals) {
+                    Ok(left_out) if left_out.is_empty() => println!("ok       {name}{sampling}"),
+                    Ok(left_out) => {
+                        refused += 1;
+                        let (role, why) = &left_out[0];
+                        println!(
+                            "REFUSED  {name}{sampling}: {} rule(s) left in software, {role:?}: {why}",
+                            left_out.len()
+                        );
+                    }
+                    Err(e) => {
+                        refused += 1;
+                        println!("REFUSED  {name}{sampling}: {e}");
+                    }
                 }
             }
         }

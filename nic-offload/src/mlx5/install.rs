@@ -15,6 +15,8 @@ use dpdk::flow::template::{
     TemplateFlows,
 };
 use dpdk::flow::{FlowGroup, Ingress, ItemShape};
+use flow_export::{FlowExportStatus, NicCounts};
+use net::packet::SampleRatio;
 use net::vxlan::Vni;
 use rekon::{SyncCreate, SyncObserve, SyncReconcile, SyncRemove};
 use tracing::{error, info, warn};
@@ -87,7 +89,7 @@ struct Generation<'t> {
     /// Its source VPC.
     vni: Vni,
     spec: VpcSpec,
-    /// The names of the meters its ingress color rules count, by their index in the plan it was
+    /// The names of the meters its own color rules count, by their index in the plan it was
     /// built from: what they counted is the meter's, by name, across plans.
     meter_names: BTreeMap<usize, MeterName>,
     entry: FlowGroup,
@@ -150,12 +152,12 @@ impl Generation<'_> {
             .sum()
     }
 
-    /// What its ingress color rules counted, by meter name: passed (green and yellow), and
+    /// What its own color rules counted, by meter name: passed (green and yellow), and
     /// dropped (red).
     fn meter_counts(&self) -> BTreeMap<MeterName, (Counts, Counts)> {
         let mut totals: BTreeMap<MeterName, (Counts, Counts)> = BTreeMap::new();
         for (role, rule) in &self.rules {
-            let Role::IngressColor(_, meter, color) = *role else {
+            let Role::VpcColor(_, meter, color) = *role else {
                 continue;
             };
             let Some(name) = self.meter_names.get(&meter) else {
@@ -173,6 +175,22 @@ impl Generation<'_> {
     }
 }
 
+impl Generation<'_> {
+    /// What the NIC did with the packets it was about to drop, if we sample the VPC.
+    fn sampled(&self) -> NicCounts {
+        let mut counts = NicCounts::default();
+        for (role, rule) in &self.rules {
+            let sum = match role {
+                Role::Picked(_) => &mut counts.picked,
+                Role::NotPicked(_) => &mut counts.dropped,
+                _ => continue,
+            };
+            *sum += rule.counts().unwrap_or_default().packets;
+        }
+        counts
+    }
+}
+
 impl InstalledMeter<'_> {
     /// What it passed (green and yellow) and dropped (red) so far.
     fn counts(&self) -> (Counts, Counts) {
@@ -186,6 +204,13 @@ impl InstalledMeter<'_> {
             add(sum, rule.counts().unwrap_or_default());
         }
         (passed, dropped)
+    }
+}
+
+fn plus(a: NicCounts, b: NicCounts) -> NicCounts {
+    NicCounts {
+        dropped: a.dropped + b.dropped,
+        picked: a.picked + b.picked,
     }
 }
 
@@ -249,6 +274,8 @@ pub struct Port<'t> {
     retired_meters: BTreeMap<MeterName, (Counts, Counts)>,
     /// What the ingress drop rules of torn-down generations dropped, by source VPC.
     retired_ingress: BTreeMap<Vni, u64>,
+    /// What the pick groups of torn-down generations did, by source VPC.
+    retired_samples: BTreeMap<Vni, NicCounts>,
 }
 
 impl<'t> Port<'t> {
@@ -275,6 +302,7 @@ impl<'t> Port<'t> {
             retired_denied: 0,
             retired_meters: BTreeMap::new(),
             retired_ingress: BTreeMap::new(),
+            retired_samples: BTreeMap::new(),
         }
     }
 
@@ -502,9 +530,11 @@ impl<'t> Port<'t> {
                 .as_ref()
                 .map(|c| c.group)
                 .ok_or(Error::NoSuchGroup(group)),
-            Group::Ingress(_) | Group::IngressColor(..) | Group::Deny(_) | Group::Police(_) => {
-                own.get(&group).copied().ok_or(Error::NoSuchGroup(group))
-            }
+            Group::Ingress(_)
+            | Group::VpcColor(..)
+            | Group::Deny(_)
+            | Group::Police(_)
+            | Group::Pick(_) => own.get(&group).copied().ok_or(Error::NoSuchGroup(group)),
         }
     }
 
@@ -683,7 +713,7 @@ impl<'t> Port<'t> {
                 .tables
                 .iter()
                 .filter_map(|t| match t.group {
-                    Group::IngressColor(_, m) => Some((m, MeterName::of(&plan.meters.get(m)?.key))),
+                    Group::VpcColor(_, m) => Some((m, MeterName::of(&plan.meters.get(m)?.key))),
                     _ => None,
                 })
                 .collect(),
@@ -761,6 +791,10 @@ impl<'t> Port<'t> {
             .map(|(_, rule)| rule.counts().unwrap_or_default().packets)
             .sum::<u64>();
         *self.retired_ingress.entry(generation.vni).or_default() += generation.ingress_dropped();
+        if generation.spec.sampling.is_some() {
+            let retired = self.retired_samples.entry(generation.vni).or_default();
+            *retired = plus(*retired, generation.sampled());
+        }
         for (name, (passed, dropped)) in generation.meter_counts() {
             let retired = self.retired_meters.entry(name).or_default();
             add(&mut retired.0, passed);
@@ -835,7 +869,11 @@ impl<'t> Port<'t> {
             .filter(|(role, _)| {
                 matches!(
                     role,
-                    Role::Deny(_) | Role::Ingress(_) | Role::IngressColor(..)
+                    Role::Deny(_)
+                        | Role::Ingress(_)
+                        | Role::VpcColor(..)
+                        | Role::Picked(_)
+                        | Role::NotPicked(_)
                 )
             })
             .map(|(role, rule)| (*role, rule.counts().unwrap_or_default()))
@@ -877,7 +915,8 @@ impl<'t> Port<'t> {
             add(&mut total.0, passed);
             add(&mut total.1, dropped);
         }
-        // Ingress meters count in their source VPCs' color groups.
+        // Ingress meters, and the peering meters of the VPCs we sample, count in the VPCs' color
+        // groups.
         for generation in self.vpcs.values() {
             for (name, (passed, dropped)) in generation.meter_counts() {
                 let total = totals.entry(name).or_default();
@@ -895,6 +934,20 @@ impl<'t> Port<'t> {
         let mut totals = self.retired_ingress.clone();
         for (vni, generation) in &self.vpcs {
             *totals.entry(*vni).or_default() += generation.ingress_dropped();
+        }
+        totals
+    }
+
+    /// What the NIC did with the packets it was about to drop on this port, ever (up to the
+    /// counters' lag), by source VPC.  This only holds the VPCs we sampled.
+    #[must_use]
+    pub fn sampled(&self) -> BTreeMap<Vni, NicCounts> {
+        let mut totals = self.retired_samples.clone();
+        for (vni, generation) in &self.vpcs {
+            if generation.spec.sampling.is_some() {
+                let total = totals.entry(*vni).or_default();
+                *total = plus(*total, generation.sampled());
+            }
         }
         totals
     }
@@ -1251,7 +1304,7 @@ pub fn with_installed<'t, R>(
 
 /// Map refused rules to software exclusions:
 ///
-/// - An ingress rule excludes itself; an ingress color rule excludes its meter.
+/// - An ingress rule excludes itself; a color rule of an ingress meter excludes the meter.
 /// - A generation rule excludes the VPC if it has ingress rules, otherwise all its peerings.
 /// - Peering rate-limit, deny and color rules exclude the affected peerings.
 ///
@@ -1271,29 +1324,22 @@ pub(crate) fn peerings(program: &Program, refused: &[(Role, Error)]) -> Result<E
             excluded.ingress_rules.insert((v6, row));
             continue;
         }
-        let ingress_meter = match *role {
-            Role::IngressColor(_, meter, _) => Some(meter),
-            _ => None,
-        };
-        if let Some(meter) = ingress_meter.and_then(|m| program.meters.get(m))
+        if let Role::VpcColor(_, meter, _) = *role
+            && let Some(meter) = program.meters.get(meter)
             && meter.scope == Scope::Ingress
         {
             excluded.ingress_meters.insert(meter.name.clone());
             continue;
         }
         let generation = match *role {
-            Role::Switch(vni)
-            | Role::Pass(vni)
-            | Role::IngressColor(vni, ..)
-            | Role::CatchAll(
-                Group::Deny(vni)
-                | Group::Police(vni)
-                | Group::Ingress(vni)
-                | Group::IngressColor(vni, _),
-            ) => Some(vni),
+            // Leaving out the peerings the meter is of is enough
+            Role::VpcColor(..) => None,
+            role => role.of_generation(),
+        }
+        .or_else(|| match *role {
             Role::Ingress(rule) => program.ingress.get(rule).map(|r| r.matches.src_vni),
             _ => None,
-        };
+        });
         if let Some(vni) = generation
             && has_ingress(vni)
         {
@@ -1315,6 +1361,8 @@ pub(crate) fn peerings(program: &Program, refused: &[(Role, Error)]) -> Result<E
                 .collect(),
             Role::Switch(vni)
             | Role::Pass(vni)
+            | Role::Picked(vni)
+            | Role::NotPicked(vni)
             | Role::CatchAll(Group::Deny(vni) | Group::Police(vni)) => program
                 .denies
                 .iter()
@@ -1328,7 +1376,7 @@ pub(crate) fn peerings(program: &Program, refused: &[(Role, Error)]) -> Result<E
                         .map(|r| r.peering),
                 )
                 .collect(),
-            Role::Color(meter, _) => program
+            Role::Color(meter, _) | Role::VpcColor(_, meter, _) => program
                 .rules
                 .iter()
                 .filter(|r| r.meter == meter)
@@ -1336,13 +1384,13 @@ pub(crate) fn peerings(program: &Program, refused: &[(Role, Error)]) -> Result<E
                 .collect(),
             Role::Root
             | Role::Ingress(_)
-            | Role::IngressColor(..)
             | Role::CatchAll(
                 Group::Root
                 | Group::Switch
                 | Group::Color(_)
                 | Group::Ingress(_)
-                | Group::IngressColor(..),
+                | Group::VpcColor(..)
+                | Group::Pick(_),
             ) => Vec::new(),
         };
         if of_role.is_empty() {
@@ -1351,6 +1399,96 @@ pub(crate) fn peerings(program: &Program, refused: &[(Role, Error)]) -> Result<E
         excluded.peerings.extend(of_role);
     }
     Ok(excluded)
+}
+
+/// Which source VPCs the NIC picks samples from while we install a program.
+///
+/// The NIC may not take the rules that pick samples, and we don't want to lose offload over them.
+/// So when it refuses a rule of a VPC we sample, we try that VPC again without sampling before we
+/// leave any of its policy in software.
+#[derive(Debug)]
+struct Sampling {
+    wanted: BTreeMap<Vni, SampleRatio>,
+    off: BTreeSet<Vni>,
+}
+
+impl Sampling {
+    fn new(wanted: BTreeMap<Vni, SampleRatio>) -> Sampling {
+        Sampling {
+            wanted,
+            off: BTreeSet::new(),
+        }
+    }
+
+    /// How often the NIC picks a sample from each source VPC, for the VPCs with sampling on.
+    fn on(&self) -> BTreeMap<Vni, SampleRatio> {
+        let mut on = self.wanted.clone();
+        on.retain(|vni, _| !self.off.contains(vni));
+        on
+    }
+
+    /// The NIC refused rules of `vnis`.  Turn sampling off for those that have it on, and return
+    /// whether there were any, in which case we should try again.
+    fn retry(&mut self, port_name: &str, vnis: impl IntoIterator<Item = Vni>) -> bool {
+        let turned: BTreeSet<Vni> = vnis
+            .into_iter()
+            .filter(|vni| self.wanted.contains_key(vni) && !self.off.contains(vni))
+            .collect();
+        if turned.is_empty() {
+            return false;
+        }
+        let vpcs: Vec<u32> = turned.iter().map(|vni| vni.as_u32()).collect();
+        warn!(
+            "port {port_name}: trying VPC(s) {vpcs:?} again without sampling the packets the NIC drops"
+        );
+        self.off.extend(turned);
+        true
+    }
+
+    /// The NIC refused a program without sampling `vnis` too, so sampling was not the reason.  Turn
+    /// it back on for the next program, which leaves out the policy the NIC refused.
+    fn turn_on(&mut self, vnis: &BTreeSet<Vni>) {
+        self.off.retain(|vni| !vnis.contains(vni));
+    }
+}
+
+/// The source VPCs that the `refused` rules of `program` are of.
+fn refused_vpcs(program: &Program, refused: &[(Role, Error)]) -> BTreeSet<Vni> {
+    refused
+        .iter()
+        .filter_map(|(role, _)| {
+            role.of_generation().or_else(|| match *role {
+                Role::Ingress(rule) => program.ingress.get(rule).map(|r| r.matches.src_vni),
+                Role::Deny(deny) => program.denies.get(deny).map(|d| d.matches.src_vni),
+                Role::Police(rule) => program.rules.get(rule).map(|r| r.matches.src_vni),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// Reports what the NIC did with the packets it was about to drop to flow export.
+#[derive(Debug, Default)]
+struct SampleReport {
+    reported: BTreeMap<Vni, NicCounts>,
+}
+
+impl SampleReport {
+    /// Add what is new in `totals` since the last call to `status`.
+    fn report(&mut self, totals: &BTreeMap<Vni, NicCounts>, status: &FlowExportStatus) {
+        for (&vni, total) in totals {
+            let reported = self.reported.entry(vni).or_default();
+            // A counter the NIC cannot read right now shows as zero
+            let new = NicCounts {
+                dropped: total.dropped.saturating_sub(reported.dropped),
+                picked: total.picked.saturating_sub(reported.picked),
+            };
+            if new != NicCounts::default() {
+                *reported = plus(*reported, new);
+                status.add_nic(vni, new);
+            }
+        }
+    }
 }
 
 /// Program `dev` with what the published ACLs and rate limits allow, and follow them until `stop`
@@ -1374,9 +1512,11 @@ pub fn run(
         }
     };
     let mut port = Port::new(&flows);
+    let mut samples = SampleReport::default();
     while !stop() {
         let (filter, limits, routes) = (acls.load(), reader.load(), routing.load());
         let ingress = ingress_reader.load();
+        let export = policy.flow_export.load();
         let destinations = routes.destinations();
         // The VPCs flow-filter names, and those the ingress policy has rules for (peered or not);
         // their VTEPs are polled for changes.
@@ -1392,6 +1532,7 @@ pub fn run(
                 || !concurrency::sync::Arc::ptr_eq(&reader.load(), &limits)
                 || !concurrency::sync::Arc::ptr_eq(&ingress_reader.load(), &ingress)
                 || !concurrency::sync::Arc::ptr_eq(&routing.load(), &routes)
+                || !concurrency::sync::Arc::ptr_eq(&policy.flow_export.load(), &export)
                 || policy.vteps.vteps(&vnis) != vteps
         };
         if !limits.attempt_offloads() {
@@ -1399,12 +1540,14 @@ pub fn run(
                 "port {port_name}: NIC offload is turned off; software alone enforces the policy"
             );
         }
+        let sampling = export.nic_ratios();
         let seen = Seen {
             filter: &filter,
             limits: &limits,
             ingress: &ingress,
             destinations: &destinations,
             vteps: &vteps,
+            sampling: &sampling,
         };
         let program = install_policy(&mut port, port_name, &seen, fate, &changed);
         if let Some(program) = &program
@@ -1433,6 +1576,7 @@ pub fn run(
         let mut next_report = clock::deadline(REPORT);
         while !changed() {
             std::thread::sleep(POLL);
+            samples.report(&port.sampled(), &policy.flow_export_status);
             if clock::now() >= next_report {
                 report(port_name, &port);
                 next_report = clock::deadline(REPORT);
@@ -1443,13 +1587,15 @@ pub fn run(
 }
 
 /// The policy as seen together: the ACLs, the rate limits, the ingress policy, where flow-filter
-/// routes, and the VTEPs.
+/// routes, the VTEPs, and what flow export samples.
 struct Seen<'a> {
     filter: &'a acl_filter::AclFilterContext,
     limits: &'a rate_limit::RateLimits<rate_limit::PeeringRules>,
     ingress: &'a rate_limit::RateLimits<rate_limit::IngressRules>,
     destinations: &'a [flow_filter::Destination],
     vteps: &'a BTreeMap<Vni, Ipv4Addr>,
+    /// How often the NIC should pick a sample from the packets it drops from each source VPC.
+    sampling: &'a BTreeMap<Vni, SampleRatio>,
 }
 
 /// Compile the policy into a program, and reconcile `port` with it: the program installed, or
@@ -1468,7 +1614,9 @@ fn install_policy(
         ingress,
         destinations,
         vteps,
+        sampling,
     } = *seen;
+    let mut sampling = Sampling::new(sampling.clone());
     // What is left in software: refused by the NIC, over its meters, or of a VPC without a VTEP.
     let mut excluded = Exclusions::default();
     loop {
@@ -1517,7 +1665,7 @@ fn install_policy(
             // Software may already enforce a policy newer than the NIC's: detach the VPCs this
             // program changes before compiling again, so that a policy republished faster than
             // it compiles never leaves the NIC enforcing an old one.
-            let detached = match super::Plan::new(&program, vteps, fate) {
+            let detached = match super::Plan::with_sampling(&program, vteps, fate, &sampling.on()) {
                 Ok(plan) => port.detach_changed(&plan),
                 Err(_) => port.clear(),
             };
@@ -1532,13 +1680,20 @@ fn install_policy(
                 info!("port {port_name}: the {peering} stays in software: {origin}: {refusal:?}");
             }
         }
-        let outcome = super::Plan::new(&program, vteps, fate).and_then(|plan| {
+        let plan = super::Plan::with_sampling(&program, vteps, fate, &sampling.on());
+        let outcome = plan.and_then(|plan| {
             let observed = port.observe();
             port.reconcile(&plan, observed)
         });
         match outcome {
             Ok(reconciled) if reconciled.refused.is_empty() => break Some(program),
             Ok(reconciled) => {
+                let vpcs = refused_vpcs(&program, &reconciled.refused);
+                if sampling.retry(port_name, vpcs.iter().copied()) {
+                    warn_refused(port_name, &program, &reconciled.refused);
+                    continue;
+                }
+                sampling.turn_on(&vpcs);
                 let Ok(refused) = peerings(&program, &reconciled.refused) else {
                     // Leaving no peering out would install the same plan again.
                     give_up(port, port_name, &"the NIC refused a rule of no peering");
@@ -1553,6 +1708,9 @@ fn install_policy(
             Err(e @ (Error::Lost { .. } | Error::Poisoned)) => {
                 error!("port {port_name}: {e}");
                 break None;
+            }
+            Err(e) if sampling.retry(port_name, sampling.on().into_keys()) => {
+                warn!("port {port_name}: {e}");
             }
             Err(e) => {
                 give_up(port, port_name, &e);
