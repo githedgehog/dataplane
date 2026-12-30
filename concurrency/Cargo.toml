@@ -22,6 +22,7 @@ _strict_provenance = []
 [dependencies]
 arc-swap = { workspace = true }
 concurrency-macros = { workspace = true, features = [] }
+crossbeam-utils = { workspace = true }
 loom = { workspace = true, optional = true, features = [] }
 parking_lot = { workspace = true, optional = true, features = [] }
 shuttle = { workspace = true, optional = true, features = [] }

@@ -8,6 +8,8 @@ use core::cell::{Cell, RefCell};
 use core::marker::PhantomData;
 use core::num::NonZero;
 
+use crossbeam_utils::CachePadded;
+
 use crate::slot::Slot;
 use crate::sync::{
     Arc, Mutex,
@@ -135,12 +137,12 @@ struct Epoch {
     cell: Arc<CachePaddedCounter>,
 }
 
-#[repr(align(64))] // cache padding to avoid false sharing if something else ends up in the same cache line
-struct CachePaddedCounter(AtomicU64);
+// cache padding to avoid false sharing if something else ends up in the same cache line
+struct CachePaddedCounter(CachePadded<AtomicU64>);
 
 impl CachePaddedCounter {
     fn new() -> Self {
-        Self(AtomicU64::new(0))
+        Self(CachePadded::new(AtomicU64::new(0)))
     }
 
     #[inline]

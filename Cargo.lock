@@ -1551,6 +1551,7 @@ version = "0.42.0"
 dependencies = [
  "arc-swap",
  "bolero",
+ "crossbeam-utils",
  "dataplane-concurrency-macros",
  "loom",
  "parking_lot 0.13.0",
@@ -2121,6 +2122,7 @@ dependencies = [
  "bitflags",
  "bolero",
  "bytecheck",
+ "crossbeam-utils",
  "dataplane-clock",
  "dataplane-common",
  "dataplane-concurrency",
