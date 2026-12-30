@@ -50,6 +50,7 @@ fn parse_failures_are_not_pipeline_drops() {
     process_burst(
         vec![frame(), TestBuffer::from_raw_data(&[0; 3])].into_iter(),
         rx_if,
+        |_| None,
         &mut pipeline,
         &mut packets,
         None,
@@ -65,6 +66,7 @@ fn parse_failures_are_not_pipeline_drops() {
     process_burst(
         [frame()].into_iter(),
         rx_if,
+        |_| None,
         &mut pipeline,
         &mut packets,
         None,
@@ -75,6 +77,28 @@ fn parse_failures_are_not_pipeline_drops() {
     assert_eq!(counters.rx, 3);
     assert_eq!(counters.parse_errors, 1);
     assert_eq!(drops(&packets), 0);
+}
+
+/// Check that the pipeline sees which packets the NIC picked for a sample, and how often it picks
+#[test]
+fn the_pipeline_knows_what_the_nic_picked() {
+    let picked = SampleRatio::from_mark(10);
+    assert!(picked.is_some());
+    // The NIC picked the first two frames, and the first one does not parse
+    let samples = std::cell::RefCell::new([picked, picked, None].into_iter());
+    let mut packets = Vec::new();
+    process_burst(
+        [TestBuffer::from_raw_data(&[0; 3]), frame(), frame()].into_iter(),
+        InterfaceIndex::try_new(1).unwrap(),
+        |_| samples.borrow_mut().next().flatten(),
+        &mut Count(0),
+        &mut packets,
+        None,
+        &mut Vec::new(),
+        &mut RxCounters::default(),
+    );
+    let samples: Vec<_> = packets.iter().map(|p| p.meta().nic_sample).collect();
+    assert_eq!(samples, [picked, None]);
 }
 
 /// Every packet comes back for the caller to count and free, drops included; `process_burst` counts
@@ -93,6 +117,7 @@ fn drop_verdicts_come_back_to_the_caller() {
     process_burst(
         (0..5).map(|_| frame()),
         InterfaceIndex::try_new(1).unwrap(),
+        |_| None,
         &mut pipeline,
         &mut packets,
         None,
@@ -124,6 +149,7 @@ fn verdicts_other_than_local_and_delivered_are_dropped() {
     process_burst(
         (0..3).map(|_| frame()),
         InterfaceIndex::try_new(1).unwrap(),
+        |_| None,
         &mut pipeline,
         &mut packets,
         None,
@@ -142,6 +168,7 @@ fn additional_pipeline_outputs_do_not_count_as_drops() {
     process_burst(
         [frame()].into_iter(),
         InterfaceIndex::try_new(1).unwrap(),
+        |_| None,
         &mut pipeline,
         &mut packets,
         None,
@@ -298,6 +325,7 @@ fn control_traffic_the_nic_does_not_steer_skips_the_pipeline() {
         process_burst(
             [arp(), frame()].into_iter(),
             InterfaceIndex::try_new(1).unwrap(),
+            |_| None,
             &mut pipeline,
             &mut packets,
             early.as_deref(),
