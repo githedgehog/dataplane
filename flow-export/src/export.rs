@@ -381,6 +381,13 @@ impl<T: Transport> Exporter<T> {
         out.opened = None;
     }
 
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# the sFlow Agent must not wait for a buffer
+    //# to fill with samples before sending the sFlow Datagram.
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# The sFlow Agent
+    //# may at most delay a sample by 1 second before it is required to send
+    //# the datagram.
     /// Send every datagram whose first sample has waited [`Self::DUE_AFTER`]
     pub fn flush_due(&mut self, now: Instant) {
         for output in 0..self.outputs.len() {

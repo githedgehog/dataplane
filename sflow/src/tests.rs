@@ -48,6 +48,45 @@ fn words(words: &[u32]) -> Vec<u8> {
 
 /// Check the bytes word by word against the XDR in the specifications.  We try sampled headers that
 /// need 0 to 3 bytes of padding.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# The format of the sFlow datagram is specified using the XDR standard
+//# [32].
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# VERSION5 = 5
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# An sFlow implementor should use the standard structures
+//# where possible, even if they can only be partially
+//# populated.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# An agent must not mix compact/expanded encodings.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# Otherwise the expanded formats must
+//# be used for all interfaces.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# /* Format of a single expanded flow sample */
+//# /* opaque = sample_data; enterprise = 0; format = 3 */
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# /* Raw Packet Header */
+//# /* opaque = flow_data; enterprise = 0; format = 1 */
+//= https://sflow.org/sflow_tunnels.txt#section-3
+//= type=test
+//# /* opaque_flow_data; enterprise = 0; format = 1029 */
+//# struct extended_vni_egress {
+//# unsigned int vni;
+//# }
+//= https://sflow.org/sflow_tunnels.txt#section-3
+//= type=test
+//# /* opaque_flow_data; enterprise = 0; format = 1030 */
+//# struct extended_vni_ingress {
+//# unsigned int vni;
+//# }
 #[test]
 fn a_datagram_is_encoded_as_specified() {
     for length in 5..=8 {
@@ -106,10 +145,24 @@ fn check_encoding(header: &[u8]) {
     assert_eq!(expected.len(), 7 * 4 + 8 + sample_length as usize);
 }
 
-/// Check that an IPv6 agent address uses type 2 and 16 bytes.  Also check that we can set the
-/// sequence number and uptime before sending.
+/// Check that an IPv4 agent address uses type 1 and 4 bytes, and an IPv6 one type 2 and 16 bytes.
+/// Also check that we can set the sequence number and uptime before sending.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# enum address_type {
+//# UNKNOWN  = 0,
+//# IP_V4    = 1,
+//# IP_V6    = 2
+//# }
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# Should be set as close to
+//# datagram transmission time as possible.
 #[test]
 fn ipv6_agents_and_late_sequence_numbers() {
+    let v4 = Datagram::new(&HEADER, 1400);
+    assert_eq!(v4.bytes(), words(&[5, 1, 0x0A00_0001, 0, 7, 1000, 0]));
+
     let header = DatagramHeader {
         agent: IpAddr::V6(Ipv6Addr::LOCALHOST),
         ..HEADER
@@ -154,6 +207,27 @@ fn a_full_datagram_is_left_unchanged() {
 }
 
 /// Check that discard reasons and special interfaces use the codes from the specification
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# 0 if interface is not known.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# - format = 0 single interface
+//# value is ifIndex of the interface.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# In the output field,
+//# this value is used to indicate packets for which the
+//# destination was the device itself
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# - format = 1 packet discarded
+//# value is a reason code.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# - format = 2 multiple destination interfaces
+//# value is the number of interfaces. A value of 0
+//# indicates an unknown number greater than 1.
 #[test]
 fn interfaces_have_their_formats() {
     let cases = [
@@ -171,6 +245,74 @@ fn interfaces_have_their_formats() {
     for (interface, expected) in cases {
         assert_eq!(interface.format_value(), expected, "{interface:?}");
     }
+}
+
+/// Check the code of every discard reason
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# 0 - 255 use ICMP Destination Unreachable codes
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# 256 = unknown
+//# 257 = ttl exceeded
+//# 258 = ACL
+//# 259 = no buffer space
+//# 260 = RED
+//# 261 = traffic shaping/rate limiting
+//# 262 = packet too big (for protocols that don't
+//# support fragmentation)
+#[test]
+fn discard_reasons_have_their_codes() {
+    let cases = [
+        (DiscardReason::Unreachable(0), 0),
+        (DiscardReason::Unreachable(255), 255),
+        (DiscardReason::Unknown, 256),
+        (DiscardReason::TtlExceeded, 257),
+        (DiscardReason::Acl, 258),
+        (DiscardReason::NoBufferSpace, 259),
+        (DiscardReason::Red, 260),
+        (DiscardReason::RateLimit, 261),
+        (DiscardReason::TooBig, 262),
+    ];
+    for (reason, code) in cases {
+        assert_eq!(reason.code(), code, "{reason:?}");
+    }
+}
+
+/// Check the codes of the header protocols and the data source type
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# 0 = ifIndex
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# ETHERNET-ISO88023    = 1,
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# IPv4                 = 11,
+//# IPv6                 = 12,
+#[test]
+fn protocols_and_sources_have_their_codes() {
+    assert_eq!(HeaderProtocol::Ethernet.code(), 1);
+    assert_eq!(HeaderProtocol::Ipv4.code(), 11);
+    assert_eq!(HeaderProtocol::Ipv6.code(), 12);
+    assert_eq!(SourceType::IfIndex.code(), 0);
+}
+
+/// Check that the enterprise goes above the 12 bits of the format.  Everything we write has
+/// enterprise 0, so the other tests cannot tell.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# - The most significant 20 bits correspond to the SMI Private Enterprise
+//# Code of the entity responsible for the structure definition. A value
+//# of zero is used to denote standard structures defined by sflow.org.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# - The least significant 12 bits are a structure format number assigned
+//# by the enterprise
+#[test]
+fn a_data_format_holds_the_enterprise_and_the_format() {
+    assert_eq!(data_format(STANDARD, 3), 3);
+    assert_eq!(data_format(1, 0xFFF), 0x1FFF);
 }
 
 /// Check that `sflow-parser`, which shares no code with us, reads every field with the value we

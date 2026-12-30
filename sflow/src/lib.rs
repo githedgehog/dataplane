@@ -81,6 +81,13 @@ const VNI_EGRESS: u32 = 1029;
 const VNI_INGRESS: u32 = 1030;
 
 /// Pack a 20-bit enterprise and a 12-bit format into one `data_format` word
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# - The most significant 20 bits correspond to the SMI Private Enterprise
+//# Code of the entity responsible for the structure definition. A value
+//# of zero is used to denote standard structures defined by sflow.org.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# - The least significant 12 bits are a structure format number assigned
+//# by the enterprise
 const fn data_format(enterprise: u32, format: u32) -> u32 {
     (enterprise << 12) | format
 }
@@ -97,6 +104,8 @@ pub enum SourceType {
 }
 
 impl SourceType {
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# 0 = ifIndex
     fn code(self) -> u32 {
         match self {
             SourceType::IfIndex => 0,
@@ -135,6 +144,17 @@ pub enum DiscardReason {
 }
 
 impl DiscardReason {
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# 0 - 255 use ICMP Destination Unreachable codes
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# 256 = unknown
+    //# 257 = ttl exceeded
+    //# 258 = ACL
+    //# 259 = no buffer space
+    //# 260 = RED
+    //# 261 = traffic shaping/rate limiting
+    //# 262 = packet too big (for protocols that don't
+    //# support fragmentation)
     /// Return the reason code
     #[must_use]
     pub fn code(self) -> u32 {
@@ -172,6 +192,22 @@ impl Interface {
     /// The `ifIndex` value for the device itself
     const INTERNAL: u32 = 0x3FFF_FFFF;
 
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# 0 if interface is not known.
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# - format = 0 single interface
+    //# value is ifIndex of the interface.
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# In the output field,
+    //# this value is used to indicate packets for which the
+    //# destination was the device itself
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# - format = 1 packet discarded
+    //# value is a reason code.
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# - format = 2 multiple destination interfaces
+    //# value is the number of interfaces. A value of 0
+    //# indicates an unknown number greater than 1.
     fn format_value(self) -> (u32, u32) {
         match self {
             Interface::Unknown => (0, 0),
@@ -195,6 +231,11 @@ pub enum HeaderProtocol {
 }
 
 impl HeaderProtocol {
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# ETHERNET-ISO88023    = 1,
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# IPv4                 = 11,
+    //# IPv6                 = 12,
     fn code(self) -> u32 {
         match self {
             HeaderProtocol::Ethernet => 1,
@@ -311,6 +352,14 @@ impl Datagram {
         datagram
     }
 
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# VERSION5 = 5
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# enum address_type {
+    //# UNKNOWN  = 0,
+    //# IP_V4    = 1,
+    //# IP_V6    = 2
+    //# }
     /// Empty the datagram and give it `header`
     pub fn restart(&mut self, header: &DatagramHeader) {
         self.bytes.clear();
@@ -341,6 +390,9 @@ impl Datagram {
         self.bytes[at..at + 4].copy_from_slice(&sequence.to_be_bytes());
     }
 
+    //= https://sflow.org/sflow_version_5.txt#section-5
+    //# Should be set as close to
+    //# datagram transmission time as possible.
     /// Set the datagram's uptime to the time we send it
     pub fn set_uptime(&mut self, uptime_ms: u32) {
         let at = self.count_at - 4;
@@ -394,6 +446,10 @@ fn put(bytes: &mut Vec<u8>, word: u32) {
     bytes.extend_from_slice(&word.to_be_bytes());
 }
 
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# An sFlow implementor should use the standard structures
+//# where possible, even if they can only be partially
+//# populated.
 /// Write a record of type `format` as a `data_format` followed by an opaque that `body` fills in
 fn put_record(
     bytes: &mut Vec<u8>,
@@ -409,6 +465,9 @@ fn put_record(
     Ok(())
 }
 
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# The format of the sFlow datagram is specified using the XDR standard
+//# [32].
 /// Write variable-length opaque data as its length, its bytes, and zeros up to a multiple of four
 fn put_opaque(bytes: &mut Vec<u8>, data: &[u8]) -> Result<(), PushError> {
     put(
@@ -420,6 +479,20 @@ fn put_opaque(bytes: &mut Vec<u8>, data: &[u8]) -> Result<(), PushError> {
     Ok(())
 }
 
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# An agent must not mix compact/expanded encodings.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=exception
+//= reason=The gateway uses large interface indices because its VPC interfaces start at 2^24
+//# If an agent
+//# will never use ifIndex numbers >= 2^24 then it must use compact
+//# encodings for all interfaces.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# Otherwise the expanded formats must
+//# be used for all interfaces.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# /* Format of a single expanded flow sample */
+//# /* opaque = sample_data; enterprise = 0; format = 3 */
 fn write_sample(bytes: &mut Vec<u8>, sample: &FlowSample<'_>) -> Result<(), PushError> {
     put_record(bytes, FLOW_SAMPLE_EXPANDED, |bytes| {
         put(bytes, sample.sequence);
@@ -444,6 +517,19 @@ fn write_sample(bytes: &mut Vec<u8>, sample: &FlowSample<'_>) -> Result<(), Push
     })
 }
 
+//= https://sflow.org/sflow_version_5.txt#section-5
+//# /* Raw Packet Header */
+//# /* opaque = flow_data; enterprise = 0; format = 1 */
+//= https://sflow.org/sflow_tunnels.txt#section-3
+//# /* opaque_flow_data; enterprise = 0; format = 1029 */
+//# struct extended_vni_egress {
+//# unsigned int vni;
+//# }
+//= https://sflow.org/sflow_tunnels.txt#section-3
+//# /* opaque_flow_data; enterprise = 0; format = 1030 */
+//# struct extended_vni_ingress {
+//# unsigned int vni;
+//# }
 fn write_record(bytes: &mut Vec<u8>, record: &FlowRecord<'_>) -> Result<(), PushError> {
     match record {
         FlowRecord::SampledHeader(header) => put_record(bytes, SAMPLED_HEADER, |bytes| {

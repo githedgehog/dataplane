@@ -1,0 +1,94 @@
+THIS IS NOT THE SPECIFICATION.  It only has the sentences and definitions
+of "sFlow Version 5" that our code cites.  Read the real document at
+https://sflow.org/sflow_version_5.txt
+
+We don't commit the full specification because of its license
+(https://inmon.com/technology/sflowlicense.txt).  It is free to read and to
+implement, but the license does not let us modify the text or pass on that
+right.  We cannot publish it under this repository's Apache license.
+
+Duvet reads this file instead of downloading the specification because it
+is stored where Duvet keeps its copy.  Each quote is word for word and sits
+under the heading of the section it comes from.  To cite something new, copy
+its text here from the real document, then add it to
+.duvet/requirements/sflow.org/sflow_version_5/section-5.toml
+
+sFlow Version 5 is Copyright (C) sFlow.org (2004). All Rights Reserved.
+
+5. sFlow Datagram Format
+
+   The format of the sFlow datagram is specified using the XDR standard
+   [32].
+
+   included in each datagram, the sFlow Agent must not wait for a buffer
+   to fill with samples before sending the sFlow Datagram. sFlow is
+   intended to provide timely information on traffic. The sFlow Agent
+   may at most delay a sample by 1 second before it is required to send
+   the datagram.
+
+enum address_type {
+   UNKNOWN  = 0,
+   IP_V4    = 1,
+   IP_V6    = 2
+}
+
+       - The most significant 20 bits correspond to the SMI Private Enterprise
+         Code of the entity responsible for the structure definition. A value
+         of zero is used to denote standard structures defined by sflow.org.
+
+       - The least significant 12 bits are a structure format number assigned
+         by the enterprise
+
+     An sFlow implementor should use the standard structures
+     where possible, even if they can only be partially
+     populated.
+
+        0 = ifIndex
+
+     0 if interface is not known.
+
+        - format = 0 single interface
+            value is ifIndex of the interface.
+
+            In the output field,
+            this value is used to indicate packets for which the
+            destination was the device itself
+
+        - format = 1 packet discarded
+            value is a reason code.
+
+                0 - 255 use ICMP Destination Unreachable codes
+
+                256 = unknown
+                257 = ttl exceeded
+                258 = ACL
+                259 = no buffer space
+                260 = RED
+                261 = traffic shaping/rate limiting
+                262 = packet too big (for protocols that don't
+                      support fragmentation)
+
+        - format = 2 multiple destination interfaces
+            value is the number of interfaces. A value of 0
+            indicates an unknown number greater than 1.
+
+   An agent must not mix compact/expanded encodings.  If an agent
+   will never use ifIndex numbers >= 2^24 then it must use compact
+   encodings for all interfaces.  Otherwise the expanded formats must
+   be used for all interfaces.
+
+/* Format of a single expanded flow sample */
+/* opaque = sample_data; enterprise = 0; format = 3 */
+
+                                                  Should be set as close to
+                                     datagram transmission time as possible.
+
+   VERSION5 = 5
+
+   ETHERNET-ISO88023    = 1,
+
+   IPv4                 = 11,
+   IPv6                 = 12,
+
+/* Raw Packet Header */
+/* opaque = flow_data; enterprise = 0; format = 1 */

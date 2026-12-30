@@ -22,7 +22,7 @@ Everything under `.duvet/` is committed except `reports/`.
 | --- | --- |
 | `.duvet/config.toml` | The crates that get scanned (`[[source]]`) and the specifications tracked (`[[specification]]`) |
 | `.duvet/specifications/**.txt` | Vendored specification text; duvet fetches only when the file is missing, so the report needs no network |
-| `.duvet/requirements/**/section-*.toml` | Requirements extracted from that text; generated, never hand-edited |
+| `.duvet/requirements/**/section-*.toml` | Requirements extracted from that text; generated, never hand-edited, except for [specifications we cannot commit](#specifications-we-cannot-commit) |
 | `.duvet/snapshot.txt` | The committed report; `just duvet-check` fails when it drifts |
 
 ## Writing a citation
@@ -117,6 +117,22 @@ Each of them has its own section 5, duvet keys requirements by section anchor, s
 and the earlier ones lose whole sections.
 Nothing warns you: the report still succeeds and still quotes a requirement count, just a much smaller one than the
 member RFCs hold between them.
+
+### Specifications we cannot commit
+
+Some specifications are free to read, but their license does not let us publish them here.
+The sFlow specifications are like this.
+For these, commit a file with only the text we cite in the place where duvet would store the download
+(e.g., `.duvet/specifications/sflow.org/sflow_version_5.txt`).
+Copy each quote word for word under its section heading, and start the file with a link to the real document and the
+reason we don't commit it.
+duvet then checks our citations against the quotes, and it needs no network.
+It cannot tell that a quote matches the real document or that we left out a requirement, so check both by hand.
+
+duvet only extracts requirements that use the uppercase [RFC 2119] keywords.
+If a specification does not use them, write its files under `.duvet/requirements/` by hand and give each quote its
+`level`.
+`just duvet` leaves these files alone.
 
 ## Proving a citation is more than a comment
 

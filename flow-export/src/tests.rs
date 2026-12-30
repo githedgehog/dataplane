@@ -483,6 +483,15 @@ fn samples_are_exported_to_every_collector() {
 /// Check that we send a datagram when it is full and start the next one with the next sequence
 /// number.  We also send a datagram once its first sample has waited long enough, even if it is
 /// not full.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# the sFlow Agent must not wait for a buffer
+//# to fill with samples before sending the sFlow Datagram.
+//= https://sflow.org/sflow_version_5.txt#section-5
+//= type=test
+//# The sFlow Agent
+//# may at most delay a sample by 1 second before it is required to send
+//# the datagram.
 #[test]
 fn datagrams_are_sent_when_full_or_due() {
     let mut pipeline = Pipeline::new(vec![sampler(Some(VPC_1), None, Some(1))], 64);
