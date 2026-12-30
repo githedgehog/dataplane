@@ -12,7 +12,7 @@ use config::external::flowexport::PacketRecord;
 use crossbeam_utils::CachePadded;
 use net::buffer::PacketBufferMut;
 use net::headers::{Net, TryEth, TryIp};
-use net::packet::{Packet, VpcDiscriminant};
+use net::packet::{Packet, SampleRatio, VpcDiscriminant};
 use net::vxlan::Vni;
 use pipeline::NetworkFunction;
 use rand::rngs::SmallRng;
@@ -36,6 +36,10 @@ const FCS: u32 = 4;
 /// skips a random number of packets between samples, picked uniformly from 1 to twice its rate
 /// minus one.  This way we sample one packet in `rate` on average, and no traffic pattern can stay
 /// in step with the sampler.
+///
+/// When the NIC drops packets for us, it picks a random few of them and sends them here instead
+/// (see [`SampleRatio`]).  Those packets already had their one chance to be sampled, so they do not
+/// use up the skip count.  We only discard the ones the NIC picked beyond the sampler's rate.
 ///
 /// A sample keeps the first bytes of the packet and waits in [`WorkerSamples`] until the end of the
 /// pipeline, where we know what happened to the packet.
@@ -104,6 +108,20 @@ impl SampleStage {
         rng.random_range(1..=2 * u64::from(rate.get()) - 1)
     }
 
+    /// Decide whether to sample a packet that the NIC picked with `ratio` for a sampler that wants
+    /// one packet in `rate`.  Returns the rate of the sample, or `None` to not sample the packet.
+    ///
+    /// The NIC usually picks more packets than the sampler wants.  We then keep `ratio` out of
+    /// `rate` of them, which leaves one packet in `rate`.  If the NIC picks fewer, we keep them all
+    /// and the sample has the NIC's rate.
+    fn keep(rng: &mut SmallRng, ratio: SampleRatio, rate: NonZeroU32) -> Option<NonZeroU32> {
+        let one_in = ratio.one_in();
+        if one_in >= rate {
+            return Some(one_in);
+        }
+        (rng.random_range(0..rate.get()) < one_in.get()).then_some(rate)
+    }
+
     /// Switch to `plan`.  We start the skip counts over since the samplers may have changed.
     fn follow(&mut self, plan: Arc<Plan>, kept: &mut Samples) {
         self.skips = plan
@@ -132,7 +150,7 @@ impl SampleStage {
     }
 
     /// Count `packet` for the sampler `found` says it belongs to, and sample it if it is that
-    /// sampler's turn
+    /// sampler's turn or if the NIC picked it
     fn sample<Buf: PacketBufferMut>(
         &mut self,
         plan: &Plan,
@@ -148,12 +166,20 @@ impl SampleStage {
         kept.counted[found.source] += 1;
         let counts = &kept.counts[found.source];
         counts.packet();
-        let skip = &mut self.skips[found.rule];
-        *skip -= 1;
-        if *skip > 0 {
-            return;
-        }
-        *skip = Self::skip(&mut self.rng, rate);
+        let rate = if let Some(ratio) = packet.meta().nic_sample {
+            let Some(rate) = Self::keep(&mut self.rng, ratio, rate) else {
+                return;
+            };
+            rate
+        } else {
+            let skip = &mut self.skips[found.rule];
+            *skip -= 1;
+            if *skip > 0 {
+                return;
+            }
+            *skip = Self::skip(&mut self.rng, rate);
+            rate
+        };
         counts.sample();
         let Some((buffer, protocol, frame_length, stripped)) =
             self.copy(packet, sampler.header_bytes)
@@ -172,6 +198,7 @@ impl SampleStage {
             source: found.source,
             sampler: found.sampler,
             dst: to,
+            rate,
             pool,
             drops: kept.lost[found.source],
         };

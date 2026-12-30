@@ -315,7 +315,14 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
     };
     let shown = cli.provide();
     for line in [
-        format!("{:>10} {:>16} {:>12} {:>12}", local.as_u32(), 3, 3, 0),
+        format!(
+            "{:>10} {:>16} {:>12} {:>12} {:>16}",
+            local.as_u32(),
+            3,
+            3,
+            0,
+            0
+        ),
         "exported 3 samples in 1 datagrams; 0 send errors; dropped 0 stale and 0 too large \
          samples"
             .to_owned(),

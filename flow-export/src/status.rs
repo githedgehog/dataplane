@@ -27,6 +27,12 @@ pub struct VpcTotals {
     /// buffer to copy the packet into, no room in the worker or the queue, or no exporter to take
     /// it.
     pub lost: u64,
+    /// Packets the NIC dropped, so the workers never saw them.  This only counts packets from VPCs
+    /// that the NIC picks samples from.
+    pub nic_dropped: u64,
+    /// Packets the NIC would have dropped but sent to the workers because it picked them for a
+    /// sample.  `packets` counts these too once they arrive.
+    pub nic_picked: u64,
 }
 
 /// What flow export did since the process started.  The totals never go down, even when the
@@ -78,8 +84,18 @@ impl WorkerCounts {
             packets: self.packets.load(Ordering::Relaxed),
             samples: self.samples.load(Ordering::Relaxed),
             lost: self.lost.load(Ordering::Relaxed),
+            ..VpcTotals::default()
         }
     }
+}
+
+/// What a NIC did with the packets of one source VPC that it was about to drop
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NicCounts {
+    /// Packets it dropped
+    pub dropped: u64,
+    /// Packets it picked for a sample and sent to the workers instead
+    pub picked: u64,
 }
 
 #[derive(Debug, Default)]
@@ -88,6 +104,9 @@ struct Shared {
     workers: Mutex<BTreeMap<Vni, Vec<Arc<CachePadded<WorkerCounts>>>>>,
     /// Packets the workers could not look up in the plan's table
     failed_lookups: AtomicU64,
+    /// What the NIC did with the packets it was about to drop, by source VPC.  Several ports add to
+    /// these.
+    nic: Mutex<BTreeMap<Vni, NicCounts>>,
     /// The exporter's counts from the last time it published them
     export: Mutex<ExportCounts>,
     /// Held while publishing so that concurrent scrapes publish one at a time
@@ -119,10 +138,24 @@ impl FlowExportStatus {
             .fetch_add(packets as u64, Ordering::Relaxed);
     }
 
+    /// Add `new` to what the NIC did with the packets from `vni`
+    pub fn add_nic(&self, vni: Vni, new: NicCounts) {
+        let mut nic = self.0.nic.lock();
+        let counts = nic.entry(vni).or_default();
+        counts.dropped += new.dropped;
+        counts.picked += new.picked;
+    }
+
+    /// Return the packets the NIC dropped from each source VPC since the process started
+    pub(crate) fn nic_dropped(&self) -> BTreeMap<Vni, u64> {
+        let nic = self.0.nic.lock();
+        nic.iter().map(|(&vni, c)| (vni, c.dropped)).collect()
+    }
+
     /// Return the totals the workers counted and the exporter last published
     #[must_use]
     pub fn totals(&self) -> Totals {
-        let vpcs = self
+        let mut vpcs: BTreeMap<Vni, VpcTotals> = self
             .0
             .workers
             .lock()
@@ -136,10 +169,16 @@ impl FlowExportStatus {
                             packets: sum.packets + w.packets,
                             samples: sum.samples + w.samples,
                             lost: sum.lost + w.lost,
+                            ..sum
                         });
                 (*vni, total)
             })
             .collect();
+        for (vni, nic) in &*self.0.nic.lock() {
+            let total = vpcs.entry(*vni).or_default();
+            total.nic_dropped = nic.dropped;
+            total.nic_picked = nic.picked;
+        }
         Totals {
             vpcs,
             failed_lookups: self.0.failed_lookups.load(Ordering::Relaxed),
@@ -175,6 +214,16 @@ impl FlowExportStatus {
                 "flow_export_lost_samples_total",
                 "Flow export samples lost before the exporter's queue, by source VNI",
                 |t| t.lost,
+            ),
+            (
+                "flow_export_nic_dropped_packets_total",
+                "Packets the NIC dropped from VPCs whose drops flow export samples, by source VNI",
+                |t| t.nic_dropped,
+            ),
+            (
+                "flow_export_nic_picked_packets_total",
+                "Packets the NIC sent to software for a sample instead of dropping, by source VNI",
+                |t| t.nic_picked,
             ),
         ];
         for (name, description, total) in by_vpc {
@@ -284,17 +333,18 @@ impl Display for View<'_> {
             writeln!(f)?;
             writeln!(
                 f,
-                "{:>10} {:>16} {:>12} {:>12}",
-                "source VNI", "packets", "samples", "lost"
+                "{:>10} {:>16} {:>12} {:>12} {:>16}",
+                "source VNI", "packets", "samples", "lost", "NIC drops"
             )?;
             for (vni, t) in &totals.vpcs {
                 writeln!(
                     f,
-                    "{:>10} {:>16} {:>12} {:>12}",
+                    "{:>10} {:>16} {:>12} {:>12} {:>16}",
                     vni.as_u32(),
                     t.packets,
                     t.samples,
-                    t.lost
+                    t.lost,
+                    t.nic_dropped
                 )?;
             }
         }
