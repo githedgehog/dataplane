@@ -58,8 +58,9 @@ impl<'t> TemplateFlows<'t> {
     ///
     /// # Errors
     ///
-    /// Returns [`TemplateError::TooManyTemplates`] for more than 255 templates of a kind, or the
-    /// PMD's error.
+    /// Returns [`TemplateError::TooManyTemplates`] for more than 255 templates of a kind,
+    /// [`TemplateError::RandomCapacity`] for a table that matches packets at random and holds more
+    /// than one rule, or the PMD's error.
     pub fn table<D: Domain>(
         &'t self,
         config: TableConfig,
@@ -82,6 +83,10 @@ impl<'t> TemplateFlows<'t> {
         }
         for action in actions {
             same_port("an actions template", self.port, action.port)?;
+        }
+        let mut shapes = patterns.iter().flat_map(|p| &p.shapes);
+        if config.capacity != 1 && shapes.any(ItemShape::is_random) {
+            return Err(TemplateError::RandomCapacity(config.capacity));
         }
         let count = |n: usize| u8::try_from(n).map_err(|_| TemplateError::TooManyTemplates(n));
         let (n_patterns, n_actions) = (count(patterns.len())?, count(actions.len())?);

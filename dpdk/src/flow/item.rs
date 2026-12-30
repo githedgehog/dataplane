@@ -9,8 +9,8 @@ use core::ptr::{from_ref, null};
 
 use dpdk_sys::{
     rte_flow_item, rte_flow_item_eth, rte_flow_item_ipv4, rte_flow_item_ipv6,
-    rte_flow_item_meter_color, rte_flow_item_tcp, rte_flow_item_type as it, rte_flow_item_udp,
-    rte_flow_item_vlan, rte_flow_item_vxlan,
+    rte_flow_item_meter_color, rte_flow_item_random, rte_flow_item_tcp, rte_flow_item_type as it,
+    rte_flow_item_udp, rte_flow_item_vlan, rte_flow_item_vxlan,
 };
 
 /// Owned match criteria, kept in place while the PMD reads their pointers: spec and mask, and for
@@ -32,6 +32,7 @@ pub(crate) enum MatchItem {
     ),
     Vxlan(rte_flow_item_vxlan, rte_flow_item_vxlan),
     MeterColor(rte_flow_item_meter_color, rte_flow_item_meter_color),
+    Random(rte_flow_item_random, rte_flow_item_random),
 }
 
 impl MatchItem {
@@ -45,6 +46,7 @@ impl MatchItem {
             MatchItem::Tcp(..) => it::RTE_FLOW_ITEM_TYPE_TCP,
             MatchItem::Vxlan(..) => it::RTE_FLOW_ITEM_TYPE_VXLAN,
             MatchItem::MeterColor(..) => it::RTE_FLOW_ITEM_TYPE_METER_COLOR,
+            MatchItem::Random(..) => it::RTE_FLOW_ITEM_TYPE_RANDOM,
         }
     }
 
@@ -59,6 +61,7 @@ impl MatchItem {
             MatchItem::Tcp(spec, ..) => from_ref(spec).cast(),
             MatchItem::Vxlan(spec, _) => from_ref(spec).cast(),
             MatchItem::MeterColor(spec, _) => from_ref(spec).cast(),
+            MatchItem::Random(spec, _) => from_ref(spec).cast(),
         }
     }
 
@@ -73,6 +76,7 @@ impl MatchItem {
             MatchItem::Tcp(_, mask, _) => from_ref(mask).cast(),
             MatchItem::Vxlan(_, mask) => from_ref(mask).cast(),
             MatchItem::MeterColor(_, mask) => from_ref(mask).cast(),
+            MatchItem::Random(_, mask) => from_ref(mask).cast(),
         }
     }
 
