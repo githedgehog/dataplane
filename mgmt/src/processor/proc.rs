@@ -904,3 +904,84 @@ impl ConfigProcessor {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::external::flowexport::{
+        Attribute, Direction, Exporter, FlowExport, PacketRecord, Sampler, SflowExporter, Strategy,
+    };
+    use config::external::overlay::ratelimit::RateLimitTables;
+    use std::num::NonZeroU32;
+
+    /// Build a flow export that samples one packet in `rate` from VPC-1
+    fn sampling_vpc_1(rate: u32) -> FlowExport {
+        let sflow = SflowExporter {
+            agent: "10.0.0.1".parse().unwrap(),
+            sub_agent_id: 0,
+            collectors: vec!["192.0.2.1:6343".parse().unwrap()],
+        };
+        FlowExport {
+            exporters: [("noc".to_owned(), Exporter::Sflow(sflow))].into(),
+            samplers: vec![Sampler {
+                direction: Direction::Ingress,
+                from: Some("VPC-1".to_owned()),
+                to: None,
+                sampling: vec![Strategy::Uniform(NonZeroU32::new(rate).unwrap())],
+                record: PacketRecord::default(),
+                annotate: [Attribute::DstVpc].into(),
+                exporters: ["noc".to_owned()].into(),
+            }],
+        }
+    }
+
+    /// Check that applying a configuration publishes its flow export plan.  Also check that the
+    /// plan stays the same, and keeps its generation, when we apply the configuration again or
+    /// apply one that only changes something else.
+    #[test]
+    #[dpdk::with_eal]
+    fn applying_a_config_publishes_its_flow_export_plan() {
+        let mut config = crate::tests::mgmt::test::sample_external_config();
+        config.flow_export = sampling_vpc_1(1000);
+        let writer = FlowExportWriter::default();
+        let apply = |config: &ExternalConfig| {
+            let validated = config.clone().validate().unwrap();
+            apply_flow_export_config(&validated, &writer).unwrap();
+            let vpcs = validated.external().overlay().vpc_table();
+            let vpc_1 = vpcs.values().find(|vpc| vpc.name() == "VPC-1").unwrap();
+            (writer.load(), vpc_1.vni())
+        };
+
+        let before = writer.load().generation();
+        let (plan, vpc_1) = apply(&config);
+        assert_eq!(plan.generation(), before + 1);
+        assert_eq!(plan.source_count(), 1);
+        assert_eq!(plan.source_vni(0), Some(vpc_1));
+        let [sampler] = plan.samplers() else {
+            panic!("not one sampler: {:?}", plan.samplers());
+        };
+        assert_eq!((sampler.from, sampler.to), (Some(vpc_1), None));
+        assert_eq!(sampler.rate, NonZeroU32::new(1000));
+        assert!(sampler.dst_vpc);
+        assert_eq!(*sampler.exporters, [0]);
+        let expected: Vec<_> = config.flow_export.exporters.clone().into_iter().collect();
+        assert_eq!(plan.exporters(), expected);
+
+        let (again, _) = apply(&config);
+        assert!(Arc::ptr_eq(&plan, &again));
+
+        config.genid += 1;
+        config.overlay.rate_limits = RateLimitTables::default();
+        let (unrelated, _) = apply(&config);
+        assert!(Arc::ptr_eq(&plan, &unrelated));
+
+        config.flow_export = sampling_vpc_1(500);
+        let (changed, _) = apply(&config);
+        assert_eq!(changed.generation(), plan.generation() + 1);
+        assert_eq!(changed.samplers()[0].rate, NonZeroU32::new(500));
+
+        config.flow_export = FlowExport::default();
+        let (off, _) = apply(&config);
+        assert!(off.is_inert());
+    }
+}

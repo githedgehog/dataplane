@@ -4,4 +4,4 @@
 //! Mgmt tests
 
 #[cfg(test)]
-mod mgmt;
+pub(crate) mod mgmt;
