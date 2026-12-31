@@ -5,7 +5,7 @@
 
 use crate::PacketSummary;
 use crate::context::{AclKey, AclTables, LookupResult, PRODUCTION_BACKEND, RuleRow};
-use concurrency::slot::Slot;
+use concurrency::slot::{Slot, SlotGuard};
 use concurrency::sync::Arc;
 use config::ConfigError;
 use config::external::overlay::ValidatedOverlay;
@@ -150,13 +150,8 @@ pub struct AclFilterContextReader(Arc<Slot<AclFilterContext>>);
 impl AclFilterContextReader {
     /// Load the current context for read-only access.
     #[must_use]
-    pub fn load(&self) -> Arc<AclFilterContext> {
-        // FIXME: We'd like to use self.0.load() instead of .load_full() (saves the cost of the
-        // atomic counter update, although x86_64 shouldn't be affected), but if we do, then the
-        // loom and shuttle back-ends expect a different return type for the method
-        // (arc_swap::Guard<Arc<AclFilterContext>>). We need to create a wrapper around that type in
-        // the concurrency crate.
-        self.0.load_full()
+    pub fn load(&self) -> SlotGuard<AclFilterContext> {
+        self.0.load()
     }
 }
 

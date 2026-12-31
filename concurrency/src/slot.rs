@@ -36,6 +36,9 @@ cfg_select! {
     any(feature = "loom", feature = "shuttle", feature = "_strict_provenance") => {
         use crate::sync::{Arc, Mutex};
 
+        /// Value returned by [`Slot::load`]: a plain clone of the `Arc` in this fallback.
+        pub type SlotGuard<T> = Arc<T>;
+
         pub struct Slot<T>(Mutex<Arc<T>>);
 
         impl<T> Slot<T> {
@@ -48,7 +51,7 @@ cfg_select! {
                 Self(Mutex::new(value))
             }
 
-            pub fn load(&self) -> Arc<T> {
+            pub fn load(&self) -> SlotGuard<T> {
                 self.load_full()
             }
 
@@ -118,6 +121,11 @@ cfg_select! {
         use crate::sync::Arc;
         use arc_swap::{ArcSwap, ArcSwapOption};
 
+        /// Value returned by [`Slot::load`]: an `arc_swap` guard, which in most cases avoids
+        /// updating the reference count of the shared `Arc`. Dereferences to the `Arc`. Keep it
+        /// short-lived, and use [`Slot::load_full`] to hold on to the value.
+        pub type SlotGuard<T> = arc_swap::Guard<Arc<T>>;
+
         #[repr(transparent)]
         pub struct Slot<T>(ArcSwap<T>);
 
@@ -134,7 +142,7 @@ cfg_select! {
             }
 
             #[inline]
-            pub fn load(&self) -> arc_swap::Guard<Arc<T>> {
+            pub fn load(&self) -> SlotGuard<T> {
                 self.0.load()
             }
 
