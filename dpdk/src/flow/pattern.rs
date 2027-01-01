@@ -617,6 +617,18 @@ pub enum ItemShape {
         /// Color mask.
         color: u32,
     },
+    /// A random value.
+    Random {
+        /// Mask of the random bits.
+        mask: u32,
+    },
+}
+
+impl ItemShape {
+    /// Whether this item matches a random value
+    pub(crate) fn is_random(&self) -> bool {
+        matches!(self, ItemShape::Random { .. })
+    }
 }
 
 impl MatchItem {
@@ -669,6 +681,7 @@ impl MatchItem {
                 vni: unsafe { mask.annon1.annon1.vni },
             },
             MatchItem::MeterColor(_, mask) => ItemShape::MeterColor { color: mask.color },
+            MatchItem::Random(_, mask) => ItemShape::Random { mask: mask.value },
         }
     }
 }

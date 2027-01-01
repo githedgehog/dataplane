@@ -17,7 +17,7 @@ use concurrency::sync::Arc;
 use serde::Serialize;
 use std::fmt::Display;
 use std::net::IpAddr;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU8, NonZeroU32};
 use strum_macros::{EnumCount, EnumIter, FromRepr, IntoStaticStr};
 use tracing::error;
 
@@ -193,6 +193,62 @@ impl SampleTag {
     }
 }
 
+/// How often the NIC picks a packet it is about to drop and sends it to the software for the flow
+/// export to sample.  This is always 1 in a power of two since the NIC matches random bits.
+///
+/// The NIC marks the packets it picks with [`SampleRatio::mark`] so that the software knows the
+/// ratio the NIC used, even while the NIC is changing to a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SampleRatio(NonZeroU8);
+
+impl SampleRatio {
+    /// The fewest random bits we use.  The NIC picks at most 1 in 256 packets so that sampling does
+    /// not send a flood back to the software.
+    const MIN_BITS: u8 = 8;
+    /// The most random bits mlx5 can match
+    const MAX_BITS: u8 = 16;
+
+    /// Return the ratio the NIC should use for samplers that want one packet in `rate`.
+    ///
+    /// The NIC picks at least as many packets as the samplers want, as long as [`Self::one_in`]
+    /// allows it, and the software discards the extra ones.
+    #[must_use]
+    pub fn for_rate(rate: NonZeroU32) -> Self {
+        // At most 31, so it fits
+        #[allow(clippy::cast_possible_truncation)]
+        let bits = (rate.ilog2() as u8).clamp(Self::MIN_BITS, Self::MAX_BITS);
+        Self(NonZeroU8::new(bits).unwrap_or(NonZeroU8::MIN))
+    }
+
+    /// The NIC picks one packet in this many on average.  This is from 256 to 65536.
+    #[must_use]
+    pub fn one_in(self) -> NonZeroU32 {
+        NonZeroU32::new(1 << self.0.get()).unwrap_or(NonZeroU32::MIN)
+    }
+
+    /// The random bits that must be zero for the NIC to pick a packet
+    #[must_use]
+    pub fn mask(self) -> u16 {
+        u16::MAX >> (Self::MAX_BITS - self.0.get())
+    }
+
+    /// The flow mark of the packets the NIC picks with this ratio
+    #[must_use]
+    pub fn mark(self) -> u32 {
+        u32::from(self.0.get())
+    }
+
+    /// Return the ratio that the flow mark `mark` stands for, if it is one of ours
+    #[must_use]
+    pub fn from_mark(mark: u32) -> Option<Self> {
+        let bits = u8::try_from(mark).ok()?;
+        if !(Self::MIN_BITS..=Self::MAX_BITS).contains(&bits) {
+            return None;
+        }
+        NonZeroU8::new(bits).map(Self)
+    }
+}
+
 #[allow(unused)]
 #[derive(Debug, Default, Clone)]
 pub struct PacketMeta {
@@ -212,6 +268,7 @@ pub struct PacketMeta {
     pub tcp_flags: Option<TcpFlags>,      /* TCP flags seen by the ACL stage, for new flows */
     pub syn_proxy: Option<Arc<SynProxyState>>, /* state for new flows set up by the SYN proxy */
     pub sample: Option<SampleTag>, /* where the flow export keeps the packet's sample, if any */
+    pub nic_sample: Option<SampleRatio>, /* set if the NIC picked the packet for a sample */
     #[cfg(feature = "test_meta")]
     pub test: Option<Box<TestMeta>>,
 }
@@ -418,5 +475,35 @@ mod tests {
                 None => assert_eq!(slot, u16::MAX),
             });
         assert_eq!(size_of::<Option<SampleTag>>(), 4);
+    }
+
+    /// Check that the NIC picks 1 in the largest power of two that is not above the rate, within
+    /// its limits, and that the mask and the mark agree with the ratio
+    #[test]
+    fn sample_ratios_are_powers_of_two_the_nic_can_match() {
+        bolero::check!()
+            .with_type::<NonZeroU32>()
+            .for_each(|&rate| {
+                let ratio = SampleRatio::for_rate(rate);
+                let one_in = ratio.one_in().get();
+                assert!(one_in.is_power_of_two());
+                assert!((256..=65536).contains(&one_in));
+                if rate.get() >= 256 {
+                    assert!(one_in <= rate.get());
+                    assert!(one_in == 65536 || rate.get() / 2 < one_in);
+                }
+                assert_eq!(1 << ratio.mask().count_ones(), one_in);
+                assert_eq!(SampleRatio::from_mark(ratio.mark()), Some(ratio));
+            });
+    }
+
+    /// Check that we do not take marks that are not ours for a ratio
+    #[test]
+    fn other_marks_are_not_ratios() {
+        bolero::check!().with_type::<u32>().for_each(|&mark| {
+            let ratio = SampleRatio::from_mark(mark);
+            assert_eq!(ratio.is_some(), (8..=16).contains(&mark));
+            assert!(ratio.is_none_or(|r| r.mark() == mark));
+        });
     }
 }

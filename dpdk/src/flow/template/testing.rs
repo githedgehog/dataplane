@@ -31,6 +31,7 @@ struct Pmd {
     failures: VecDeque<(&'static str, usize, Outcome)>,
     pending: VecDeque<(*mut c_void, Outcome)>,
     calls: Vec<&'static str>,
+    hits: u64,
 }
 
 impl Pmd {
@@ -130,6 +131,11 @@ impl Fixture {
                 .unwrap()
                 .1 = outcome
         });
+    }
+
+    /// Make every counting rule report that it counted `packets` packets from now on.
+    pub fn count(&self, packets: u64) {
+        PMD.with(|pmd| pmd.borrow_mut().as_mut().unwrap().hits = packets);
     }
 
     /// The number of rules whose native removal has not been confirmed.
@@ -360,6 +366,8 @@ pub(crate) mod ffi {
         ) -> i32,
         |pmd| {
             pmd.call("query");
+            // SAFETY: the production caller queries one count and supplies room for it.
+            unsafe { (*data.cast::<rte_flow_query_count>()).hits = pmd.hits };
             0
         }
     );

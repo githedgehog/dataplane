@@ -11,6 +11,9 @@
 //!
 //! After ingress, unroutable traffic may be dropped or metered, but never changed.
 //! Transit VXLAN must pass unchanged and unmetered.
+//!
+//! Sampling must not change any of this.  When flow export samples a VPC, the NIC may pick any packet
+//! it would drop from that VPC, and does the same as without sampling otherwise.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -36,7 +39,7 @@ use lpm::prefix::L4Protocol;
 use lpm::prefix::with_ports::{PortRange, PrefixPortsSet};
 use lpm::prefix::{Prefix as LpmPrefix, PrefixWithOptionalPorts};
 use net::buffer::TestBuffer;
-use net::packet::{Packet, VpcDiscriminant};
+use net::packet::{Packet, SampleRatio, VpcDiscriminant};
 use net::tcp::TcpFlags;
 use net::vxlan::Vni;
 use pipeline::NetworkFunction;
@@ -1064,6 +1067,70 @@ struct Tally {
     ingress_fragments: usize,
     /// Outcomes charging both components of an ingress meter, chained.
     ingress_chained: usize,
+    /// Drops that the NIC may pick for a sample instead.
+    picked: usize,
+}
+
+/// Check that `sampled` does the same as `plan` with a frame from `source`, except that the NIC may
+/// pick what it would drop if we sample `source`.  Returns the drops it may pick.
+fn check_sampled(
+    plan: &Plan,
+    sampled: &Plan,
+    source: Vni,
+    ratio: Option<SampleRatio>,
+    wire: &[u8],
+) -> usize {
+    let mut expected = plan.outcomes(wire).unwrap();
+    let dropped: Vec<Outcome> = expected
+        .iter()
+        .filter(|o| ratio.is_some() && o.verdict == Verdict::Dropped)
+        .cloned()
+        .collect();
+    let picks = dropped.len();
+    if let Some(ratio) = ratio {
+        for o in &mut expected {
+            if o.verdict == Verdict::Dropped {
+                o.path.push(Role::NotPicked(source));
+            }
+            for role in &mut o.path {
+                if let Role::Color(meter, color) = *role {
+                    *role = Role::VpcColor(source, meter, color);
+                }
+            }
+        }
+        expected.extend(dropped.into_iter().map(|mut o| {
+            for role in &mut o.path {
+                if let Role::Color(meter, color) = *role {
+                    *role = Role::VpcColor(source, meter, color);
+                }
+            }
+            o.path.push(Role::Picked(source));
+            o.verdict = Verdict::Picked(ratio.mark());
+            o
+        }));
+    }
+    let mut actual = sampled.outcomes(wire).unwrap();
+    for outcomes in [&mut expected, &mut actual] {
+        outcomes.sort_by_key(|o| format!("{o:?}"));
+    }
+    assert_eq!(actual, expected);
+    picks
+}
+
+/// Lower `program` with sampling for its source VPCs that `sample` accepts, each at its own ratio.
+fn sampled_plan(
+    program: &Program,
+    sample: impl Fn(Vni) -> bool,
+) -> (Plan, BTreeMap<Vni, SampleRatio>) {
+    let vteps = vteps(program);
+    let ratios: BTreeMap<Vni, SampleRatio> = vteps
+        .keys()
+        .filter(|vni| sample(**vni))
+        .zip((8..=16).filter_map(SampleRatio::from_mark))
+        .map(|(vni, ratio)| (*vni, ratio))
+        .collect();
+    let plan = Plan::with_sampling(program, &vteps, &fate(), &ratios).unwrap();
+    (plan, ratios)
 }
 
 /// Find cascade-contract violations against `ingress` and `software` verdicts.
@@ -1149,6 +1216,7 @@ fn violation(
     }
     match outcome.verdict {
         Verdict::Delivered | Verdict::Untouched => None,
+        Verdict::Picked(_) => Some("the NIC picks a sample we did not ask for".to_string()),
         Verdict::Dropped if denied || ingress_dropped => None,
         Verdict::Dropped if outcome.color == Some(Color::Red) && !outcome.meters.is_empty() => None,
         Verdict::Dropped => Some("the NIC drops without a deny or a red meter".to_string()),
@@ -1324,6 +1392,11 @@ fn check_overlay(overlay: &ValidatedOverlay, targets: &[RawRule], frames: &[RawF
     }
     let plan = Plan::new(&program, &vteps(&program), &fate()).unwrap();
     check_profiles(&limits, &ingress, &program, &plan);
+    // Sample every VPC, and then only some
+    let sampled = [
+        sampled_plan(&program, |_| true),
+        sampled_plan(&program, |vni| vni.as_u32().is_multiple_of(200)),
+    ];
     let mut tally = Tally::default();
     for raw in frames {
         let mut frame = raw.frame(targets);
@@ -1338,6 +1411,12 @@ fn check_overlay(overlay: &ValidatedOverlay, targets: &[RawRule], frames: &[RawF
                     && matches!(outcome.verdict, Verdict::Delivered | Verdict::Untouched),
                 "transit VXLAN touched\nframe: {raw:?}\noutcome: {outcome:?}"
             );
+        }
+        let source = Vni::new_checked(frame.src_vni).unwrap();
+        for (sampled, ratios) in &sampled {
+            let ratio = ratios.get(&source).copied();
+            tally.picked += check_sampled(&plan, sampled, source, ratio, &frame.wire());
+            check_sampled(&plan, sampled, source, None, &frame.transit());
         }
         // Software drops what it cannot route, after the ingress stage; the NIC may too.
         let deliverable = frame.dst_vni.is_some();
@@ -1398,12 +1477,13 @@ fn the_nic_only_ever_does_what_the_software_would() {
             total.ingress_passed += tally.ingress_passed;
             total.ingress_fragments += tally.ingress_fragments;
             total.ingress_chained += tally.ingress_chained;
+            total.picked += tally.picked;
             total.cases += 1;
             total.exposed += usize::from(exposed);
         });
     let total = total.0.into_inner();
     eprintln!(
-        "differential: {} outcome(s) charged a meter, {} of them for unclassifiable packets; {} of {} cases with other exposes than the VPCs' own prefixes; ingress rules dropped {}, charged {} and passed {} outcome(s), took {} of fragments, and chained meters in {}",
+        "differential: {} outcome(s) charged a meter, {} of them for unclassifiable packets; {} of {} cases with other exposes than the VPCs' own prefixes; ingress rules dropped {}, charged {} and passed {} outcome(s), took {} of fragments, and chained meters in {}; the NIC may pick {} drop(s)",
         total.charged,
         total.charged_dropped,
         total.exposed,
@@ -1412,8 +1492,58 @@ fn the_nic_only_ever_does_what_the_software_would() {
         total.ingress_charged,
         total.ingress_passed,
         total.ingress_fragments,
-        total.ingress_chained
+        total.ingress_chained,
+        total.picked
     );
+}
+
+/// Build a configuration where the NIC drops packets from two VPCs.  VPC 100 has a deny and a rate
+/// limit to VPC 200, and a rate limit to VPC 300.  VPC 200 has a rate limit back to VPC 100.
+pub(crate) fn an_overlay_that_drops() -> ValidatedOverlay {
+    let acls = RawAcls {
+        exposes: Default::default(),
+        ingress: Vec::new(),
+        defaults: [Some(false), None, None, None],
+        rules: vec![RawAclRule {
+            rule: peering_rule(false, RawProto::Udp),
+            deny: true,
+            flow: false,
+            log: false,
+        }],
+    };
+    let there = peering_rule(false, RawProto::Any);
+    let back = RawRule {
+        reverse: true,
+        ..peering_rule(false, RawProto::Any)
+    };
+    let elsewhere = RawRule {
+        peering: 1,
+        ..peering_rule(false, RawProto::Any)
+    };
+    overlay(&meters(), &[there, back, elsewhere], &acls).unwrap()
+}
+
+/// A frame on the wire to `mac` from VPC 100 to VPC 200, which [`an_overlay_that_drops`] denies or
+/// rate limits
+pub(crate) fn a_frame_that_drops(denied: bool, mac: [u8; 6]) -> Vec<u8> {
+    let l4 = if denied { RawL4::Udp } else { RawL4::Tcp };
+    let rules = [peering_rule(false, RawProto::Any)];
+    aimed(0, l4, RawFragment::Whole)
+        .frame(&rules)
+        .wire_to(mac, 0)
+}
+
+/// Check that the NIC may pick what its meters color red, in every place that a meter can be
+#[test]
+fn over_limit_packets_may_be_picked() {
+    let rules = [peering_rule(false, RawProto::Any)];
+    let overlay = overlay(&meters(), &rules, &RawAcls::default()).unwrap();
+    let tally = check_overlay(
+        &overlay,
+        &rules,
+        &[aimed(0, RawL4::Udp, RawFragment::Whole)],
+    );
+    assert_eq!((tally.charged, tally.picked), (3, 1));
 }
 
 pub(crate) fn meters() -> [RawMeter; 4] {
@@ -1540,6 +1670,8 @@ fn denies_drop_in_the_nic_unless_an_earlier_allow_overlaps() {
         );
         // Denied in the NIC, nothing is charged; with the deny in software, so is the peering.
         assert_eq!(tally.charged_dropped, 0);
+        // The NIC may pick what it denies
+        assert_eq!(tally.picked, usize::from(denied));
         assert_eq!(program.rules.len(), usize::from(denied), "{program:#?}");
         let frame = aimed(0, RawL4::Udp, RawFragment::Whole).frame(&rules);
         let plan = Plan::new(&program, &vteps(&program), &fate()).unwrap();

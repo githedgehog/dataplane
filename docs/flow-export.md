@@ -262,26 +262,31 @@ It then shows what the gateway did for each source VPC.
 exporter noc: sFlow, agent 10.0.0.1 sub-agent 0, to 172.30.1.10:6343
 sampler 0: from VNI 3000 to any VPC, 1 in 1000, 128 header bytes, with the destination VPC, to noc
 
-source VNI          packets      samples         lost
-      3000          1250000         1250            0
+source VNI          packets      samples         lost        NIC drops
+      3000          1250000         1250            0            48000
 
 exported 1250 samples in 32 datagrams; 0 send errors; dropped 0 stale and 0 too large samples
 ```
+
+`NIC drops` counts the packets the NIC dropped from that VPC, which `packets` does not include (see
+[Sampling what the NIC drops]).
 
 We count a sample as exported when we add it to a datagram, once for each exporter, even if sending that datagram
 then fails.
 
 The `/metrics` endpoint has the same counts, except for the number of exported samples.
 
-| Metric                                      | Counts                                                                                           |
-|---------------------------------------------|--------------------------------------------------------------------------------------------------|
-| `flow_export_packets_total{vni}`            | Packets a sampler with a rate considered, sampled or not, by source VNI                          |
-| `flow_export_samples_total{vni}`            | Packets selected for a sample, by source VNI                                                     |
-| `flow_export_lost_samples_total{vni}`       | Samples lost before the exporter's queue, by source VNI                                          |
-| `flow_export_failed_lookups_total`          | Packets we could not match against the samplers because of an internal error, normally 0         |
-| `flow_export_datagrams_total`               | Datagrams sent, once per collector                                                               |
-| `flow_export_send_errors_total`             | Datagrams that could not be sent                                                                 |
-| `flow_export_dropped_samples_total{reason}` | Samples the exporter dropped: `stale`, of a VPC or exporter no longer configured, or `too_large` |
+| Metric                                       | Counts                                                                                           |
+|----------------------------------------------|--------------------------------------------------------------------------------------------------|
+| `flow_export_packets_total{vni}`             | Packets a sampler with a rate considered, sampled or not, by source VNI                          |
+| `flow_export_samples_total{vni}`             | Packets selected for a sample, by source VNI                                                     |
+| `flow_export_lost_samples_total{vni}`        | Samples lost before the exporter's queue, by source VNI                                          |
+| `flow_export_nic_dropped_packets_total{vni}` | Packets the NIC dropped from a VPC whose drops it samples, by source VNI                         |
+| `flow_export_nic_picked_packets_total{vni}`  | Packets the NIC sent to the software for a sample instead of dropping them, by source VNI        |
+| `flow_export_failed_lookups_total`           | Packets we could not match against the samplers because of an internal error, normally 0         |
+| `flow_export_datagrams_total`                | Datagrams sent, once per collector                                                               |
+| `flow_export_send_errors_total`              | Datagrams that could not be sent                                                                 |
+| `flow_export_dropped_samples_total{reason}`  | Samples the exporter dropped: `stale`, of a VPC or exporter no longer configured, or `too_large` |
 
 The workers count packets, samples and lost samples directly, so the counts stay correct even when the exporter is
 stuck or gone.
@@ -290,12 +295,12 @@ Losing a sample never loses the packet, because the gateway forwards a packet wh
 
 ## Limitations
 
-- **We do not sample packets dropped in the NIC.** When the NIC enforces the ingress policy, ACL denies or rate
-  limits, the software never sees the packets the NIC drops, so the samples undercount them.
-  The sample pools do not count them either.
-  To sample them, turn offload off with `gateway.alpha.githedgehog.com/attempt-offloads: "false"` on the `Gateway`.
+- **We have not tested sampling in the NIC on real hardware.** If the NIC refuses the rules that pick samples, we do
+  not sample the packets it drops, and the sample pools do not count them.
+  The gateway logs a warning when this happens.
+  To sample those packets anyway, turn offload off with `gateway.alpha.githedgehog.com/attempt-offloads: "false"` on
+  the `Gateway`.
   The software then has to handle all of the traffic the NIC would have dropped.
-  See [Planned: sampling what the NIC drops] for how we intend to fix this.
 - **Some samples differ from the packet the source VPC sent.** An ingress policy that changes a packet's DSCP does so
   before we sample it, so the sample shows the new DSCP.
   We also translate ICMP errors for flows with NAT before we sample them, so their samples show the addresses after
@@ -305,22 +310,18 @@ Losing a sample never loses the packet, because the gateway forwards a packet wh
 - We identify VPCs by VNI in the samples and in `show flow-export`.
   Collectors that want VPC names need a mapping from VNI to name.
 
-## Planned: sampling what the NIC drops
-
-> [!NOTE]
-> This section is a plan.
-> We have not implemented it, and we still have to check on real hardware that the NIC selects packets as described.
+## Sampling what the NIC drops
 
 On mlx5 NICs, the gateway tries to enforce the ingress policy, ACL denies and rate limits in the NIC (see
 [NIC offload]).
 The NIC only ever drops packets.
-Everything else still goes to the software, which samples it as usual, so only the packets the NIC drops are missing.
+Everything else still goes to the software, which samples it as usual.
 
-To sample those too, the NIC will let a random few of the packets it is about to drop through to the software.
+To sample the drops too, the NIC lets a random few of the packets it is about to drop through to the software.
 The software stays the only place that builds samples:
 
-1. **The NIC selects at the point where it drops.**
-   A rule that drops a packet of a sampled VPC sends it to a selection step instead.
+1. **The NIC picks at the point where it drops.**
+   A rule that drops a packet of a sampled VPC sends it to a pick step instead.
    That step marks a random few packets and sends them to the software, and it counts and drops the rest.
    Each packet gets one chance to be sampled, either in the NIC because the NIC would drop it or in the software
    because the NIC passed it on.
@@ -330,31 +331,35 @@ The software stays the only place that builds samples:
    A packet over a rate limit in the NIC may still be within the software's limit.
    The gateway then forwards the packet and the sample says so.
 3. **The mark decides whether we sample the packet**, and not the software's own count of packets to skip.
-   Otherwise a packet would have to be selected twice, and we would sample far fewer packets than configured.
+   Otherwise a packet would have to be picked twice, and we would sample far fewer packets than configured.
 4. **The sample pool includes the NIC's drops.**
    The NIC counts the packets it drops for each source VPC, and we add that count to the VPC's sample pool.
+   The NIC's counters lag by up to a second or so, and so does the pool.
 
-**Sampling rates**: the NIC can only select 1 in a power of two, up to 1 in 65536.
-It selects somewhat more packets than we need, and the software discards the extra ones at random.
-For a rate of 1000, the NIC selects 1 in 512 and the software keeps 512 out of every 1000 of those on average.
+**Sampling rates**: the NIC can only pick 1 in a power of two, up to 1 in 65536.
+It picks somewhat more packets than we need, and the software discards the extra ones at random.
+For a rate of 1000, the NIC picks 1 in 512 and the software keeps 512 out of every 1000 of those on average.
 The samples then have exactly the configured rate.
-This also works when a VPC has samplers with different rates, because the NIC selects for the lowest `rate` and the
+This also works when a VPC has samplers with different rates, because the NIC picks for the lowest `rate` and the
 software applies the rate of the sampler that matches.
 
-**Floods**: the NIC never selects more than 1 in 256 packets, so that sampling does not send a flood back to the
+**Floods**: the NIC never picks more than 1 in 256 packets, so that sampling does not send a flood back to the
 software.
 If a sampler asks for more than that, its samples of packets the NIC would have dropped report a rate of 256, which is
 the rate we took them at.
 sFlow carries the rate in each sample, so collectors still scale these samples correctly.
 
-**If the NIC refuses the selection rules**, it drops the packets without sampling them, as it does today.
+**If the NIC refuses the rules that pick samples**, it drops the packets without sampling them.
+We only give up sampling for the VPCs whose rules it refused, unless the refused rule serves every VPC.
 Sampling never turns offload off.
+
+The drop counters of the NIC's own rules, such as `acl_nic_dropped_packets_total`, also count the few packets that the
+NIC picked.
+The software drops and counts those packets again.
 
 The NIC does not always know which VPC a packet it drops was going to.
 If some samplers of a VPC sample nothing, the VPC's sample pool can therefore count some packets that no sampler with
 a rate looked at.
-
-None of this changes the format of the annotation.
 
 ## Examples
 
@@ -530,7 +535,7 @@ only), a `newFlow` sampling strategy, and a `match` on addresses and ports that 
 
 [What v0 accepts]: #what-v0-accepts
 [Watching it work]: #watching-it-work
-[Planned: sampling what the NIC drops]: #planned-sampling-what-the-nic-drops
+[Sampling what the NIC drops]: #sampling-what-the-nic-drops
 [NIC offload]: rate-limiting.md#nic-offload
 [Samplers are an ordered, first-match list]: #samplers-are-an-ordered-first-match-list
 [Attributes]: #attributes

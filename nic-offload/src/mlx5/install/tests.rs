@@ -342,7 +342,7 @@ fn a_refused_ingress_rule_or_meter_stays_in_software_alone() {
     assert_eq!(
         refused(
             &program,
-            Role::IngressColor(vni(200), 0, dpdk::flow::template::Color::Green)
+            Role::VpcColor(vni(200), 0, dpdk::flow::template::Color::Green)
         ),
         Exclusions {
             ingress_meters: ["ingress/m".to_string()].into(),
@@ -373,4 +373,210 @@ fn a_refused_ingress_rule_or_meter_stays_in_software_alone() {
             ..Exclusions::default()
         }
     );
+}
+
+fn ratio(rate: u32) -> SampleRatio {
+    SampleRatio::for_rate(std::num::NonZeroU32::new(rate).unwrap())
+}
+
+fn sampled_plan(program: &Program, rate: Option<u32>) -> Plan {
+    let vteps = [(vni(100), Ipv4Addr::new(192, 0, 2, 1))].into();
+    let fate = TemplateAction::Queue(RxQueueIndex(0));
+    let ratios = rate.map(|rate| (vni(100), ratio(rate)));
+    Plan::with_sampling(program, &vteps, &fate, &ratios.into_iter().collect()).unwrap()
+}
+
+/// Check that a new ratio rebuilds the VPC's rules, and that the same ratio does not.  The totals of
+/// the pick group keep what the old rules counted.
+#[test]
+fn a_new_ratio_rebuilds_the_vpc_and_keeps_its_totals() {
+    let program = policed("m", 1_000_000);
+    let fixture = Fixture::new();
+    let flows = fixture.flows();
+    let mut port = Port::new(&flows);
+    let mut follow = |rate| {
+        let before = fixture.calls("create");
+        let plan = sampled_plan(&program, rate);
+        let reconciled = port.reconcile(&plan, port.observe()).unwrap();
+        assert!(reconciled.refused.is_empty());
+        let picked = port.sampled().get(&vni(100)).copied();
+        (fixture.calls("create") > before, picked)
+    };
+    let counts = |n| {
+        Some(NicCounts {
+            dropped: n,
+            picked: n,
+        })
+    };
+    assert_eq!(follow(None), (true, None));
+    fixture.count(5);
+    assert_eq!(follow(Some(1000)), (true, counts(5)));
+    // Rates that lead to the same ratio change nothing in the NIC
+    assert_eq!(follow(Some(1001)), (false, counts(5)));
+    // The old rules counted 5, and the fixture says that the new ones did too
+    assert_eq!(follow(Some(5000)), (true, counts(10)));
+    assert_eq!(follow(None), (true, counts(10)));
+}
+
+/// Check that a peering meter's totals include what it colored for a VPC we sample, whose packets
+/// do not go through the meter's own color group
+#[test]
+fn meter_totals_include_sampled_vpcs() {
+    let program = policed("m", 1_000_000);
+    let fixture = Fixture::new();
+    let flows = fixture.flows();
+    let mut port = Port::new(&flows);
+    let plan = sampled_plan(&program, Some(1000));
+    port.reconcile(&plan, port.observe()).unwrap();
+    fixture.count(1);
+    let totals = port.meter_totals();
+    let (passed, dropped) = totals.values().next().unwrap();
+    // The fixture has every rule count one packet.  There are three colors in each group.
+    assert_eq!((totals.len(), passed.packets, dropped.packets), (1, 4, 2));
+}
+
+/// Check that we report only what is new to flow export, and never go back
+#[test]
+fn only_new_drops_are_reported() {
+    let status = FlowExportStatus::default();
+    let mut report = SampleReport::default();
+    let mut totals = |dropped, picked| {
+        report.report(&[(vni(100), NicCounts { dropped, picked })].into(), &status);
+        let totals = status.totals().vpcs;
+        totals.get(&vni(100)).map(|t| (t.nic_dropped, t.nic_picked))
+    };
+    assert_eq!(totals(0, 0), None);
+    assert_eq!(totals(300, 1), Some((300, 1)));
+    assert_eq!(totals(300, 1), Some((300, 1)));
+    assert_eq!(totals(0, 0), Some((300, 1)));
+    assert_eq!(totals(310, 2), Some((310, 2)));
+}
+
+/// What [`install`] installed
+struct InstalledPolicy {
+    /// Whether [`install_policy`] returned a program
+    done: bool,
+    peerings: BTreeSet<Peering>,
+    /// The attached source VPCs, and whether the NIC picks samples from them
+    vpcs: BTreeMap<u32, bool>,
+    /// How often we tried to insert a rule
+    creates: usize,
+    poisoned: bool,
+}
+
+/// Install a policy that drops packets from VPCs 100 and 200, with samplers for both.  The NIC
+/// refuses the rules that `refuse` gives.  Each one is the number of rules to accept first, counted
+/// from the last refused one.
+fn install(refuse: &[usize]) -> InstalledPolicy {
+    let overlay = crate::differential::an_overlay_that_drops();
+    let backend = acl::table::Backend::Reference;
+    let limits: rate_limit::RateLimitWriter<rate_limit::PeeringRules> =
+        rate_limit::RateLimitWriter::new(
+            rate_limit::RateLimits::empty(),
+            std::num::NonZeroUsize::MIN,
+        );
+    limits.apply(&overlay, backend).unwrap();
+    let vpcs = [vni(100), vni(200)];
+    let seen = Seen {
+        filter: &acl_filter::AclFilterContext::reference(&overlay).unwrap(),
+        limits: &limits.load(),
+        ingress: &rate_limit::RateLimits::empty(),
+        destinations: &crate::differential::destinations(&overlay),
+        // VPC 300 only receives, but its peering needs a VTEP too
+        vteps: &[100, 200, 300]
+            .map(|v| (vni(v), Ipv4Addr::new(192, 0, 2, 1)))
+            .into(),
+        sampling: &vpcs.map(|v| (v, ratio(1000))).into(),
+    };
+    let fixture = Fixture::new();
+    let flows = fixture.flows();
+    let mut port = Port::new(&flows);
+    for &skip in refuse {
+        fixture.fail_after("create", skip, Outcome::Reject);
+    }
+    let fate = TemplateAction::Queue(RxQueueIndex(0));
+    let program = install_policy(&mut port, "test", &seen, &fate, &|| false);
+    InstalledPolicy {
+        done: program.is_some(),
+        peerings: port.attached_peerings(),
+        vpcs: port
+            .vpcs
+            .iter()
+            .map(|(vni, g)| (vni.as_u32(), g.spec.sampling.is_some()))
+            .collect(),
+        creates: fixture.calls("create"),
+        poisoned: port.poisoned(),
+    }
+}
+
+/// Check that the NIC enforces the whole policy when it refuses any one rule while we sample.  We
+/// give up on sampling before we give up on any of the policy.
+#[test]
+fn a_refused_rule_turns_off_sampling_first() {
+    let whole = install(&[]);
+    assert!(whole.done);
+    assert_eq!(whole.vpcs, [(100, true), (200, true)].into());
+    assert!(!whole.peerings.is_empty());
+    let mut turned_off: BTreeSet<Vec<u32>> = BTreeSet::new();
+    for refused in 0..whole.creates {
+        let installed = install(&[refused]);
+        assert!(installed.done && !installed.poisoned, "rule {refused}");
+        assert_eq!(installed.peerings, whole.peerings, "rule {refused}");
+        assert_eq!(installed.vpcs.len(), 2, "rule {refused}");
+        let off = installed.vpcs.iter().filter(|(_, on)| !**on);
+        turned_off.insert(off.map(|(&vni, _)| vni).collect());
+    }
+    // A VPC's rules only turn off its own sampling, and the rules for every VPC turn off all
+    assert_eq!(turned_off, [vec![100], vec![200], vec![100, 200]].into());
+}
+
+/// Check that we always finish when the NIC refuses two rules.  If the NIC refuses rules of VPC 100
+/// with and without sampling, we leave some of its policy in software and still sample what is left.
+#[test]
+fn a_rule_refused_without_sampling_is_left_out() {
+    let whole = install(&[]);
+    let mut still_sampled = 0;
+    for first in 0..whole.creates {
+        let only_100 = install(&[first]).vpcs == [(100, false), (200, true)].into();
+        for second in 0..whole.creates {
+            let installed = install(&[first, second]);
+            assert!(!installed.poisoned, "{first} {second}");
+            if only_100 && installed.done && installed.peerings.len() < whole.peerings.len() {
+                // We leave all of the VPC in software if the NIC refused a rule for the whole VPC
+                let sampled = installed.vpcs.get(&100);
+                assert_ne!(sampled, Some(&false), "{first} {second}");
+                still_sampled += usize::from(sampled.is_some());
+            }
+        }
+    }
+    assert!(still_sampled > 0);
+}
+
+/// Check that we try each VPC only once without sampling, and no VPC that we do not sample
+#[test]
+fn sampling_is_turned_off_once() {
+    let wanted: BTreeMap<_, _> = [(vni(1), ratio(300)), (vni(2), ratio(5000))].into();
+    let mut sampling = Sampling::new(wanted.clone());
+    assert_eq!(sampling.on(), wanted);
+    assert!(!sampling.retry("test", [vni(3)]));
+    assert!(sampling.retry("test", [vni(1), vni(3)]));
+    assert_eq!(sampling.on(), [(vni(2), ratio(5000))].into());
+    assert!(!sampling.retry("test", [vni(1)]));
+    sampling.turn_on(&[vni(1)].into());
+    assert_eq!(sampling.on(), wanted);
+}
+
+/// Check that a refused rule of a pick group stands for its VPC's policy, like the VPC's switch rule
+#[test]
+fn a_refused_pick_rule_leaves_its_vpcs_peerings_out() {
+    let program = policed("m", 1_000_000);
+    let refused = |role| peerings(&program, &[(role, Error::TableRefused)]);
+    let whole = refused(Role::Switch(vni(100))).unwrap();
+    for role in [
+        Role::Picked(vni(100)),
+        Role::NotPicked(vni(100)),
+        Role::VpcColor(vni(100), 0, Color::Red),
+    ] {
+        assert_eq!(refused(role).unwrap(), whole);
+    }
 }

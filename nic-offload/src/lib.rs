@@ -39,6 +39,7 @@ use acl_filter::AclFilterContextReader;
 use concurrency::sync::Arc;
 use dpdk::dev::DevInfo;
 use dpdk::flow::template::TemplateConfig;
+use flow_export::{FlowExportReader, FlowExportStatus};
 use hardware::pci::address::PciAddress;
 use net::vxlan::Vni;
 use rate_limit::{IngressRules, PeeringRules, RateLimitReader};
@@ -90,6 +91,10 @@ pub struct Policy {
     pub ingress: RateLimitReader<IngressRules>,
     /// The VTEP each VPC's VXLAN is addressed to.
     pub vteps: Arc<dyn Vteps>,
+    /// Which packets flow export samples, so that the NIC picks samples from the packets it drops.
+    pub flow_export: FlowExportReader,
+    /// Where we report the packets that the NIC dropped and picked.
+    pub flow_export_status: FlowExportStatus,
 }
 
 /// Where software takes in each VPC's VXLAN: it decapsulates only VXLAN addressed to the VTEP of

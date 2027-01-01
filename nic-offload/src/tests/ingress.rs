@@ -230,6 +230,68 @@ fn ingress_comes_first_in_a_generation() {
     );
 }
 
+/// Check that the ingress drops and the over-limit packets of a VPC we sample go to its pick group.
+/// That group marks a random few and sends them to the driver, and drops the rest.  Everything else
+/// stays as it is, and so does the generation of a VPC we do not sample.
+#[test]
+fn drops_of_a_sampled_vpc_go_to_its_pick_group() {
+    use crate::mlx5::Arg;
+    use dpdk::flow::template::{Color, TemplateAction};
+    use net::packet::SampleRatio;
+    let program = compile(
+        Vec::new(),
+        vec![
+            ingress("10.1.1.0/24", IngressAction::Drop),
+            ingress("10.1.0.0/16", police()),
+        ],
+        true,
+        &Exclusions::default(),
+    );
+    let vni = net::vxlan::Vni::new_checked(VNI1).unwrap();
+    let vteps: BTreeMap<_, _> = [(vni, std::net::Ipv4Addr::new(192, 0, 2, 1))].into();
+    let fate = crate::differential::fate();
+    let ratio = SampleRatio::for_rate(std::num::NonZeroU32::new(1000).unwrap());
+    let lower = |vpc| Plan::with_sampling(&program, &vteps, &fate, &[(vpc, ratio)].into()).unwrap();
+    let plan = lower(vni);
+    let to_pick: Vec<Role> = plan
+        .tables()
+        .flat_map(|t| &t.rules)
+        .filter(|r| r.args == [Arg::Jump(Group::Pick(vni))])
+        .map(|r| r.role)
+        .collect();
+    assert_eq!(
+        to_pick,
+        [Role::Ingress(0), Role::VpcColor(vni, 0, Color::Red)]
+    );
+    let pick: Vec<_> = plan
+        .tables()
+        .filter(|t| t.group == Group::Pick(vni))
+        .map(|t| {
+            (
+                t.priority.0,
+                t.capacity,
+                t.rules[0].role,
+                t.rules[0].pattern.is_random(),
+                plan.actions[t.actions[0]].clone(),
+            )
+        })
+        .collect();
+    let picked = vec![TemplateAction::Mark(9), TemplateAction::Count, fate.clone()];
+    let dropped = vec![TemplateAction::Count, TemplateAction::Drop];
+    assert_eq!(
+        pick,
+        [
+            (0, 1, Role::Picked(vni), true, picked),
+            (1, 1, Role::NotPicked(vni), false, dropped)
+        ]
+    );
+    // A ratio for another VPC changes nothing
+    let other = lower(net::vxlan::Vni::new_checked(super::VNI2).unwrap());
+    let unsampled = Plan::new(&program, &vteps, &fate).unwrap();
+    assert_eq!(format!("{other:?}"), format!("{unsampled:?}"));
+    assert_ne!(plan.vpcs[&vni].spec, unsampled.vpcs[&vni].spec);
+}
+
 /// What a generation's ingress rules, but those of `group`, do next, by role.
 fn next(plan: &Plan, vni: net::vxlan::Vni, group: Group) -> Vec<(Role, Vec<crate::mlx5::Arg>)> {
     plan.vpcs[&vni]
@@ -271,7 +333,7 @@ fn a_vpc_policed_at_ingress_keeps_its_rate_limits_in_software() {
         next(&plan, vni, Group::Ingress(vni)),
         [(Role::CatchAll(Group::Ingress(vni)), vec![])]
     );
-    let colors = next(&plan, vni, Group::IngressColor(vni, 0));
+    let colors = next(&plan, vni, Group::VpcColor(vni, 0));
     assert_eq!(colors.len(), 3);
     assert!(colors.iter().all(|(_, args)| args.is_empty()), "{colors:?}");
     // Policing another VPC's traffic leaves this one's rate limits to the NIC.
@@ -334,12 +396,12 @@ fn both_components_of_a_meter_chain_in_the_nic() {
         plan.vpcs[&vni]
             .tables
             .iter()
-            .filter(|t| t.group == Group::IngressColor(vni, meter))
+            .filter(|t| t.group == Group::VpcColor(vni, meter))
             .flat_map(|t| &t.rules)
             .find(|r| {
                 matches!(
                     r.role,
-                    Role::IngressColor(_, _, dpdk::flow::template::Color::Green)
+                    Role::VpcColor(_, _, dpdk::flow::template::Color::Green)
                 )
             })
             .map(|r| r.args.clone())
@@ -349,7 +411,7 @@ fn both_components_of_a_meter_chain_in_the_nic() {
         green(first),
         [
             crate::mlx5::Arg::Meter(second),
-            crate::mlx5::Arg::Jump(Group::IngressColor(vni, second))
+            crate::mlx5::Arg::Jump(Group::VpcColor(vni, second))
         ]
     );
     // Nothing comes after the ingress rules here: the second meter's green goes to software.

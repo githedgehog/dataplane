@@ -137,6 +137,9 @@ pub enum TemplateError {
     /// A table names more templates than `rte_flow` can index.
     #[error("a template table takes at most 255 templates of each kind, not {0}")]
     TooManyTemplates(usize),
+    /// A table matches packets at random and has room for more than one rule, which mlx5 cannot do.
+    #[error("a table that matches at random holds one rule, not {0}")]
+    RandomCapacity(u32),
     /// A rule named a template its table does not have.
     #[error("the table has {count} {kind} template(s); there is no template {index}")]
     NoSuchTemplate {

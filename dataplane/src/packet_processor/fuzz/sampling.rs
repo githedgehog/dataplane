@@ -162,8 +162,8 @@ async fn a_syn_the_proxy_answers_went_to_the_gateway() {
 /// Check that the pipeline the gateway builds samples the packets the plan selects and that the
 /// exporter sends those samples to the collector
 ///
-/// We send one packet the gateway delivers, one the ACL drops, and one the flow filter drops.  We
-/// then check the samples a collector parses and the counts in `show flow-export` and the
+/// We send one packet the gateway delivers, one the ACL drops, and one the flow filter drops.  The
+/// NIC picked the one the ACL drops, so its sample has the NIC's rate.  We then check the samples a collector parses and the counts in `show flow-export` and the
 /// metrics.
 #[tokio::test]
 #[dpdk::with_eal]
@@ -217,9 +217,14 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
     let mut worker = factory(WorkerContext::new(TestBufferPool));
 
     let tunnelled = super::routed::tunnelled;
+    let mut picked = tunnelled(&build_test_tcp_ipv4_packet("1.1.0.1", "3.3.3.1", 1234, 80));
+    picked.meta_mut().nic_sample = plan(vec![sampler(Some(local), None, Some(1))], &[local])
+        .nic_ratios()
+        .get(&local)
+        .copied();
     let burst = vec![
         tunnelled(&build_test_udp_ipv4_packet("1.1.0.1", "3.3.3.1", 1234, 80)),
-        tunnelled(&build_test_tcp_ipv4_packet("1.1.0.1", "3.3.3.1", 1234, 80)),
+        picked,
         tunnelled(&build_test_udp_ipv4_packet("9.9.9.9", "3.3.3.1", 1234, 80)),
     ];
     let out: Vec<_> = worker.pipeline.process(burst.into_iter()).collect();
@@ -261,7 +266,7 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
             (
                 s.sequence_number,
                 (s.source_id.source_id_type, s.source_id.source_id_index),
-                s.sample_pool,
+                (s.sampling_rate, s.sample_pool),
                 (s.input.format, s.input.value),
                 (s.output.format, s.output.value),
             )
@@ -271,9 +276,21 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
     assert_eq!(
         seen,
         [
-            (1, at(local), 1, at(local), (ifindex, if_index(remote))),
-            (2, at(local), 2, at(local), (acl, DiscardReason::Acl.code())),
-            (3, at(local), 3, at(local), (acl, DiscardReason::Acl.code())),
+            (1, at(local), (1, 1), at(local), (ifindex, if_index(remote))),
+            (
+                2,
+                at(local),
+                (256, 2),
+                at(local),
+                (acl, DiscardReason::Acl.code())
+            ),
+            (
+                3,
+                at(local),
+                (1, 3),
+                at(local),
+                (acl, DiscardReason::Acl.code())
+            ),
         ]
     );
 
@@ -309,13 +326,27 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
     let remote_vni = Some(remote.as_u32());
     assert_eq!(egress, [remote_vni, remote_vni, None]);
 
+    status.add_nic(
+        local,
+        flow_export::NicCounts {
+            dropped: 500,
+            picked: 1,
+        },
+    );
     let cli = flow_export::FlowExportCli {
         plans: fabric.fleet().flow_export().reader(),
         status: status.clone(),
     };
     let shown = cli.provide();
     for line in [
-        format!("{:>10} {:>16} {:>12} {:>12}", local.as_u32(), 3, 3, 0),
+        format!(
+            "{:>10} {:>16} {:>12} {:>12} {:>16}",
+            local.as_u32(),
+            3,
+            3,
+            0,
+            500
+        ),
         "exported 3 samples in 1 datagrams; 0 send errors; dropped 0 stale and 0 too large \
          samples"
             .to_owned(),
@@ -333,6 +364,8 @@ async fn the_gateway_pipeline_exports_what_it_samples() {
         format!("flow_export_packets_total{{vni=\"{vni}\"}} 3"),
         format!("flow_export_samples_total{{vni=\"{vni}\"}} 3"),
         format!("flow_export_lost_samples_total{{vni=\"{vni}\"}} 0"),
+        format!("flow_export_nic_dropped_packets_total{{vni=\"{vni}\"}} 500"),
+        format!("flow_export_nic_picked_packets_total{{vni=\"{vni}\"}} 1"),
         "flow_export_datagrams_total 1".to_owned(),
     ] {
         assert!(

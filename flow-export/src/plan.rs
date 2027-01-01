@@ -4,6 +4,7 @@
 //! The flow export settings in a form the workers can use.  [`FlowExportWriter`] publishes them
 //! to the workers.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use acl::dpdk::lookup::BatchError;
@@ -13,6 +14,7 @@ use concurrency::sync::Arc;
 use config::external::flowexport::{Attribute, Exporter, ValidatedFlowExport};
 use lookup::Lookup;
 use match_action::{Erased, ExactSpec, MaskSpec, MatchKey};
+use net::packet::SampleRatio;
 use net::vxlan::Vni;
 
 /// Return the `ifIndex` of the gateway's logical interface for the VPC with `vni`.
@@ -225,6 +227,27 @@ impl Plan {
         self.sources.len()
     }
 
+    /// Return how often the NIC should pick a packet it drops from each data source.
+    ///
+    /// The NIC does not know which sampler a packet belongs to, so it picks enough packets for the
+    /// VPC's sampler with the lowest rate.  The sampling stage then applies the rate of the sampler
+    /// that matches.
+    #[must_use]
+    pub fn nic_ratios(&self) -> BTreeMap<Vni, SampleRatio> {
+        let mut ratios = BTreeMap::new();
+        for row in self.table.rules() {
+            let Some(rate) = self.samplers[row.action.sampler].rate else {
+                continue;
+            };
+            let ratio = SampleRatio::for_rate(rate);
+            ratios
+                .entry(self.sources[row.action.source])
+                .and_modify(|r: &mut SampleRatio| *r = ratio.min(*r))
+                .or_insert(ratio);
+        }
+        ratios
+    }
+
     /// Return true if this plan never samples anything
     #[must_use]
     pub fn is_inert(&self) -> bool {
@@ -430,6 +453,31 @@ pub(crate) mod tests {
         );
         let nothing = super::tests::plan(vec![sampler(None, None, None)], &[1, 2]);
         assert!(nothing.is_inert());
+    }
+
+    /// Check that the NIC picks packets for the sampler with the lowest rate of each source VPC.  It
+    /// picks nothing from a VPC that no sampler samples, and ignores samplers the VPC never
+    /// reaches.
+    #[test]
+    fn the_nic_picks_for_the_lowest_rate() {
+        let plan = plan(
+            vec![
+                sampler(Some(1), Some(2), Some(5000)),
+                sampler(Some(1), None, Some(1000)),
+                sampler(Some(2), Some(1), None),
+                sampler(Some(2), None, Some(100_000)),
+                sampler(Some(3), None, None),
+                sampler(None, None, Some(10)),
+            ],
+            &[1, 2, 3, 4],
+        );
+        let ratios: Vec<_> = plan
+            .nic_ratios()
+            .into_iter()
+            .map(|(vni, ratio)| (vni.as_u32(), ratio.one_in().get()))
+            .collect();
+        assert_eq!(ratios, [(1, 512), (2, 65536), (4, 256)]);
+        assert!(Plan::default().nic_ratios().is_empty());
     }
 
     /// Samplers and VPCs as bolero draws them

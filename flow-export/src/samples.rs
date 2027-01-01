@@ -4,6 +4,7 @@
 //! The samples a worker took in its current burst, held until the end of the pipeline
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use capture::CaptureBuffer;
@@ -37,6 +38,9 @@ pub struct Pending {
     /// The packet's destination VPC when we sampled it.  We only know it once a peering admitted
     /// the packet.
     pub dst: Option<Vni>,
+    /// We took this sample from one packet in `rate`.  This is the sampler's rate, unless the NIC
+    /// picked the packet and cannot pick as many as the sampler wants.
+    pub rate: NonZeroU32,
     /// The packets the worker counted on this data source since its previous sample there,
     /// including this one.  This wraps like the sFlow counter.
     pub pool: u32,

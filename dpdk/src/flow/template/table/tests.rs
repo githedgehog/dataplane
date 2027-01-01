@@ -38,6 +38,31 @@ fn table<'t>(flows: &'t TemplateFlows<'t>) -> SharedTable<'t, Ingress> {
     SharedTable::new(flows, config(), &[pattern], &[actions]).unwrap()
 }
 
+/// Check that we refuse a table that matches at random and holds more than one rule before the PMD
+/// sees it, and accept one that holds a single rule
+#[test]
+fn a_random_table_holds_one_rule() {
+    let fixture = Fixture::new();
+    let flows = fixture.flows();
+    let pattern = flows
+        .pattern_template::<Ingress, _>(&Pattern::new().random(0xff))
+        .unwrap();
+    let actions = flows
+        .actions_template::<Ingress>(&[TemplateAction::Drop])
+        .unwrap();
+    for capacity in [0, 1, 2, 64] {
+        let config = TableConfig {
+            capacity,
+            ..config()
+        };
+        let made = flows.table(config, &[&pattern], &[&actions]);
+        assert_eq!(made.is_ok(), capacity == 1);
+        if let Err(e) = made {
+            assert!(matches!(e, TemplateError::RandomCapacity(n) if n == capacity));
+        }
+    }
+}
+
 #[test]
 fn unknown_creation_never_enqueues_destroy_and_retains_dependencies() {
     for outcome in [Outcome::PushError, Outcome::PullError, Outcome::Timeout] {

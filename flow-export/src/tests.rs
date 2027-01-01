@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::net::Ipv4Addr;
+use std::num::NonZeroU32;
 
 use config::external::flowexport::{
     Exporter, SflowExporter, ValidatedFlowExport, ValidatedSampler,
@@ -11,7 +12,7 @@ use config::external::flowexport::{
 use net::buffer::TestBuffer;
 use net::headers::builder::HeaderStack;
 use net::ipv4::UnicastIpv4Addr;
-use net::packet::{DoneReason, Packet, SampleTag, VpcDiscriminant};
+use net::packet::{DoneReason, Packet, SampleRatio, SampleTag, VpcDiscriminant};
 use net::parse::DeParse;
 use net::udp::UdpPort;
 use pipeline::NetworkFunction;
@@ -57,6 +58,17 @@ fn packet(from: u32, to: Option<u32>) -> Packet<TestBuffer> {
     p.meta_mut().src_vpcd = Some(VpcDiscriminant::VNI(vni(from)));
     p.meta_mut().dst_vpcd = to.map(|to| VpcDiscriminant::VNI(vni(to)));
     p
+}
+
+/// Build [`packet`] the way the NIC sends it when it picked the packet for a sampler with `rate`
+fn picked(from: u32, to: Option<u32>, rate: u32) -> Packet<TestBuffer> {
+    let mut p = packet(from, to);
+    p.meta_mut().nic_sample = Some(ratio(rate));
+    p
+}
+
+fn ratio(rate: u32) -> SampleRatio {
+    SampleRatio::for_rate(NonZeroU32::new(rate).unwrap())
 }
 
 struct Harness {
@@ -174,6 +186,86 @@ fn one_packet_in_the_rate_is_sampled() {
     );
     // The packets after the last sample are not in any pool yet
     assert!(pool <= packets && packets - pool < 2 * RATE);
+}
+
+/// Check that we sample every packet the NIC picked when it picks no more than the sampler wants.
+/// The samples have the NIC's rate, and the packets are in the pool.
+#[test]
+fn packets_the_nic_picked_are_sampled() {
+    for (rate, reported) in [
+        (1, 256),
+        (100, 256),
+        (256, 256),
+        (4096, 4096),
+        (65536, 65536),
+    ] {
+        let mut harness = Harness::new(vec![sampler(None, None, Some(rate))]);
+        let mut burst: Vec<_> = (0..32).map(|_| picked(VPC_1, None, rate)).collect();
+        for sample in harness.run(&mut burst) {
+            let sample = sample.unwrap();
+            assert_eq!((sample.rate.get(), sample.pool), (reported, 1));
+        }
+    }
+}
+
+/// Check that we discard the packets the NIC picked beyond the sampler's rate.  The samples have
+/// the sampler's rate, and the pools add up to all the packets that reached us.
+#[test]
+fn extra_packets_the_nic_picked_are_not_sampled() {
+    // The NIC picks 1 in 512 for the first two and 1 in 65536 for the last
+    for (rate, one_in) in [(1000, 512), (513, 512), (200_000, 65536)] {
+        const BURSTS: u32 = 1_000;
+        let mut harness = Harness::new(vec![sampler(None, None, Some(rate))]);
+        let (mut samples, mut pool) = (0u32, 0u32);
+        for _ in 0..BURSTS {
+            let mut burst: Vec<_> = (0..32).map(|_| picked(VPC_1, None, rate)).collect();
+            for sample in harness.run(&mut burst).into_iter().flatten() {
+                assert_eq!(sample.rate.get(), rate);
+                samples += 1;
+                pool += sample.pool;
+            }
+        }
+        let expected = BURSTS * 32 * one_in / rate;
+        assert!(
+            samples.abs_diff(expected) < expected / 20,
+            "{samples} samples instead of {expected} at rate {rate}"
+        );
+        assert!(pool <= BURSTS * 32 && BURSTS * 32 - pool < 200);
+    }
+}
+
+/// Check that the packets the NIC picked do not change when we sample the other packets
+#[test]
+fn picked_packets_do_not_use_up_the_skip_count() {
+    let sampled = |with_picked: bool| -> Vec<usize> {
+        // The NIC picks fewer packets than this sampler wants, so we draw no random numbers for
+        // the packets it picked
+        let mut harness = Harness::new(vec![sampler(None, None, Some(100))]);
+        (0..2_000)
+            .filter(|_| {
+                let mut burst = vec![packet(VPC_1, None)];
+                if with_picked {
+                    burst.insert(0, picked(VPC_1, None, 100));
+                }
+                harness.run(&mut burst).last().unwrap().is_some()
+            })
+            .collect()
+    };
+    let alone = sampled(false);
+    assert_ne!(alone, [] as [usize; 0]);
+    assert_eq!(alone, sampled(true));
+}
+
+/// Check that a sampler with no rate does not sample packets the NIC picked for another sampler
+#[test]
+fn a_sampler_without_a_rate_ignores_the_nic() {
+    let mut harness = Harness::new(vec![
+        sampler(Some(VPC_1), Some(VPC_2), None),
+        sampler(None, None, Some(1)),
+    ]);
+    let mut burst = vec![picked(VPC_1, Some(VPC_2), 1), picked(VPC_1, Some(VPC_3), 1)];
+    let samples = harness.run(&mut burst);
+    assert!(samples[0].is_none() && samples[1].is_some());
 }
 
 /// Check that we lose the samples that do not fit in the slots of a burst.  The next sample from
@@ -404,6 +496,16 @@ fn collector(i: usize) -> std::net::SocketAddr {
 /// 202-byte UDP packet from VPC 1 to VPC 2, and each entry in `samples` gives the sample's sequence
 /// number and its pool so far.
 fn expected_datagram(sequence: u32, uptime_ms: u32, samples: &[(u32, u32)]) -> Vec<u8> {
+    let samples: Vec<_> = samples.iter().map(|&(s, pool)| (s, pool, 1)).collect();
+    expected_datagram_at_rates(sequence, uptime_ms, &samples)
+}
+
+/// Like [`expected_datagram`], but each entry in `samples` also gives the sample's rate
+fn expected_datagram_at_rates(
+    sequence: u32,
+    uptime_ms: u32,
+    samples: &[(u32, u32, u32)],
+) -> Vec<u8> {
     use sflow::{
         DataSource, Datagram, DatagramHeader, FlowRecord, FlowSample, Interface, SampledHeader,
         SourceType,
@@ -419,7 +521,7 @@ fn expected_datagram(sequence: u32, uptime_ms: u32, samples: &[(u32, u32)]) -> V
         crate::Exporter::<Recording>::DATAGRAM_LIMIT,
     );
     let source = crate::if_index(vni(VPC_1));
-    for &(sample_sequence, pool) in samples {
+    for &(sample_sequence, pool, sampling_rate) in samples {
         let records = [
             FlowRecord::SampledHeader(SampledHeader {
                 protocol: HeaderProtocol::Ethernet,
@@ -437,7 +539,7 @@ fn expected_datagram(sequence: u32, uptime_ms: u32, samples: &[(u32, u32)]) -> V
                     kind: SourceType::IfIndex,
                     index: source,
                 },
-                sampling_rate: 1,
+                sampling_rate,
                 sample_pool: pool,
                 drops: 0,
                 input: Interface::IfIndex(source),
@@ -478,6 +580,61 @@ fn samples_are_exported_to_every_collector() {
     }
     let counts = exporter.counts();
     assert_eq!((counts.samples, counts.datagrams), (4, 3));
+}
+
+/// Check that the pool holds each packet the NIC dropped once, along with the packets that reached
+/// the workers, and that a sample of a packet the NIC picked has the NIC's rate
+#[test]
+fn packets_the_nic_dropped_are_in_the_pool() {
+    let mut pipeline = Pipeline::new(vec![sampler(Some(VPC_1), None, Some(1))], 16);
+    let burst = vec![
+        packet(VPC_1, Some(VPC_2)),
+        picked(VPC_1, Some(VPC_2), 1),
+        packet(VPC_1, Some(VPC_2)),
+    ];
+    let records = pipeline.run(burst, |_| {});
+    let status = &pipeline.harness.status;
+    let dropped = |vpc, dropped| status.add_nic(vni(vpc), crate::NicCounts { dropped, picked: 1 });
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    exporter.handle(&records[0], now);
+    dropped(VPC_1, 200);
+    exporter.add_nic_drops(&status.nic_dropped());
+    // Nothing is new here
+    exporter.add_nic_drops(&status.nic_dropped());
+    // Two ports add to the same VPC, and no sampler samples the other VPC
+    dropped(VPC_1, 50);
+    dropped(VPC_1, 5);
+    dropped(VPC_2, 7);
+    exporter.add_nic_drops(&status.nic_dropped());
+    exporter.handle(&records[1], now);
+    exporter.handle(&records[2], now);
+    exporter.flush(now);
+    assert_eq!(
+        exporter.transport().sent[0].1,
+        expected_datagram_at_rates(1, 0, &[(1, 1, 1), (2, 257, 256), (3, 258, 1)])
+    );
+    let totals = status.totals().vpcs;
+    let nic = |vpc| (totals[&vni(vpc)].nic_dropped, totals[&vni(vpc)].nic_picked);
+    assert_eq!((nic(VPC_1), nic(VPC_2)), ((255, 3), (7, 1)));
+}
+
+/// Check that the pool wraps when the NIC drops more packets than fit in it
+#[test]
+fn the_pool_wraps_on_nic_drops() {
+    let mut pipeline = Pipeline::new(vec![sampler(Some(VPC_1), None, Some(1))], 16);
+    let burst = vec![packet(VPC_1, Some(VPC_2)), packet(VPC_1, Some(VPC_2))];
+    let records = pipeline.run(burst, |_| {});
+    let now = clock::now();
+    let mut exporter = crate::Exporter::new(Recording::default(), now);
+    exporter.handle(&records[0], now);
+    exporter.add_nic_drops(&[(vni(VPC_1), u64::from(u32::MAX) + 10)].into());
+    exporter.handle(&records[1], now);
+    exporter.flush(now);
+    assert_eq!(
+        exporter.transport().sent[0].1,
+        expected_datagram(1, 0, &[(1, 1), (2, 11)])
+    );
 }
 
 /// Check that we send a datagram when it is full and start the next one with the next sequence
@@ -694,6 +851,11 @@ fn exported_totals() -> (crate::Plan, crate::FlowExportStatus) {
     }
     exporter.flush(now);
     let status = pipeline.harness.status.clone();
+    let nic = crate::NicCounts {
+        dropped: 700,
+        picked: 2,
+    };
+    status.add_nic(vni(VPC_1), nic);
     status.publish(&exporter.counts());
     (plan(samplers, &[VPC_1, VPC_2, VPC_3]), status)
 }
@@ -709,7 +871,9 @@ fn workers_and_the_exporter_count() {
             crate::VpcTotals {
                 packets: 3,
                 samples: 3,
-                lost: 1
+                lost: 1,
+                nic_dropped: 700,
+                nic_picked: 2
             }
         )]
     );
@@ -752,6 +916,8 @@ fn metrics_show_the_totals() {
         "flow_export_packets_total{vni=\"3000\"} 3",
         "flow_export_samples_total{vni=\"3000\"} 3",
         "flow_export_lost_samples_total{vni=\"3000\"} 1",
+        "flow_export_nic_dropped_packets_total{vni=\"3000\"} 700",
+        "flow_export_nic_picked_packets_total{vni=\"3000\"} 2",
         "flow_export_failed_lookups_total 5",
         "flow_export_datagrams_total 2",
         "flow_export_send_errors_total 0",
@@ -778,8 +944,8 @@ exporter noc: sFlow, agent 10.0.0.1 sub-agent 0, to 192.0.2.1:6343 192.0.2.2:634
 exporter security: sFlow, agent 10.0.0.1 sub-agent 0, to [2001:db8::3]:6343
 sampler 0: from VNI 3000 to any VPC, 1 in 1, 128 header bytes, with the destination VPC, to noc
 
-source VNI          packets      samples         lost
-      3000                3            3            1
+source VNI          packets      samples         lost        NIC drops
+      3000                3            3            1              700
 
 exported 2 samples in 2 datagrams; 0 send errors; dropped 0 stale and 0 too large samples
 ";

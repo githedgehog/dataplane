@@ -43,4 +43,4 @@ pub use plan::{FlowExportReader, FlowExportWriter, Plan, PlanError, PlanSampler,
 pub use report::{Record, ReportStage, queue};
 pub use sample::SampleStage;
 pub use samples::{Pending, WorkerSamples};
-pub use status::{FlowExportCli, FlowExportStatus, Totals, VpcTotals};
+pub use status::{FlowExportCli, FlowExportStatus, NicCounts, Totals, VpcTotals};

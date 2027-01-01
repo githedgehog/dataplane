@@ -18,6 +18,7 @@
 //! ```
 //!
 //! The first port is under test; the second sends.
+//! `qualify_sampling` checks that the NIC picks samples from the packets it drops.
 //! `NIC_OFFLOAD_QUALIFY_CASES` sets the case count (default 20).
 
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use acl::table::Backend;
+use config::external::overlay::ValidatedOverlay;
 use dpdk::dev::{Dev, DevConfig, RxOffload, Started, TxOffloadConfig};
 use dpdk::eal::Eal;
 use dpdk::flow::template::{
@@ -194,6 +196,44 @@ impl Rig {
 }
 
 impl Link {
+    /// Send `count` copies of `frame`, and return how many arrived without a mark and with each
+    /// mark.  Panics if one arrives changed.
+    fn flood(&mut self, frame: &[u8], count: usize) -> BTreeMap<Option<u32>, u64> {
+        self.drain();
+        let mut arrived = BTreeMap::new();
+        let mut receive = |rx: &mut RxQueue<'static>| {
+            for mbuf in &rx.receive() {
+                assert_eq!(mbuf.raw_data(), frame, "a frame arrived changed");
+                *arrived.entry(mbuf.rx_mark()).or_default() += 1;
+            }
+        };
+        let mut left = count;
+        while left > 0 {
+            let chunk = left.min(dpdk::mem::MBUF_BURST);
+            // The pool is empty while the NIC still holds the frames we sent
+            let Ok(mut burst) = self.pool.alloc_bulk(chunk) else {
+                receive(&mut self.rx);
+                continue;
+            };
+            for mbuf in &mut burst {
+                mbuf.append(u16::try_from(frame.len()).unwrap()).unwrap();
+                mbuf.raw_data_mut().copy_from_slice(frame);
+            }
+            let mut unsent = self.tx.transmit(burst);
+            while !unsent.is_empty() {
+                receive(&mut self.rx);
+                unsent = self.tx.transmit(unsent);
+            }
+            receive(&mut self.rx);
+            left -= chunk;
+        }
+        let deadline = clock::now() + SETTLE;
+        while clock::now() < deadline {
+            receive(&mut self.rx);
+        }
+        arrived
+    }
+
     /// Discard whatever the port under test has received.
     fn drain(&mut self) {
         let deadline = clock::now() + SETTLE;
@@ -252,7 +292,7 @@ fn passes_everything() -> MeterProfile {
 fn color_args(plan: &Plan) -> Vec<(Role, Vec<Arg>)> {
     plan.tables()
         .flat_map(|t| &t.rules)
-        .filter(|r| matches!(r.role, Role::Color(..) | Role::IngressColor(..)))
+        .filter(|r| matches!(r.role, Role::Color(..) | Role::VpcColor(..)))
         .map(|r| (r.role, r.args.clone()))
         .collect()
 }
@@ -263,7 +303,7 @@ fn color_args(plan: &Plan) -> Vec<(Role, Vec<Arg>)> {
 fn rewire(plan: &mut Plan, dropping: Option<usize>, args: &[(Role, Vec<Arg>)]) {
     for table in plan.tables_mut() {
         for rule in &mut table.rules {
-            if let Role::Color(meter, color) | Role::IngressColor(_, meter, color) = rule.role {
+            if let Role::Color(meter, color) | Role::VpcColor(_, meter, color) = rule.role {
                 let drops = Some(meter) == dropping || color == Color::Red;
                 rule.actions = usize::from(drops);
                 rule.args = if drops {
@@ -299,6 +339,24 @@ struct Case {
     offloaded: Vec<usize>,
 }
 
+/// Compile `overlay`'s policy, leaving `excluded` in software.
+fn compile(overlay: &ValidatedOverlay, excluded: &Exclusions) -> Program {
+    let writer: RateLimitWriter<PeeringRules> =
+        RateLimitWriter::new(RateLimits::empty(), NonZeroUsize::MIN);
+    writer.apply(overlay, Backend::Reference).unwrap();
+    let ingress: RateLimitWriter<IngressRules> =
+        RateLimitWriter::new(RateLimits::empty(), NonZeroUsize::MIN);
+    ingress.apply(overlay, Backend::Reference).unwrap();
+    // Meters mlx5 cannot encode stay in software with their peerings, as `run` leaves them.
+    crate::differential::fitting(
+        &AclFilterContext::reference(overlay).unwrap(),
+        &writer.load(),
+        &ingress.load(),
+        &crate::differential::destinations(overlay),
+        excluded.clone(),
+    )
+}
+
 impl Case {
     fn new(meters: &[RawMeter; 4], rules: &[RawRule], acls: &RawAcls) -> Case {
         Case::excluding(meters, rules, acls, &Exclusions::default())
@@ -312,23 +370,7 @@ impl Case {
         excluded: &Exclusions,
     ) -> Case {
         let overlay = overlay(meters, rules, acls).expect("generated configurations are valid");
-        let writer: RateLimitWriter<PeeringRules> =
-            RateLimitWriter::new(RateLimits::empty(), NonZeroUsize::MIN);
-        writer.apply(&overlay, Backend::Reference).unwrap();
-        let ingress: RateLimitWriter<IngressRules> =
-            RateLimitWriter::new(RateLimits::empty(), NonZeroUsize::MIN);
-        ingress.apply(&overlay, Backend::Reference).unwrap();
-        let ingress = ingress.load();
-        let filter = AclFilterContext::reference(&overlay).unwrap();
-        let destinations = crate::differential::destinations(&overlay);
-        // Meters mlx5 cannot encode stay in software with their peerings, as `run` leaves them.
-        let program = crate::differential::fitting(
-            &filter,
-            &writer.load(),
-            &ingress,
-            &destinations,
-            excluded.clone(),
-        );
+        let program = compile(&overlay, excluded);
         let plan = Plan::new(
             &program,
             &vteps(&program),
@@ -486,7 +528,7 @@ fn qualify_case(
         let drop_counted: usize = counts
             .iter()
             .filter(
-                |(role, _)| matches!(*role, Role::Color(m, c) | Role::IngressColor(_, m, c) if Some(m) == red || c == Color::Red),
+                |(role, _)| matches!(*role, Role::Color(m, c) | Role::VpcColor(_, m, c) if Some(m) == red || c == Color::Red),
             )
             .map(|(_, c)| usize::try_from(c.packets).unwrap_or(usize::MAX))
             .sum();
@@ -631,6 +673,67 @@ fn qualify() {
                 qualify_case(rig, meters, rules, &acls, frames);
             });
         });
+}
+
+/// Check that the NIC picks samples from the packets it drops, at about the ratio we ask for.
+///
+/// We send many copies of a frame that an ACL denies, and then of one that is over a rate limit.
+/// Every frame that arrives with a mark must be one the NIC picked, and every frame we sent must be
+/// in exactly one of the NIC's counts.  A frame the meter let through must have no mark.
+///
+/// The number of samples is random.  We allow six standard deviations around what we expect, so a
+/// correct NIC almost never fails this.
+#[test]
+#[ignore = "needs two wired NIC ports: see the module documentation"]
+#[allow(clippy::cast_precision_loss)] // counts far below 2^52
+fn qualify_sampling() {
+    use net::packet::SampleRatio;
+    let program = compile(
+        &crate::differential::an_overlay_that_drops(),
+        &Exclusions::default(),
+    );
+    let fate = TemplateAction::Queue(RxQueueIndex(0));
+    RIG.with_borrow_mut(|rig| {
+        let rig = rig.get_or_insert_with(Rig::new);
+        for (rate, sent) in [(256, 1 << 16), (4096, 1 << 18), (65536, 1 << 21)] {
+            let ratio = SampleRatio::for_rate(rate.try_into().unwrap());
+            let vteps = vteps(&program);
+            let sampling = vteps.keys().map(|&vni| (vni, ratio)).collect();
+            let plan = Plan::with_sampling(&program, &vteps, &fate, &sampling).unwrap();
+            for denied in [true, false] {
+                let frame = crate::differential::a_frame_that_drops(denied, rig.link.mac);
+                let (arrived, counts) = with_installed(&rig.flows, &plan, |installed| {
+                    let refused = installed.refused();
+                    assert!(refused.is_empty(), "the NIC refused {refused:?}");
+                    let arrived = rig.link.flood(&frame, sent);
+                    std::thread::sleep(COUNTER_LAG);
+                    (arrived, installed.counts())
+                })
+                .unwrap_or_else(|e| fail(&format!("the NIC refused the plan: {e}")));
+                let count = |which: fn(&Role) -> bool| -> u64 {
+                    let of_role = counts.iter().filter(|(role, _)| which(role));
+                    of_role.map(|(_, c)| c.packets).sum()
+                };
+                let picked = count(|r| matches!(r, Role::Picked(_)));
+                let dropped = count(|r| matches!(r, Role::NotPicked(_)));
+                let passed = count(|r| matches!(r, Role::VpcColor(_, _, c) if *c != Color::Red));
+                eprintln!(
+                    "qualify: 1 in {rate}, denied: {denied}: sent {sent}, picked {picked}, dropped {dropped}, passed {passed}, arrived by mark {arrived:?}"
+                );
+                let marked = arrived.get(&Some(ratio.mark())).copied().unwrap_or(0);
+                let unmarked = arrived.get(&None).copied().unwrap_or(0);
+                assert_eq!((marked, unmarked), (picked, passed));
+                assert_eq!(arrived.values().sum::<u64>(), marked + unmarked);
+                assert_eq!(picked + dropped + passed, sent as u64);
+                assert!(!denied || passed == 0);
+                let expected = (picked + dropped) as f64 / f64::from(rate);
+                assert!(
+                    (picked as f64 - expected).abs() <= 6.0 * expected.sqrt(),
+                    "picked {picked} instead of about {expected}"
+                );
+            }
+        }
+    });
 }
 
 /// These campaigns need installed denies and meters to exercise the NIC. Logged policies stay
@@ -785,7 +888,7 @@ fn check_rewire(mut plan: Plan) -> usize {
         rewire(&mut plan, red, &args);
         for table in plan.tables() {
             for rule in &table.rules {
-                let (Role::Color(meter, color) | Role::IngressColor(_, meter, color)) = rule.role
+                let (Role::Color(meter, color) | Role::VpcColor(_, meter, color)) = rule.role
                 else {
                     continue;
                 };
@@ -991,7 +1094,7 @@ fn allowed(plan: &Plan, wires: &[Vec<u8>]) -> Vec<(bool, bool)> {
 fn meter_counts(port: &Port<'_>, plan: &Plan) -> BTreeMap<String, u64> {
     let mut counts = BTreeMap::new();
     for (role, c) in port.counts() {
-        if let Role::Color(meter, _) | Role::IngressColor(_, meter, _) = role {
+        if let Role::Color(meter, _) | Role::VpcColor(_, meter, _) = role {
             *counts
                 .entry(plan.meters[meter].key.name.clone())
                 .or_insert(0) += c.packets;

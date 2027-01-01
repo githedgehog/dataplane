@@ -17,7 +17,7 @@ use net::buffer::{BufferPool, PacketBufferMut};
 use net::eth::mac::Mac;
 use net::headers::{TryEth, TryHeaders};
 use net::interface::InterfaceIndex;
-use net::packet::{DoneReason, Packet};
+use net::packet::{DoneReason, Packet, SampleRatio};
 use pipeline::{DynPipeline, NetworkFunction};
 use tracing::{debug, error, info, trace, warn};
 use traffic_control::Key;
@@ -350,6 +350,7 @@ impl<'p> Worker<'p> {
         process_burst(
             rx_mbufs.drain_all(),
             queues.if_index,
+            |mbuf| mbuf.rx_mark().and_then(SampleRatio::from_mark),
             pipeline,
             burst,
             fallback.as_deref(),
@@ -562,9 +563,14 @@ fn divert_verdict<Buf: PacketBufferMut>(packet: &mut Packet<Buf>, port: Mac) -> 
 /// Control traffic of the `early` classes, which the NIC does not steer to the control queue, is
 /// moved to `diverted` before the pipeline sees it. Every other packet comes back, whatever its
 /// verdict, except those that the stages punt: the caller counts and frees the drops, in bulk.
+///
+/// `nic_sample` returns how often the NIC picks a packet like this one for flow export, if the NIC
+/// picked it instead of dropping it.
+#[allow(clippy::too_many_arguments)]
 fn process_burst<Buf: PacketBufferMut>(
     burst: impl ExactSizeIterator<Item = Buf>,
     rx_if: InterfaceIndex,
+    nic_sample: impl Fn(&Buf) -> Option<SampleRatio>,
     pipeline: &mut impl NetworkFunction<Buf>,
     packets: &mut Vec<Packet<Buf>>,
     early: Option<&SoftwareClasses>,
@@ -573,15 +579,19 @@ fn process_burst<Buf: PacketBufferMut>(
 ) {
     counters.rx += burst.len() as u64;
     packets.clear();
-    packets.extend(burst.filter_map(|buffer| match Packet::new(buffer) {
-        Ok(mut packet) => {
-            packet.meta_mut().iif = Some(rx_if);
-            Some(packet)
-        }
-        Err(e) => {
-            counters.parse_errors += 1;
-            trace!("failed to parse a received frame: {e:?}");
-            None
+    packets.extend(burst.filter_map(|buffer| {
+        let sample = nic_sample(&buffer);
+        match Packet::new(buffer) {
+            Ok(mut packet) => {
+                packet.meta_mut().iif = Some(rx_if);
+                packet.meta_mut().nic_sample = sample;
+                Some(packet)
+            }
+            Err(e) => {
+                counters.parse_errors += 1;
+                trace!("failed to parse a received frame: {e:?}");
+                None
+            }
         }
     }));
 

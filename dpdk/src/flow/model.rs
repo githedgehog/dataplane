@@ -431,6 +431,9 @@ impl<Pos> Pattern<Pos> {
     /// Match one parsed view of `frame`, using `color` from an earlier meter, if any.
     /// Header items match in order, outermost first; the pattern may stop before the frame ends.
     /// Meter color items match metadata.
+    /// A random item always matches here since the NIC may draw any value.  For a pattern that
+    /// [`is_random`](Pattern::is_random), `true` therefore means that the NIC may match the frame
+    /// or not.
     ///
     /// # Errors
     ///
@@ -445,6 +448,10 @@ impl<Pos> Pattern<Pos> {
                 if (color.raw() ^ spec.color) & mask.color != 0 {
                     return Ok(false);
                 }
+                continue;
+            }
+            // The NIC may draw a value that matches.  Callers check `Pattern::is_random`.
+            if matches!(item, MatchItem::Random(..)) {
                 continue;
             }
             match headers.next() {

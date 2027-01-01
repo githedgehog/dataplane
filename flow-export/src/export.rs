@@ -149,6 +149,8 @@ pub struct Exporter<T> {
     generation: Option<u64>,
     /// Counts by source VPC since a data source is a source VPC in every plan
     sources: BTreeMap<Vni, SourceCounts>,
+    /// The packets the NIC dropped from each VPC that we already added to the sample pools
+    nic_dropped: BTreeMap<Vni, u64>,
     outputs: Vec<Output>,
     counts: ExportCounts,
 }
@@ -174,6 +176,7 @@ impl<T: Transport> Exporter<T> {
             started,
             generation: None,
             sources: BTreeMap::new(),
+            nic_dropped: BTreeMap::new(),
             outputs: Vec::new(),
             counts: ExportCounts::default(),
         }
@@ -254,6 +257,25 @@ impl<T: Transport> Exporter<T> {
         }
     }
 
+    /// Add the packets the NIC dropped since the last call to the sample pools of their source VPCs.
+    /// `totals` holds the packets the NIC dropped from each VPC since the process started.
+    ///
+    /// The NIC could have picked any of these packets for a sample, so they belong in the pool as
+    /// much as the packets that reached the workers.
+    pub fn add_nic_drops(&mut self, totals: &BTreeMap<Vni, u64>) {
+        for (&vni, &total) in totals {
+            let added = self.nic_dropped.entry(vni).or_default();
+            let new = total.saturating_sub(*added);
+            *added = total.max(*added);
+            if let Some(counts) = self.sources.get_mut(&vni) {
+                // The pool wraps at 32 bits, so only the low bits matter
+                #[allow(clippy::cast_possible_truncation)]
+                let new = new as u32;
+                counts.pool = counts.pool.wrapping_add(new);
+            }
+        }
+    }
+
     fn uptime_ms(&self, now: Instant) -> u32 {
         // The sFlow uptime wraps every 49 days
         #[allow(clippy::cast_possible_truncation)]
@@ -274,9 +296,6 @@ impl<T: Transport> Exporter<T> {
             plan.source_vni(sample.source),
             plan.samplers().get(sample.sampler),
         ) else {
-            return;
-        };
-        let Some(rate) = sampler.rate else {
             return;
         };
         let Some(counts) = self.sources.get_mut(&vni) else {
@@ -311,7 +330,7 @@ impl<T: Transport> Exporter<T> {
                 kind: SourceType::IfIndex,
                 index,
             },
-            sampling_rate: rate.get(),
+            sampling_rate: sample.rate.get(),
             sample_pool: counts.pool,
             drops: counts.drops,
             input: Interface::IfIndex(index),
@@ -419,6 +438,7 @@ impl<T: Transport> Exporter<T> {
     ) {
         self.follow(&plans.load(), now);
         self.flush_due(now);
+        self.add_nic_drops(&status.nic_dropped());
         status.publish(&self.counts);
     }
 

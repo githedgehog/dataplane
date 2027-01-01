@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use dpdk_sys::{rte_color, rte_flow_item_meter_color};
+use dpdk_sys::{rte_color, rte_flow_item_meter_color, rte_flow_item_random};
 use net::eth::Eth;
 use net::headers::Within;
 use net::ipv4::Ipv4;
@@ -140,6 +140,32 @@ impl<Pos> Pattern<Pos> {
     #[must_use]
     pub fn shapes(&self) -> &[ItemShape] {
         &self.shapes
+    }
+
+    /// Match packets at random, whatever their headers.
+    ///
+    /// The NIC draws a random value for each packet, and the pattern matches if every bit of `mask`
+    /// is zero in it.  A mask of `n` bits therefore matches one packet in `2^n` on average.
+    ///
+    /// mlx5 has 16 random bits.  It cannot match them in group 0, and a table that matches them
+    /// can only hold one rule (see [`TemplateError::RandomCapacity`]).
+    ///
+    /// [`TemplateError::RandomCapacity`]: super::TemplateError::RandomCapacity
+    #[must_use]
+    pub fn random(self, mask: u16) -> Pattern<Complete> {
+        self.push(MatchItem::Random(
+            rte_flow_item_random { value: 0 },
+            rte_flow_item_random {
+                value: u32::from(mask),
+            },
+        ))
+    }
+
+    /// Whether the pattern matches packets at random, so that it may or may not match a packet
+    /// its other items match
+    #[must_use]
+    pub fn is_random(&self) -> bool {
+        self.shapes.iter().any(ItemShape::is_random)
     }
 
     /// End the pattern, forgetting its position.
@@ -287,6 +313,26 @@ mod tests {
         let zero =
             eth().ipv4(Ipv4Match::default().src(Ipv4Prefix::prefix(Ipv4Addr::new(10, 0, 0, 0), 0)));
         assert_eq!(any.shapes, zero.shapes);
+    }
+
+    /// Check that a random match compares the masked bits with zero, and that each mask needs a
+    /// template of its own
+    #[test]
+    fn a_random_match_compares_its_mask_with_zero() {
+        bolero::check!()
+            .with_type::<(u16, u16)>()
+            .for_each(|&(a, b)| {
+                let random = |mask| Pattern::new().eth(EthMatch::default()).random(mask);
+                let (x, y) = (random(a), random(b));
+                assert!(x.is_random());
+                let [MatchItem::Eth(..), MatchItem::Random(spec, mask)] = x.items.as_slice() else {
+                    unreachable!("an Ethernet and a random item")
+                };
+                assert_eq!((spec.value, mask.value), (0, u32::from(a)));
+                assert_eq!(x.items[1].type_(), it::RTE_FLOW_ITEM_TYPE_RANDOM);
+                assert_eq!(x.shapes == y.shapes, a == b);
+            });
+        assert!(!Pattern::new().eth(EthMatch::default()).is_random());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //!
 //! [`dpdk::flow::model`] matches the PMD's pattern structures; this module interprets tables,
 //! priorities, jumps and meters. Outcomes include all matching rules at equal priority,
-//! all meter colors (no token state), and parser choices allowed by [`mlx5::PARSER`](crate::mlx5::PARSER).
+//! all meter colors (no token state), both draws of a random match, and parser choices allowed by [`mlx5::PARSER`](crate::mlx5::PARSER).
 //! Tests compare each outcome with the software cascade contract.
 
 use dpdk::flow::Priority;
@@ -24,6 +24,8 @@ const MAX_DEPTH: usize = 16;
 pub enum Verdict {
     /// Sent on, unchanged, to the driver's fate.
     Delivered,
+    /// Picked for a sample: sent on, unchanged, to the driver's fate with this mark.
+    Picked(u32),
     /// Dropped.
     Dropped,
     /// Nothing in the root group matched: the port's default handling, as if there were no plan.
@@ -135,19 +137,22 @@ impl Walk<'_> {
                 _ => levels.push((table.priority, vec![table])),
             }
         }
+        let mut outcomes = Vec::new();
         for (_, level) in levels {
-            let mut outcomes = Vec::new();
+            let mut decided = false;
             for table in level {
                 for rule in &table.rules {
                     if self.refused.contains(&rule.role) {
                         continue;
                     }
                     if rule.pattern.matches(frame, state.color)? {
+                        // A random match may also not match, and then a later table decides
+                        decided |= !rule.pattern.is_random();
                         outcomes.extend(self.actions(frame, table, rule, state.clone(), depth)?);
                     }
                 }
             }
-            if !outcomes.is_empty() {
+            if decided {
                 return Ok(outcomes);
             }
         }
@@ -156,7 +161,8 @@ impl Walk<'_> {
         } else {
             Verdict::Missed(group)
         };
-        Ok(vec![state.end(verdict)])
+        outcomes.push(state.end(verdict));
+        Ok(outcomes)
     }
 
     fn actions(
@@ -176,10 +182,12 @@ impl Walk<'_> {
         let mut args = rule.args.iter();
         // Every way through the actions so far: a meter forks one per color.
         let mut states = vec![state];
+        let mut delivered = Verdict::Delivered;
         for action in actions {
             match action {
+                TemplateAction::Count => {}
                 // A mark is metadata for software; the packet is unchanged.
-                TemplateAction::Count | TemplateAction::Mark(_) => {}
+                TemplateAction::Mark(mark) => delivered = Verdict::Picked(*mark),
                 TemplateAction::Meter => {
                     let Some(&Arg::Meter(meter)) = args.next() else {
                         return Err(ModelError::Arguments);
@@ -210,10 +218,7 @@ impl Walk<'_> {
                 TemplateAction::Queue(_)
                 | TemplateAction::Rss(_)
                 | TemplateAction::SendToKernel => {
-                    return Ok(states
-                        .into_iter()
-                        .map(|s| s.end(Verdict::Delivered))
-                        .collect());
+                    return Ok(states.into_iter().map(|s| s.end(delivered)).collect());
                 }
                 TemplateAction::Drop => {
                     return Ok(states
