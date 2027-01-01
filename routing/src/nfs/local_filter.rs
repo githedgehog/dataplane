@@ -17,7 +17,7 @@ use net::vlan::Vlan;
 use pipeline::NetworkFunction;
 #[allow(unused)]
 use tracing::{debug, trace};
-use traffic_control::{BFD_MULTIHOP, BFD_SINGLE_HOP, BGP};
+use traffic_control::{BFD_MULTIHOP, BFD_SINGLE_HOP, BGP, RAFT_TCP_PORT};
 
 use tracectl::trace_target;
 trace_target!("local-filter", LevelFilter::WARN, &["pipeline"]);
@@ -31,6 +31,7 @@ trace_target!("local-filter", LevelFilter::WARN, &["pipeline"]);
 /// - `ICMP` and `ICMPv6`: neighbour discovery, path MTU discovery, ping;
 /// - BGP: TCP to port 179, or from port 179 for sessions the gateway opened, except for connection
 ///   requests (SYN without ACK), which could otherwise reach any port from source port 179;
+/// - Raft between gateways, like BGP but on port [`RAFT_TCP_PORT`];
 /// - BFD control packets, single hop and multihop.
 ///
 /// Everything else is refused, including fragments that are not the first of their packet (whose
@@ -68,7 +69,9 @@ pub fn admits(headers: &Headers) -> bool {
         (_, Some(Transport::Tcp(tcp))) => {
             let (src, dst) = (tcp.source().as_u16(), tcp.destination().as_u16());
             let connection_request = tcp.syn() && !tcp.ack();
-            dst == BGP || (src == BGP && !connection_request)
+            [BGP, RAFT_TCP_PORT]
+                .iter()
+                .any(|&port| dst == port || (src == port && !connection_request))
         }
         (_, Some(Transport::Udp(udp))) => {
             let dst = udp.destination().as_u16();
@@ -82,8 +85,8 @@ pub fn admits(headers: &Headers) -> bool {
 /// protocols the control plane runs over the dataplane's ports.
 ///
 /// Packets addressed to the gateway are punted to the kernel, where any service listening on a
-/// wildcard address (SSH for one) would otherwise answer them. Only BGP, BFD, `ICMP`, `ICMPv6`,
-/// ARP and LLDP get through. The verdict of a refused packet is [`DoneReason::LocalFiltered`], for
+/// wildcard address (SSH for one) would otherwise answer them. Only BGP, Raft, BFD, `ICMP`,
+/// `ICMPv6`, ARP and LLDP get through. The verdict of a refused packet is [`DoneReason::LocalFiltered`], for
 /// it to be counted.
 ///
 /// This must come after every stage that may give a packet the [`DoneReason::Local`] verdict.
@@ -125,7 +128,7 @@ mod test {
     use net::tcp::{Tcp, TcpPort};
     use net::udp::UdpPort;
     use pipeline::NetworkFunction;
-    use traffic_control::{ClassTable, ControlPlane, Frame, Key};
+    use traffic_control::{BGP, ClassTable, ControlPlane, Frame, Key, RAFT_TCP_PORT};
 
     use std::net::IpAddr;
 
@@ -314,21 +317,21 @@ mod test {
     }
 
     /// Whatever the traffic-control classes steer to the control queues is admitted, but for
-    /// connection requests from BGP's port: the BGP class takes TCP from or to port 179, without
-    /// looking at the flags.
+    /// connection requests from BGP's or Raft's port: those classes take TCP from or to their port,
+    /// without looking at the flags.
     #[test]
     fn what_the_control_queues_take_gets_through() {
         // Ports drawn from these, for the control plane's ports to show up at all.
-        const PORTS: [u16; 4] = [179, 3784, 4784, 40000];
+        const PORTS: [u16; 5] = [179, 3784, 4784, RAFT_TCP_PORT, 40000];
         bolero::check!()
-            .with_generator((ShapedHeaders, bolero::produce::<(u8, u8)>()))
-            .for_each(|(headers, (src, dst)): &(Headers, (u8, u8))| {
+            .with_generator((ShapedHeaders, bolero::produce::<(u8, u8, bool)>()))
+            .for_each(|(headers, (src, dst, raft)): &(Headers, (u8, u8, bool))| {
                 // The ICMPv6 class trusts the IPv6 header's next header, which on the wire says
                 // what follows it, unlike in some generated stacks.
                 if !headers.net_ext().is_empty() {
                     return;
                 }
-                let (src, dst) = (PORTS[usize::from(*src) % 4], PORTS[usize::from(*dst) % 4]);
+                let (src, dst) = (PORTS[usize::from(*src) % 5], PORTS[usize::from(*dst) % 5]);
                 let mut headers = headers.clone();
                 match headers.transport_mut() {
                     Some(Transport::Tcp(tcp)) => {
@@ -344,20 +347,26 @@ mod test {
                 let Ok(key) = Key::of(&headers) else {
                     return;
                 };
-                // The best chance for a class: the packet is from a neighbour, to us.
+                // The best chance for a class: the packet is to us, from a neighbour or, as raft
+                // peers can't be neighbours, from a raft peer to our VTEP address.
                 let (src, dst): (Option<IpAddr>, Option<IpAddr>) = match key.frame {
                     Frame::Ipv4(ip) => (Some(ip.src.into()), Some(ip.dst.into())),
                     Frame::Ipv6(ip) => (Some(ip.src.into()), Some(ip.dst.into())),
                     Frame::Other(_) => (None, None),
                 };
-                let table = ClassTable::new(ControlPlane::new(dst, src));
+                let control = if *raft {
+                    ControlPlane::new(dst, None, None, src)
+                } else {
+                    ControlPlane::new(None, dst, src, None)
+                };
+                let table = ClassTable::new(control);
                 let Some(class) = table.classify(&key) else {
                     return;
                 };
                 if let Some(Transport::Tcp(tcp)) = headers.transport()
                     && tcp.syn()
                     && !tcp.ack()
-                    && tcp.destination().as_u16() != 179
+                    && ![BGP, RAFT_TCP_PORT].contains(&tcp.destination().as_u16())
                 {
                     return;
                 }

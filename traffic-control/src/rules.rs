@@ -16,7 +16,7 @@ use net::eth::mac::Mac;
 use net::lldp::NEAREST_BRIDGE;
 
 use crate::key::{Frame, ICMP6, Ip, Key, L4, Ports};
-use crate::table::{BFD_MULTIHOP, BFD_SINGLE_HOP, BGP, Class, ControlPlane};
+use crate::table::{BFD_MULTIHOP, BFD_SINGLE_HOP, BGP, Class, ControlPlane, RAFT_TCP_PORT};
 
 /// One match rule: frames it matches go to the control queue, as its class.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +163,27 @@ pub(crate) fn compile(control: &ControlPlane) -> Vec<Rule> {
     for local in control.local() {
         if let IpAddr::V6(local) = local {
             rules.push(icmp6(Ipv6Prefix::from(*local)));
+        }
+    }
+
+    // Raft over TCP on the loopback/VTEPs to all the peers (in any group)
+    let raft = [
+        L4Pattern::Tcp {
+            src: Some(RAFT_TCP_PORT),
+            dst: None,
+        },
+        L4Pattern::Tcp {
+            src: None,
+            dst: Some(RAFT_TCP_PORT),
+        },
+    ];
+    if let Some(vtep_ip) = control.vtep_ip() {
+        for peer in control.raft_peers() {
+            for l4 in raft {
+                if let Some(pattern) = ip_pattern(Some(*peer), vtep_ip, l4) {
+                    rules.push(protocol(pattern, Class::Raft));
+                }
+            }
         }
     }
 

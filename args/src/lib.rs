@@ -788,6 +788,25 @@ pub struct CliConfigSection {
     pub capture_dir: Option<String>,
 }
 
+/// Configuration of the failover/scale-out
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+    rkyv::Archive,
+    CheckBytes,
+)]
+#[rkyv(attr(derive(PartialEq, Eq, Debug)))]
+pub struct FailoverConfigSection {
+    /// filesystem path to store the election state (votes and membership), so that it survives
+    /// restarts: the gateway never votes more than once in the same term, which upholds the Raft
+    /// safety guarantees, and groups elect a leader again after all their members restart.
+    pub raft_dir: Option<String>,
+}
+
 /// Configuration for metrics collection and export.
 ///
 /// Defines the HTTP endpoint where Prometheus-compatible metrics are exposed.
@@ -982,6 +1001,8 @@ pub struct LaunchConfiguration {
     pub bmp: Option<BmpConfigSection>,
     /// Profiling configuration
     pub profiling: ProfilingConfigSection,
+    /// Failover/scale-out configuration
+    pub failover: FailoverConfigSection,
 }
 
 #[derive(
@@ -1718,6 +1739,9 @@ impl TryFrom<CmdArgs> for LaunchConfiguration {
                 pyroscope_url: value.pyroscope_url().map(std::string::ToString::to_string),
                 frequency: ProfilingConfigSection::DEFAULT_FREQUENCY,
             },
+            failover: FailoverConfigSection {
+                raft_dir: value.raft_dir.clone(),
+            },
         })
     }
 }
@@ -1861,6 +1885,15 @@ Separate interfaces with commas and options with slashes."
                 default there would hold captures in the node's memory"
     )]
     capture_dir: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Existing, writable directory where the failover election keeps its state (votes and \
+                membership), so that it survives restarts. With none, it is kept in memory only and a \
+                restarted gateway may vote twice in the same term"
+    )]
+    raft_dir: Option<String>,
 
     #[arg(
         long,

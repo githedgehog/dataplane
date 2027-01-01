@@ -6,6 +6,7 @@
 use std::net::IpAddr;
 
 use config::ValidatedGwConfig;
+use config::external::gwgroup::GwGroup;
 use config::external::underlay::Underlay;
 use config::internal::routing::bfd::BfdPeer;
 use config::internal::routing::bgp::{BgpNeighType, BgpUpdateSource};
@@ -16,16 +17,32 @@ pub(crate) fn of_config(config: &ValidatedGwConfig) -> ControlPlane {
     let bfd_peers = config
         .internal()
         .map_or(&[][..], |internal| internal.get_bfd_peers().as_slice());
-    of_underlay(config.external().underlay(), bfd_peers)
+    let external = config.external();
+    let gwname = external.gwname();
+    // the other members of the groups we are a member of
+    let raft_peers: Vec<IpAddr> = external
+        .gwgroups()
+        .iter()
+        .filter(|group| group.get_member_by_name(gwname).is_some())
+        .flat_map(GwGroup::iter)
+        .filter(|member| &member.name != gwname)
+        .map(|member| member.ipaddress.inner())
+        .collect();
+    of_underlay(external.underlay(), bfd_peers, &raft_peers)
 }
 
-/// The addresses and peers of the gateway with this `underlay` and these `bfd_peers`.
+/// The addresses and peers of the gateway with this `underlay`, these `bfd_peers` and these
+/// `raft_peers`.
 ///
 /// Local addresses are those of the underlay's interfaces, the BGP update sources and BFD sources
 /// given as addresses, and the VTEP's. Neighbours are the BGP neighbours given by address and the
 /// BFD peers. Neighbours a listen range admits are not known in advance; their sessions count as
 /// other local traffic.
-pub(crate) fn of_underlay(underlay: &Underlay, bfd_peers: &[BfdPeer]) -> ControlPlane {
+pub(crate) fn of_underlay(
+    underlay: &Underlay,
+    bfd_peers: &[BfdPeer],
+    raft_peers: &[IpAddr],
+) -> ControlPlane {
     let vrf = &underlay.vrf;
     let bgp_neighbours = vrf.bgp.iter().flat_map(|bgp| &bgp.neighbors);
     let interface_addresses = vrf
@@ -53,7 +70,12 @@ pub(crate) fn of_underlay(underlay: &Underlay, bfd_peers: &[BfdPeer]) -> Control
         .vtep
         .as_ref()
         .map(|vtep| -> IpAddr { vtep.address.inner() });
-    ControlPlane::new(local.chain(vtep), neighbours)
+    ControlPlane::new(
+        vtep,
+        local.chain(vtep),
+        neighbours,
+        raft_peers.iter().copied(),
+    )
 }
 
 #[cfg(test)]
@@ -102,7 +124,9 @@ mod tests {
             source: Some(v4(10, 0, 1, 1)),
         }];
 
-        let control = of_underlay(&underlay, &bfd);
+        let raft_peers = [v4(172, 16, 0, 3)];
+
+        let control = of_underlay(&underlay, &bfd, &raft_peers);
 
         let set = |addrs: &[IpAddr]| addrs.iter().copied().collect::<BTreeSet<_>>();
         assert_eq!(
@@ -118,5 +142,7 @@ mod tests {
             *control.neighbours(),
             set(&[v4(10, 0, 0, 0), v4(10, 0, 1, 0)])
         );
+        assert_eq!(control.vtep_ip(), Some(v4(172, 16, 0, 2)));
+        assert_eq!(*control.raft_peers(), set(&[v4(172, 16, 0, 3)]));
     }
 }

@@ -467,6 +467,8 @@ pub enum CliAction {
     // config: gateways & communities
     ShowGatewayGroups,
     ShowGatewayCommunities,
+    ShowGatewayGroupStatus,
+    ShowOverlayMap,
 
     // config: tracing
     ShowTracingTargets,
@@ -611,6 +613,8 @@ impl CliAction {
             | Self::ShowConfigSummary
             | Self::ShowGatewayGroups
             | Self::ShowGatewayCommunities
+            | Self::ShowGatewayGroupStatus
+            | Self::ShowOverlayMap
             | Self::ShowTracingTargets
             | Self::ShowTracingTagGroups
             | Self::ShowVpc

@@ -44,13 +44,23 @@ fn cmd_show_router() -> Node {
 fn cmd_show_gateway() -> Node {
     let mut root = Node::new("gateway");
 
-    root += Node::new("groups")
+    let mut groups = Node::new("group")
         .desc("Show gateway group settings")
         .action(CliAction::ShowGatewayGroups);
+
+    groups += Node::new("status")
+        .desc("Show the status of gateway groups and their current leaders")
+        .action(CliAction::ShowGatewayGroupStatus);
+
+    root += groups;
 
     root += Node::new("communities")
         .desc("Show BGP communities used by gateways")
         .action(CliAction::ShowGatewayCommunities);
+
+    root += Node::new("overlay-map")
+        .desc("Show the gateway group serving each peering and its leader")
+        .action(CliAction::ShowOverlayMap);
 
     root
 }

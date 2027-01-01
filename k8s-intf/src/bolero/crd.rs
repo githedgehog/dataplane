@@ -24,13 +24,31 @@ fn simple_hostname<D: Driver>(d: &mut D) -> Option<String> {
     )
 }
 
+/// Make us the first member of some groups, at our vtep address, which validation requires.
+/// A group where another member has our address is not joined, since addresses can't repeat.
 fn join_own_groups<D: Driver>(d: &mut D, name: &str, spec: &mut GatewayAgentSpec) -> Option<()> {
+    let vtep_ip = spec
+        .gateway
+        .as_ref()
+        .and_then(|gw| gw.vtep_ip.as_deref())
+        .and_then(|ip| ip.split('/').next())
+        .map(str::to_string);
     for group in spec.groups.iter_mut().flatten().map(|(_, group)| group) {
         if !d.produce::<bool>()? {
             continue;
         }
-        if let Some(member) = group.members.iter_mut().flatten().next() {
+        let Some(members) = group.members.as_mut() else {
+            continue;
+        };
+        let taken = |ip: &String| members.iter().skip(1).any(|m| m.vtep_ip == *ip);
+        if vtep_ip.as_ref().is_some_and(taken) {
+            continue;
+        }
+        if let Some(member) = members.first_mut() {
             member.name = name.to_string();
+            if let Some(vtep_ip) = &vtep_ip {
+                member.vtep_ip.clone_from(vtep_ip);
+            }
         }
     }
     Some(())

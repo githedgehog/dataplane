@@ -73,6 +73,8 @@ pub struct CliSources {
     pub flow_table_summary: Option<Box<dyn CliDataProvider + Send>>,
     pub syn_proxy: Option<syn_proxy::SynProxyControl>,
     pub neigh_cache: Option<Box<dyn CliDataProvider + Send>>,
+    pub overlay_map: Option<Box<dyn CliDataProvider + Send>>,
+    pub group_status: Option<Box<dyn CliDataProvider + Send>>,
 }
 
 impl Display for RouterParams {
