@@ -28,13 +28,12 @@ const fn chunk_shape(size: usize) -> (usize, usize) {
 #[must_use]
 pub const fn const_extents(specs: &[FieldSpec]) -> (usize, usize) {
     assert!(!specs.is_empty(), "MatchKey has zero fields");
-    assert!(specs[0].size == 1, "first field must be 1 byte for rte_acl");
 
     let mut n: usize = 1;
     let mut offset: usize = 4;
     let mut group_used: usize = 0;
 
-    let mut i = 1;
+    let mut i = first_packed(specs);
     while i < specs.len() {
         let (chunk_size, n_chunks) = chunk_shape(specs[i].size);
         assert!(
@@ -73,6 +72,13 @@ pub const fn const_extents(specs: &[FieldSpec]) -> (usize, usize) {
 
     (n, offset)
 }
+/// Return the index of the first key field that goes after `rte_acl`'s one-byte first field.  If
+/// the key starts with a one-byte field, that field takes the slot and we return 1.  Otherwise
+/// the slot is padding and we return 0.
+const fn first_packed(specs: &[FieldSpec]) -> usize {
+    if specs[0].size == 1 { 1 } else { 0 }
+}
+
 #[derive(Debug, Clone)]
 pub struct DpdkLayout {
     pub(crate) field_defs: ArrayVec<FieldDef, MAX_FIELDS>,
@@ -84,8 +90,6 @@ pub struct DpdkLayout {
 pub enum LayoutError {
     #[error("MatchKey has zero fields; rte_acl needs at least one")]
     EmptyKey,
-    #[error("first field must be 1 byte for rte_acl, got {actual_size}")]
-    FirstFieldNotOneByte { actual_size: usize },
     #[error(
         "field {user_index} has size {size}; rte_acl fields must be 1, 2, or 4 bytes, \
          or a multiple of 4 up to 16 for split wide fields"
@@ -103,31 +107,34 @@ pub fn plan_layout(specs: &[FieldSpec]) -> Result<DpdkLayout, LayoutError> {
     if specs.len() > MAX_FIELDS {
         return Err(LayoutError::TooManyFieldDefs { total: specs.len() });
     }
-    if specs[0].size != 1 {
-        return Err(LayoutError::FirstFieldNotOneByte {
-            actual_size: specs[0].size,
-        });
-    }
 
     let mut defs: ArrayVec<FieldDef, MAX_FIELDS> = ArrayVec::new();
     let mut user_to_dpdk: ArrayVec<usize, MAX_FIELDS> =
         std::iter::repeat_n(0, specs.len()).collect();
     let mut user_chunk_counts: ArrayVec<usize, MAX_FIELDS> =
         std::iter::repeat_n(0, specs.len()).collect();
-    // note: the DPDK ACL library hard requires the first field to be a single byte exact match.
-    // We need to handle that specially.  If the user doesn't want to match on any 1 byte exact match fields then
-    // we need to implicitly wildcard it.
-    user_chunk_counts[0] = 1;
-    push_def(
-        &mut defs,
-        FieldDef::new(field_type_of(specs[0].kind), FieldSize::One, 0, 0, 0),
-    )?;
+    // rte_acl requires the first field to be one byte.  If the key starts with a one-byte field
+    // it goes there.  Otherwise we put a padding byte there that no key writes and every rule
+    // wildcards, and the key's fields all go after it.
+    let first = first_packed(specs);
+    if first == 1 {
+        user_chunk_counts[0] = 1;
+        push_def(
+            &mut defs,
+            FieldDef::new(field_type_of(specs[0].kind), FieldSize::One, 0, 0, 0),
+        )?;
+    } else {
+        push_def(
+            &mut defs,
+            FieldDef::new(FieldType::Bitmask, FieldSize::One, 0, 0, 0),
+        )?;
+    }
 
     let mut offset: u32 = 4;
     let mut input_index: u8 = 1;
     let mut group_used: u32 = 0;
 
-    for (user_idx, spec) in specs.iter().enumerate().skip(1) {
+    for (user_idx, spec) in specs.iter().enumerate().skip(first) {
         let (chunk_size, n_chunks) = chunk_shape_checked(spec.size, user_idx)?;
         if n_chunks > 1 && spec.kind == FieldKind::Range {
             return Err(LayoutError::RangeFieldTooWide {
@@ -303,12 +310,43 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_one_byte_first_field() {
-        let specs = [spec("ip", FieldKind::Prefix, 4, 0)];
-        assert_eq!(
-            plan_layout(&specs).unwrap_err(),
-            LayoutError::FirstFieldNotOneByte { actual_size: 4 }
-        );
+    fn pads_the_first_field_when_the_key_does_not_start_with_one_byte() {
+        let specs = [
+            spec("src_vni", FieldKind::Exact, 4, 0),
+            spec("dst_vni", FieldKind::Mask, 4, 4),
+        ];
+        let layout = plan_layout(&specs).expect("plan");
+
+        assert_eq!(layout.field_defs.len(), 3);
+        assert_eq!(layout.stride, 12);
+        assert_eq!(layout.user_to_dpdk.as_slice(), [1, 2]);
+        assert_eq!(layout.user_chunk_counts.as_slice(), [1, 1]);
+
+        assert_eq!(layout.field_defs[0].input_index(), 0);
+        assert_eq!(layout.field_defs[0].offset(), 0);
+        assert_eq!(layout.field_defs[0].size(), FieldSize::One);
+        assert_eq!(layout.field_defs[1].input_index(), 1);
+        assert_eq!(layout.field_defs[1].offset(), 4);
+        assert_eq!(layout.field_defs[2].input_index(), 2);
+        assert_eq!(layout.field_defs[2].offset(), 8);
+
+        assert_dpdk_accepts::<3>(&layout);
+    }
+
+    #[test]
+    fn pads_the_first_field_before_a_two_byte_first_field() {
+        let specs = [
+            spec("port", FieldKind::Range, 2, 0),
+            spec("vni", FieldKind::Exact, 4, 2),
+        ];
+        let layout = plan_layout(&specs).expect("plan");
+
+        assert_eq!(layout.user_to_dpdk.as_slice(), [1, 4]);
+        assert_eq!(layout.field_defs[1].offset(), 4);
+        assert_eq!(layout.field_defs[4].offset(), 8);
+        assert_eq!(layout.stride, 12);
+
+        assert_dpdk_accepts::<5>(&layout);
     }
 
     #[test]
@@ -512,7 +550,7 @@ mod tests {
 
     #[test]
     fn const_extents_agrees_with_plan_layout() {
-        let cases: [&[FieldSpec]; 3] = [
+        let cases: [&[FieldSpec]; 5] = [
             &[
                 spec("proto", FieldKind::Exact, 1, 0),
                 spec("src_ip", FieldKind::Prefix, 4, 0),
@@ -532,6 +570,15 @@ mod tests {
                 spec("dst", FieldKind::Prefix, 16, 0),
                 spec("sport", FieldKind::Range, 2, 0),
                 spec("dport", FieldKind::Range, 2, 0),
+            ],
+            &[
+                spec("src_vni", FieldKind::Exact, 4, 0),
+                spec("dst_vni", FieldKind::Mask, 4, 0),
+            ],
+            &[
+                spec("port", FieldKind::Range, 2, 0),
+                spec("vni", FieldKind::Exact, 4, 0),
+                spec("src", FieldKind::Prefix, 16, 0),
             ],
         ];
         for specs in cases {

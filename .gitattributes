@@ -4,3 +4,6 @@ npins/* linguist-generated
 .duvet/requirements/** linguist-generated
 .duvet/specifications/** linguist-generated
 .duvet/snapshot.txt linguist-generated
+# we write these by hand
+.duvet/requirements/sflow.org/** -linguist-generated
+.duvet/specifications/sflow.org/** -linguist-generated

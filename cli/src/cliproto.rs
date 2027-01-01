@@ -562,6 +562,9 @@ pub enum CliAction {
     // Rate limits
     ShowRateLimits,
 
+    // Flow export
+    ShowFlowExport,
+
     // NF: flow table, how full it is
     ShowFlowTableSummary,
 
@@ -649,6 +652,7 @@ impl CliAction {
             | Self::ShowTransceivers
             | Self::ShowLink
             | Self::ShowRateLimits
+            | Self::ShowFlowExport
             | Self::ShowFrrmiStats
             | Self::ShowFrrmiLastConfig
             | Self::ShowCpiStats

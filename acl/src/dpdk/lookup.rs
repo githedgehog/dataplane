@@ -12,12 +12,13 @@ use core::marker::PhantomData;
 use std::sync::Arc; // nosemgrep: rust-no-direct-std-sync-import
 
 use arrayvec::ArrayVec;
-use lookup::Lookup;
+use lookup::{LengthMismatch, Lookup};
 use match_action::MatchKey;
 
 use crate::dpdk::dyn_table::DynClassifier;
 use crate::dpdk::layout::DpdkLayout;
 pub const MAX_USER_KEY_BYTES: usize = 256;
+/// The most keys we classify per `rte_acl` call
 pub const MAX_BATCH: usize = 32;
 
 /// Rodata zero source so packing can clear a slot without a stack-resident
@@ -104,29 +105,18 @@ where
         &self.layout
     }
 
-    /// Classify a batch of up to [`MAX_BATCH`] keys in a single `rte_acl` call.
+    /// Classify up to [`MAX_BATCH`] keys in a single `rte_acl` call.  `keys` and `out` must have the
+    /// same length.
     ///
     /// Keys are packed contiguously at `layout.stride` into one arena, so the
     /// classify gather walks a single dense run -- the arena's worst-case
     /// capacity is never touched beyond `stride * keys.len()`.
-    pub fn lookup_batch<'a>(
+    fn classify_chunk<'a>(
         &'a self,
         keys: &[K],
         out: &mut [Option<&'a A>],
     ) -> Result<(), BatchError> {
-        if keys.len() != out.len() {
-            return Err(BatchError::OutputLenMismatch {
-                keys: keys.len(),
-                out: out.len(),
-            });
-        }
-        if keys.len() > MAX_BATCH {
-            return Err(BatchError::TooLarge {
-                size: keys.len(),
-                limit: MAX_BATCH,
-            });
-        }
-
+        debug_assert!(keys.len() <= MAX_BATCH && keys.len() == out.len());
         let stride = self.layout.stride;
         let mut arena: ArrayVec<u8, { MAX_USER_KEY_BYTES * MAX_BATCH }> = ArrayVec::new();
         for _ in 0..keys.len() {
@@ -159,6 +149,8 @@ impl<K, A> Lookup<K, A> for DpdkAclLookup<K, A>
 where
     K: MatchKey,
 {
+    type BatchError = BatchError;
+
     fn lookup(&self, key: &K) -> Option<&A> {
         let stride = self.layout.stride;
         let mut buf: ArrayVec<u8, MAX_USER_KEY_BYTES> = ArrayVec::new();
@@ -170,14 +162,21 @@ where
         let user_data = unsafe { self.classifier.classify_one(&buf).ok()? };
         action_for(&self.actions, user_data)
     }
+
+    /// Classify the keys with one `rte_acl` call for each [`MAX_BATCH`] of them
+    fn lookup_batch<'a>(&'a self, keys: &[K], out: &mut [Option<&'a A>]) -> Result<(), BatchError> {
+        LengthMismatch::check(keys.len(), out.len())?;
+        for (keys, out) in keys.chunks(MAX_BATCH).zip(out.chunks_mut(MAX_BATCH)) {
+            self.classify_chunk(keys, out)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum BatchError {
-    #[error("batch size mismatch: {keys} keys but {out} output slots")]
-    OutputLenMismatch { keys: usize, out: usize },
-    #[error("batch size {size} exceeds MAX_BATCH {limit}")]
-    TooLarge { size: usize, limit: usize },
+    #[error(transparent)]
+    LengthMismatch(#[from] LengthMismatch),
     #[error("rte_acl_classify failed: {0}")]
     Classify(#[from] dpdk::acl::AclClassifyError),
 }

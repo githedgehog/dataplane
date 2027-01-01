@@ -1347,6 +1347,7 @@ dependencies = [
  "dataplane-dpdk",
  "dataplane-errno",
  "dataplane-flow-entry",
+ "dataplane-flow-export",
  "dataplane-flow-filter",
  "dataplane-hardware",
  "dataplane-id",
@@ -1363,6 +1364,7 @@ dependencies = [
  "dataplane-pipeline",
  "dataplane-rate-limit",
  "dataplane-routing",
+ "dataplane-sflow",
  "dataplane-stats",
  "dataplane-syn-proxy",
  "dataplane-test-utils",
@@ -1386,6 +1388,7 @@ dependencies = [
  "pyroscope",
  "rtnetlink",
  "serde",
+ "sflow-parser",
  "strum",
  "thiserror 2.0.27",
  "tokio",
@@ -1550,6 +1553,7 @@ version = "0.42.0"
 dependencies = [
  "arc-swap",
  "bolero",
+ "crossbeam-utils",
  "dataplane-concurrency-macros",
  "loom",
  "parking_lot 0.13.0",
@@ -1596,6 +1600,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "thiserror 2.0.27",
  "tracing",
 ]
@@ -1678,6 +1683,32 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-test",
+]
+
+[[package]]
+name = "dataplane-flow-export"
+version = "0.42.0"
+dependencies = [
+ "bolero",
+ "crossbeam-utils",
+ "dataplane-acl",
+ "dataplane-capture",
+ "dataplane-clock",
+ "dataplane-common",
+ "dataplane-concurrency",
+ "dataplane-config",
+ "dataplane-dpdk",
+ "dataplane-lookup",
+ "dataplane-match-action",
+ "dataplane-net",
+ "dataplane-pipeline",
+ "dataplane-sflow",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rand 0.10.5",
+ "sflow-parser",
+ "thiserror 2.0.27",
+ "tracing",
 ]
 
 [[package]]
@@ -1876,6 +1907,9 @@ dependencies = [
 [[package]]
 name = "dataplane-lookup"
 version = "0.42.0"
+dependencies = [
+ "thiserror 2.0.27",
+]
 
 [[package]]
 name = "dataplane-lpm"
@@ -1929,6 +1963,7 @@ dependencies = [
  "dataplane-config",
  "dataplane-dpdk",
  "dataplane-flow-entry",
+ "dataplane-flow-export",
  "dataplane-flow-filter",
  "dataplane-id",
  "dataplane-interface-manager",
@@ -2092,6 +2127,7 @@ dependencies = [
  "bitflags",
  "bolero",
  "bytecheck",
+ "crossbeam-utils",
  "dataplane-clock",
  "dataplane-common",
  "dataplane-concurrency",
@@ -2261,6 +2297,15 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-test",
+]
+
+[[package]]
+name = "dataplane-sflow"
+version = "0.42.0"
+dependencies = [
+ "bolero",
+ "sflow-parser",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -6391,6 +6436,12 @@ dependencies = [
  "quote",
  "syn 3.0.12",
 ]
+
+[[package]]
+name = "sflow-parser"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a88b632441c2e1146ff0c22a3c7e8b765e5e439aa00f3d941cc5ec401710677"
 
 [[package]]
 name = "sha1_smol"

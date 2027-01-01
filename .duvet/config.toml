@@ -35,3 +35,11 @@ source = "https://www.rfc-editor.org/rfc/rfc2697"
 
 [[specification]]
 source = "https://www.rfc-editor.org/rfc/rfc4115"
+
+# We only commit the parts of the sFlow specifications that we cite, because their license does not
+# let us publish them under ours.  The files in .duvet/specifications/sflow.org explain this.
+[[specification]]
+source = "https://sflow.org/sflow_version_5.txt"
+
+[[specification]]
+source = "https://sflow.org/sflow_tunnels.txt"

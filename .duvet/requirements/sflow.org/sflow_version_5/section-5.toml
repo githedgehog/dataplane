@@ -1,0 +1,167 @@
+target = "https://sflow.org/sflow_version_5.txt#section-5"
+
+# sFlow Datagram Format
+#
+# We maintain this file by hand, unlike the ones Duvet extracts from RFCs.  sFlow
+# writes "must" and "should" in lowercase and Duvet only finds uppercase ones, so
+# we give the levels here.  An entry without a level is a definition.
+
+[[spec]]
+quote = '''
+The format of the sFlow datagram is specified using the XDR standard
+[32].
+'''
+
+[[spec]]
+level = "MUST"
+quote = '''
+the sFlow Agent must not wait for a buffer
+to fill with samples before sending the sFlow Datagram.
+'''
+
+[[spec]]
+level = "MUST"
+quote = '''
+The sFlow Agent
+may at most delay a sample by 1 second before it is required to send
+the datagram.
+'''
+
+[[spec]]
+quote = '''
+enum address_type {
+UNKNOWN  = 0,
+IP_V4    = 1,
+IP_V6    = 2
+}
+'''
+
+[[spec]]
+quote = '''
+- The most significant 20 bits correspond to the SMI Private Enterprise
+Code of the entity responsible for the structure definition. A value
+of zero is used to denote standard structures defined by sflow.org.
+'''
+
+[[spec]]
+quote = '''
+- The least significant 12 bits are a structure format number assigned
+by the enterprise
+'''
+
+[[spec]]
+level = "SHOULD"
+quote = '''
+An sFlow implementor should use the standard structures
+where possible, even if they can only be partially
+populated.
+'''
+
+[[spec]]
+quote = '''
+0 = ifIndex
+'''
+
+[[spec]]
+quote = '''
+0 if interface is not known.
+'''
+
+[[spec]]
+quote = '''
+- format = 0 single interface
+value is ifIndex of the interface.
+'''
+
+[[spec]]
+quote = '''
+In the output field,
+this value is used to indicate packets for which the
+destination was the device itself
+'''
+
+[[spec]]
+quote = '''
+- format = 1 packet discarded
+value is a reason code.
+'''
+
+[[spec]]
+quote = '''
+0 - 255 use ICMP Destination Unreachable codes
+'''
+
+[[spec]]
+quote = '''
+256 = unknown
+257 = ttl exceeded
+258 = ACL
+259 = no buffer space
+260 = RED
+261 = traffic shaping/rate limiting
+262 = packet too big (for protocols that don't
+support fragmentation)
+'''
+
+[[spec]]
+quote = '''
+- format = 2 multiple destination interfaces
+value is the number of interfaces. A value of 0
+indicates an unknown number greater than 1.
+'''
+
+[[spec]]
+level = "MUST"
+quote = '''
+An agent must not mix compact/expanded encodings.
+'''
+
+[[spec]]
+level = "MUST"
+quote = '''
+If an agent
+will never use ifIndex numbers >= 2^24 then it must use compact
+encodings for all interfaces.
+'''
+
+[[spec]]
+level = "MUST"
+quote = '''
+Otherwise the expanded formats must
+be used for all interfaces.
+'''
+
+[[spec]]
+quote = '''
+/* Format of a single expanded flow sample */
+/* opaque = sample_data; enterprise = 0; format = 3 */
+'''
+
+[[spec]]
+level = "SHOULD"
+quote = '''
+Should be set as close to
+datagram transmission time as possible.
+'''
+
+[[spec]]
+quote = '''
+VERSION5 = 5
+'''
+
+[[spec]]
+quote = '''
+ETHERNET-ISO88023    = 1,
+'''
+
+[[spec]]
+quote = '''
+IPv4                 = 11,
+IPv6                 = 12,
+'''
+
+[[spec]]
+quote = '''
+/* Raw Packet Header */
+/* opaque = flow_data; enterprise = 0; format = 1 */
+'''

@@ -1,0 +1,21 @@
+target = "https://sflow.org/sflow_tunnels.txt#section-3"
+
+# sFlow Datagram Extension
+#
+# We maintain this file by hand.  See ../sflow_version_5/section-5.toml for why.
+
+[[spec]]
+quote = '''
+/* opaque_flow_data; enterprise = 0; format = 1029 */
+struct extended_vni_egress {
+unsigned int vni;
+}
+'''
+
+[[spec]]
+quote = '''
+/* opaque_flow_data; enterprise = 0; format = 1030 */
+struct extended_vni_ingress {
+unsigned int vni;
+}
+'''

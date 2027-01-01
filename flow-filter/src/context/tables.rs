@@ -41,7 +41,6 @@ use acl::reference::table::{RefRule, ReferenceTable};
 use config::external::overlay::ValidatedOverlay;
 use config::external::overlay::acl::{AclAction, AclScope, ValidatedAcl};
 use dpdk::acl::{CategoryMask, Priority};
-#[cfg(any(test, feature = "reference"))]
 use lookup::Lookup;
 use lpm::prefix::Prefix;
 use lpm::prefix::with_ports::{KeyPort, L4Protocol, PORT_RANGE_WILDCARD};

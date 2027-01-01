@@ -36,6 +36,7 @@ dpdk = { workspace = true }
 errno = { workspace = true }
 ethtool2 = { workspace = true }
 flow-entry = { workspace = true }
+flow-export = { workspace = true }
 flow-filter = { workspace = true }
 futures = { workspace = true }
 hardware = { workspace = true }
@@ -84,9 +85,12 @@ clock = { workspace = true, features = ["virtual"] }
 arp = { workspace = true, features = ["testing"] }
 config = { workspace = true, features = ["bolero"] }
 hardware = { workspace = true, features = ["test_fakes"] }
+flow-export = { workspace = true, features = ["testing"] }
 lpm = { workspace = true, features = ["testing"] }
 net = { workspace = true, features = ["bolero", "builder", "checksum-audit", "test_buffer", "test_meta"] }
 routing = { workspace = true, features = ["testing"] }
+sflow = { workspace = true }
+sflow-parser = { workspace = true }
 # Only in tests: `DoneReason::COUNT` is what makes the punt policy table fail when a
 # verdict is added without a decision about what the control plane should see.
 strum = { workspace = true }

@@ -10,12 +10,13 @@ use config::external::names::GatewayName;
 use config::external::overlay::ValidatedOverlay;
 use config::external::synproxy::SynProxyConfig;
 use flow_entry::flow_table::FlowTable;
+use flow_export::{FlowExportWriter, Plan};
 use rate_limit::{Backend, IngressRules, PeeringRules, RateLimitWriter};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 
-use config::external::overlay::vpc::ValidatedVpcTable;
+use config::external::overlay::vpc::{ValidatedVpc, ValidatedVpcTable};
 use config::internal::device::tracecfg::TracingConfig;
 use config::internal::status::{
     DataplaneStatus, FrrStatus, PortsSnapshot, VpcCounters, VpcPeeringCounters, VpcStatus,
@@ -117,6 +118,9 @@ pub struct ConfigProcessorParams {
 
     // writer for port forwarding table
     pub portfw_w: PortFwTableWriter,
+
+    /// Writer that publishes the flow export plan to the workers and the exporter
+    pub flow_export: FlowExportWriter,
 
     // store for vpc stats
     pub vpc_stats_store: Arc<VpcStatsStore>,
@@ -608,6 +612,37 @@ fn apply_rate_limit_config(
     Ok(())
 }
 
+/// Publish the flow export plan for the VPCs in `config`.  The plan says what we sample and where
+/// we send the samples.
+fn apply_flow_export_config(
+    config: &ValidatedGwConfig,
+    flow_export: &FlowExportWriter,
+) -> ConfigResult {
+    let vnis = config
+        .external()
+        .overlay()
+        .vpc_table()
+        .values()
+        .map(ValidatedVpc::vni);
+    let plan = Plan::new(config.external().flow_export(), vnis, Backend::Dpdk)
+        .map_err(|e| ConfigError::FailureApply(e.to_string()))?;
+    let (inert, samplers, exporters) = (
+        plan.is_inert(),
+        plan.samplers().len(),
+        plan.exporters().len(),
+    );
+    if !flow_export.store(plan) {
+        debug!("Flow export is unchanged");
+        return Ok(());
+    }
+    if inert {
+        info!("flow export: sampling nothing");
+    } else {
+        info!("flow export: sampling for {samplers} samplers, to {exporters} exporters");
+    }
+    Ok(())
+}
+
 fn apply_ingress_config(
     overlay: &ValidatedOverlay,
     ingress: &RateLimitWriter<IngressRules>,
@@ -822,6 +857,9 @@ impl ConfigProcessor {
         /* apply the ingress policy */
         apply_ingress_config(overlay, ingress)?;
 
+        /* apply flow export */
+        apply_flow_export_config(&config, &self.proc_params.flow_export)?;
+
         /* apply static NAT config */
         apply_static_nat_config(overlay.vpc_table(), nattablesw)?;
 
@@ -864,5 +902,86 @@ impl ConfigProcessor {
         info!("Successfully applied config for genid {genid}");
         let _ = router_ctl.send_config(config).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::external::flowexport::{
+        Attribute, Direction, Exporter, FlowExport, PacketRecord, Sampler, SflowExporter, Strategy,
+    };
+    use config::external::overlay::ratelimit::RateLimitTables;
+    use std::num::NonZeroU32;
+
+    /// Build a flow export that samples one packet in `rate` from VPC-1
+    fn sampling_vpc_1(rate: u32) -> FlowExport {
+        let sflow = SflowExporter {
+            agent: "10.0.0.1".parse().unwrap(),
+            sub_agent_id: 0,
+            collectors: vec!["192.0.2.1:6343".parse().unwrap()],
+        };
+        FlowExport {
+            exporters: [("noc".to_owned(), Exporter::Sflow(sflow))].into(),
+            samplers: vec![Sampler {
+                direction: Direction::Ingress,
+                from: Some("VPC-1".to_owned()),
+                to: None,
+                sampling: vec![Strategy::Uniform(NonZeroU32::new(rate).unwrap())],
+                record: PacketRecord::default(),
+                annotate: [Attribute::DstVpc].into(),
+                exporters: ["noc".to_owned()].into(),
+            }],
+        }
+    }
+
+    /// Check that applying a configuration publishes its flow export plan.  Also check that the
+    /// plan stays the same, and keeps its generation, when we apply the configuration again or
+    /// apply one that only changes something else.
+    #[test]
+    #[dpdk::with_eal]
+    fn applying_a_config_publishes_its_flow_export_plan() {
+        let mut config = crate::tests::mgmt::test::sample_external_config();
+        config.flow_export = sampling_vpc_1(1000);
+        let writer = FlowExportWriter::default();
+        let apply = |config: &ExternalConfig| {
+            let validated = config.clone().validate().unwrap();
+            apply_flow_export_config(&validated, &writer).unwrap();
+            let vpcs = validated.external().overlay().vpc_table();
+            let vpc_1 = vpcs.values().find(|vpc| vpc.name() == "VPC-1").unwrap();
+            (writer.load(), vpc_1.vni())
+        };
+
+        let before = writer.load().generation();
+        let (plan, vpc_1) = apply(&config);
+        assert_eq!(plan.generation(), before + 1);
+        assert_eq!(plan.source_count(), 1);
+        assert_eq!(plan.source_vni(0), Some(vpc_1));
+        let [sampler] = plan.samplers() else {
+            panic!("not one sampler: {:?}", plan.samplers());
+        };
+        assert_eq!((sampler.from, sampler.to), (Some(vpc_1), None));
+        assert_eq!(sampler.rate, NonZeroU32::new(1000));
+        assert!(sampler.dst_vpc);
+        assert_eq!(*sampler.exporters, [0]);
+        let expected: Vec<_> = config.flow_export.exporters.clone().into_iter().collect();
+        assert_eq!(plan.exporters(), expected);
+
+        let (again, _) = apply(&config);
+        assert!(Arc::ptr_eq(&plan, &again));
+
+        config.genid += 1;
+        config.overlay.rate_limits = RateLimitTables::default();
+        let (unrelated, _) = apply(&config);
+        assert!(Arc::ptr_eq(&plan, &unrelated));
+
+        config.flow_export = sampling_vpc_1(500);
+        let (changed, _) = apply(&config);
+        assert_eq!(changed.generation(), plan.generation() + 1);
+        assert_eq!(changed.samplers()[0].rate, NonZeroU32::new(500));
+
+        config.flow_export = FlowExport::default();
+        let (off, _) = apply(&config);
+        assert!(off.is_inert());
     }
 }

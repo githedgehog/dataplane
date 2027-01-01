@@ -486,7 +486,9 @@ with the policy above, every gateway lets through up to 2 million packets per se
 
 ### Common rules
 
-- Values are JSON strings, and each policy carries `"version": 0`.
+- Values are JSON or YAML documents, and each policy carries `"version": 0`.
+  YAML lets you add comments to a policy.
+  We always read a value that is valid JSON as JSON.
   Any other version is rejected.
 - Parsing is strict.
   Unknown fields, unknown `gateway.alpha.githedgehog.com/` keys, and annotations on the wrong object are all errors.

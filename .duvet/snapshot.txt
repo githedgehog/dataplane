@@ -1,3 +1,71 @@
+SPECIFICATION: https://sflow.org/sflow_tunnels.txt
+  SECTION: [sFlow Datagram Extension](#section-3)
+    TEXT[implementation,test]: /* opaque_flow_data; enterprise = 0; format = 1029 */
+    TEXT[implementation,test]: struct extended_vni_egress {
+    TEXT[implementation,test]:    unsigned int vni;
+    TEXT[implementation,test]: /* opaque_flow_data; enterprise = 0; format = 1030 */
+    TEXT[implementation,test]: struct extended_vni_ingress {
+    TEXT[implementation,test]:    unsigned int vni;
+
+SPECIFICATION: https://sflow.org/sflow_version_5.txt
+  SECTION: [sFlow Datagram Format](#section-5)
+    TEXT[implementation,test]:    The format of the sFlow datagram is specified using the XDR standard
+    TEXT[implementation,test]:    [32].
+    TEXT[!MUST,implementation,test]: the sFlow Agent must not wait for a buffer
+    TEXT[!MUST,implementation,test]:    to fill with samples before sending the sFlow Datagram.
+    TEXT[!MUST,implementation,test]: The sFlow Agent
+    TEXT[!MUST,implementation,test]:    may at most delay a sample by 1 second before it is required to send
+    TEXT[!MUST,implementation,test]:    the datagram.
+    TEXT[implementation,test]: enum address_type {
+    TEXT[implementation,test]:    UNKNOWN  = 0,
+    TEXT[implementation,test]:    IP_V4    = 1,
+    TEXT[implementation,test]:    IP_V6    = 2
+    TEXT[implementation,test]:        - The most significant 20 bits correspond to the SMI Private Enterprise
+    TEXT[implementation,test]:          Code of the entity responsible for the structure definition. A value
+    TEXT[implementation,test]:          of zero is used to denote standard structures defined by sflow.org.
+    TEXT[implementation,test]:        - The least significant 12 bits are a structure format number assigned
+    TEXT[implementation,test]:          by the enterprise
+    TEXT[!SHOULD,implementation,test]:      An sFlow implementor should use the standard structures
+    TEXT[!SHOULD,implementation,test]:      where possible, even if they can only be partially
+    TEXT[!SHOULD,implementation,test]:      populated.
+    TEXT[implementation,test]:         0 = ifIndex
+    TEXT[implementation,test]:      0 if interface is not known.
+    TEXT[implementation,test]:         - format = 0 single interface
+    TEXT[implementation,test]:             value is ifIndex of the interface.
+    TEXT[implementation,test]:             In the output field,
+    TEXT[implementation,test]:             this value is used to indicate packets for which the
+    TEXT[implementation,test]:             destination was the device itself
+    TEXT[implementation,test]:         - format = 1 packet discarded
+    TEXT[implementation,test]:             value is a reason code.
+    TEXT[implementation,test]:                 0 - 255 use ICMP Destination Unreachable codes
+    TEXT[implementation,test]:                 256 = unknown
+    TEXT[implementation,test]:                 257 = ttl exceeded
+    TEXT[implementation,test]:                 258 = ACL
+    TEXT[implementation,test]:                 259 = no buffer space
+    TEXT[implementation,test]:                 260 = RED
+    TEXT[implementation,test]:                 261 = traffic shaping/rate limiting
+    TEXT[implementation,test]:                 262 = packet too big (for protocols that don't
+    TEXT[implementation,test]:                       support fragmentation)
+    TEXT[implementation,test]:         - format = 2 multiple destination interfaces
+    TEXT[implementation,test]:             value is the number of interfaces. A value of 0
+    TEXT[implementation,test]:             indicates an unknown number greater than 1.
+    TEXT[!MUST,implementation,test]:    An agent must not mix compact/expanded encodings.
+    TEXT[!MUST,exception]: If an agent
+    TEXT[!MUST,exception]:    will never use ifIndex numbers >= 2^24 then it must use compact
+    TEXT[!MUST,exception]:    encodings for all interfaces.
+    TEXT[!MUST,implementation,test]: Otherwise the expanded formats must
+    TEXT[!MUST,implementation,test]:    be used for all interfaces.
+    TEXT[implementation,test]: /* Format of a single expanded flow sample */
+    TEXT[implementation,test]: /* opaque = sample_data; enterprise = 0; format = 3 */
+    TEXT[!SHOULD,implementation,test]:                                                   Should be set as close to
+    TEXT[!SHOULD,implementation,test]:                                      datagram transmission time as possible.
+    TEXT[implementation,test]:    VERSION5 = 5
+    TEXT[implementation,test]:    ETHERNET-ISO88023    = 1,
+    TEXT[implementation,test]:    IPv4                 = 11,
+    TEXT[implementation,test]:    IPv6                 = 12,
+    TEXT[implementation,test]: /* Raw Packet Header */
+    TEXT[implementation,test]: /* opaque = flow_data; enterprise = 0; format = 1 */
+
 SPECIFICATION: https://www.rfc-editor.org/rfc/rfc2697
   SECTION: [Configuration](#section-2)
     TEXT[implementation,test]:    The CBS and the EBS and are measured in bytes.  The CBS and EBS must

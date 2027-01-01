@@ -1,0 +1,21 @@
+THIS IS NOT THE SPECIFICATION.  It only has the definitions of "sFlow
+Tunnel Structures" that our code cites.  Read the real document at
+https://sflow.org/sflow_tunnels.txt
+
+See the top of sflow_version_5.txt in this directory for why we don't commit
+the full document and how to cite something new.
+
+sFlow Tunnel Structures is Copyright (C) sFlow.org (2012). All Rights
+Reserved.
+
+3. sFlow Datagram Extension
+
+/* opaque_flow_data; enterprise = 0; format = 1029 */
+struct extended_vni_egress {
+   unsigned int vni;
+}
+
+/* opaque_flow_data; enterprise = 0; format = 1030 */
+struct extended_vni_ingress {
+   unsigned int vni;
+}

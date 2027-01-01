@@ -57,14 +57,12 @@ fn build_shape(raw: &RawShape) -> Option<(Vec<FieldSpec>, Vec<FieldPredicate>)> 
     let mut specs: Vec<FieldSpec> = Vec::with_capacity(n);
     let mut preds: Vec<FieldPredicate> = Vec::with_capacity(n);
     let mut offset = 0usize;
-    let mut post_split = 0usize;
-    for (i, f) in raw.fields.iter().take(n).enumerate() {
-        let size = if i == 0 { 1 } else { pick_size(f.size_choice) };
-        let kind = if i == 0 {
-            FieldKind::Exact
-        } else {
-            pick_kind(f.kind_choice, size)
-        };
+    // rte_acl needs a one-byte first field.  A key that does not start with one gets a padding
+    // byte in front of it.
+    let mut post_split = usize::from(pick_size(raw.fields[0].size_choice) != 1);
+    for f in raw.fields.iter().take(n) {
+        let size = pick_size(f.size_choice);
+        let kind = pick_kind(f.kind_choice, size);
         let spec = FieldSpec {
             name: "f",
             kind,

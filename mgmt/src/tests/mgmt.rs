@@ -593,6 +593,7 @@ pub mod test {
             rate_limits,
             ingress,
             portfw_w,
+            flow_export: flow_export::FlowExportWriter::default(),
             vpc_stats_store,
             dp_status_r,
             bmp_options: None,

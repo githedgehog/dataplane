@@ -5,7 +5,7 @@
 
 use crate::dpdk::dyn_table::predicate_to_chunks;
 use crate::dpdk::install::install_table;
-use crate::dpdk::lookup::DpdkAclLookup;
+use crate::dpdk::lookup::{BatchError, DpdkAclLookup};
 use crate::dpdk::rule::{AclFieldChunks, RuleSpec};
 #[cfg(feature = "reference")]
 use crate::reference::table::{RefRule, ReferenceTable};
@@ -13,7 +13,7 @@ use crate::reference::table::{RefRule, ReferenceTable};
 // avoid reusing a live context's name.
 use concurrency::process_global::atomic::{AtomicU64, Ordering};
 use dpdk::acl::{CategoryMask, Priority};
-use lookup::Lookup;
+use lookup::{LengthMismatch, Lookup};
 use match_action::{FieldPredicate, MatchKey};
 use std::fmt;
 use std::num::NonZero;
@@ -181,7 +181,22 @@ where
 }
 
 impl<K: MatchKey, A> Lookup<K, A> for Table<K, A> {
+    type BatchError = BatchError;
+
     fn lookup(&self, key: &K) -> Option<&A> {
         Table::lookup(self, key)
+    }
+
+    fn lookup_batch<'a>(&'a self, keys: &[K], out: &mut [Option<&'a A>]) -> Result<(), BatchError> {
+        match &self.classifier {
+            Classifier::Empty => {
+                LengthMismatch::check(keys.len(), out.len())?;
+                out.fill(None);
+                Ok(())
+            }
+            Classifier::Dpdk(table) => table.lookup_batch(keys, out),
+            #[cfg(feature = "reference")]
+            Classifier::Reference(table) => Ok(table.lookup_batch(keys, out)?),
+        }
     }
 }

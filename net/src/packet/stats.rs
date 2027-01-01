@@ -5,23 +5,12 @@
 
 use super::meta::DoneReason;
 use concurrency::sync::atomic::{AtomicU64, Ordering};
+use crossbeam_utils::CachePadded;
 use strum::EnumCount;
-
-/// A 64-byte aligned atomic u64
-#[repr(align(64))]
-pub struct AlignedCounter(AtomicU64);
-impl AlignedCounter {
-    pub fn fetch_add(&self, val: u64) {
-        self.0.fetch_add(val, Ordering::Relaxed);
-    }
-    pub fn load(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
-    }
-}
 
 /// A tiny table of packet counters per `DoneReason`. This will be shared by multiple threads
 pub struct PacketStats {
-    counters: [AlignedCounter; DoneReason::COUNT],
+    counters: [CachePadded<AtomicU64>; DoneReason::COUNT],
 }
 impl PacketStats {
     #[must_use]
@@ -29,33 +18,33 @@ impl PacketStats {
     /// Build an instance of `PacketStats`
     pub fn new() -> Self {
         Self {
-            counters: std::array::from_fn(|_| AlignedCounter(AtomicU64::new(0))),
+            counters: std::array::from_fn(|_| CachePadded::new(AtomicU64::new(0))),
         }
     }
 
     /// Increment the count for a given `DoneReason`
     pub fn incr(&self, done_reason: DoneReason, val: u64) {
-        self.counters[done_reason as usize].fetch_add(val);
+        self.counters[done_reason as usize].fetch_add(val, Ordering::Relaxed);
     }
 
     /// Increment counts from an array
     pub fn incr_batch(&self, counts: &[u64; DoneReason::COUNT]) {
         for (reason, count) in counts.iter().enumerate().filter(|(_, count)| **count != 0) {
-            self.counters[reason].fetch_add(*count);
+            self.counters[reason].fetch_add(*count, Ordering::Relaxed);
         }
     }
 
     /// Get the count for a given `DoneReason`
     #[must_use]
     pub fn get(&self, reason: DoneReason) -> u64 {
-        self.counters[reason as usize].load()
+        self.counters[reason as usize].load(Ordering::Relaxed)
     }
 
     /// Provide a snapshot of a `PacketStats`
     pub fn snapshot(&self) -> [u64; DoneReason::COUNT] {
         let mut snapshot: [u64; DoneReason::COUNT] = [0u64; _];
         for (index, counter) in self.counters.iter().enumerate() {
-            snapshot[index] = counter.load();
+            snapshot[index] = counter.load(Ordering::Relaxed);
         }
         snapshot
     }

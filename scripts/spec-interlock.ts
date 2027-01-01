@@ -64,6 +64,20 @@ const ACCEPTED: Accepted[] = [
       "hand, the rest of the 213-test nat suite passes. Deliberately not cited as a REQ-6 test, " +
       "because it checks the behaviour the requirement declines to constrain.",
   },
+  {
+    requirement: "https://sflow.org/sflow_version_5.txt#section-5",
+    mutant: "sflow/src/lib.rs: replace | with ^ in data_format",
+    reason:
+      "Equivalent.  The enterprise is shifted above the 12 bits of the format, so the two never " +
+      "have a bit in common and `|` and `^` give the same result.",
+  },
+  {
+    requirement: "https://sflow.org/sflow_version_5.txt#section-5",
+    mutant: "sflow/src/lib.rs: replace SourceType::code -> u32 with 0",
+    reason:
+      "Equivalent.  An interface is the only data source we have and its code is 0.  The same " +
+      "function forced to 1 is caught.",
+  },
 ];
 
 function stableName(mutant: string): string {

@@ -4,6 +4,7 @@
 //! Dataplane External/API configuration model. This model is the model assumed by the RPC.
 
 pub mod communities;
+pub mod flowexport;
 pub mod gwgroup;
 pub mod names;
 pub mod overlay;
@@ -16,6 +17,7 @@ use crate::internal::device::DeviceConfig;
 use crate::{ConfigError, ConfigResult};
 use communities::PriorityCommunityTable;
 use derive_builder::Builder;
+use flowexport::{FlowExport, ValidatedFlowExport};
 use gwgroup::GwGroupTable;
 use names::GatewayName;
 use overlay::{Overlay, ValidatedOverlay};
@@ -41,6 +43,8 @@ pub struct ExternalConfig {
     pub flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
     #[builder(default)]
     pub syn_proxy: SynProxyConfig, /* SYN proxy settings, from the gateway's annotations */
+    #[builder(default)]
+    pub flow_export: FlowExport, /* flow export settings, from the gateway's annotations */
 }
 impl ExternalConfig {
     pub const BLANK_GENID: GenId = 0;
@@ -58,6 +62,7 @@ impl ExternalConfig {
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
             syn_proxy: SynProxyConfig::default(),
+            flow_export: FlowExport::default(),
         }
     }
 
@@ -135,6 +140,7 @@ impl ExternalConfig {
         self.validate_gw_groups()?;
         let underlay = self.underlay.validate()?;
         let overlay = self.overlay.validate()?;
+        let flow_export = self.flow_export.validate(overlay.vpc_table())?;
         Self::check_rendered_peerings_are_ipv4(
             &gwname,
             &overlay,
@@ -159,6 +165,7 @@ impl ExternalConfig {
             communities: self.communities,
             flow_table_capacity: self.flow_table_capacity,
             syn_proxy: self.syn_proxy,
+            flow_export,
         };
         debug!("Community table:\n{}", validated_external.communities());
         debug!("Gateway-groups are:\n{}", validated_external.gwgroups);
@@ -177,6 +184,7 @@ pub struct ValidatedExternalConfig {
     communities: PriorityCommunityTable, /* priority-to-community table */
     flow_table_capacity: Option<NonZero<usize>>, /* optional hard cap of flow table */
     syn_proxy: SynProxyConfig, /* SYN proxy settings */
+    flow_export: ValidatedFlowExport, /* flow export settings */
 }
 
 impl ValidatedExternalConfig {
@@ -192,6 +200,7 @@ impl ValidatedExternalConfig {
             communities: PriorityCommunityTable::new(),
             flow_table_capacity: None,
             syn_proxy: SynProxyConfig::default(),
+            flow_export: ValidatedFlowExport::default(),
         }
     }
 
@@ -238,5 +247,10 @@ impl ValidatedExternalConfig {
     #[must_use]
     pub fn syn_proxy(&self) -> &SynProxyConfig {
         &self.syn_proxy
+    }
+
+    #[must_use]
+    pub fn flow_export(&self) -> &ValidatedFlowExport {
+        &self.flow_export
     }
 }

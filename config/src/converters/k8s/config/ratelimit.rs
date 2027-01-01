@@ -3,7 +3,7 @@
 
 //! Peering rate limits from `gateway.alpha.githedgehog.com/rate-limits`.
 //!
-//! The annotation is versioned JSON with one `meters` map and an ordered `rules` list.
+//! The annotation is versioned JSON or YAML with one `meters` map and an ordered `rules` list.
 //! A meter has optional `bits` and `pkts` profiles, each with `rate`, optional `burst`,
 //! and optional `excess: { rate, setDSCP }`. Rates use Kubernetes Quantity syntax;
 //! bursts use metav1.Duration strings and default to 100 ms, with room for one packet.
@@ -25,6 +25,7 @@ use net::ip::dscp::Dscp;
 use policer::{Profile, Rate};
 use serde::Deserialize;
 
+use super::annotations::parse_versioned;
 use super::units::{self, RateQuantity};
 use super::{SubnetMap, VpcSubnetMap};
 use crate::converters::k8s::FromK8sConversionError;
@@ -60,7 +61,7 @@ pub fn rate_limits(spec: &GatewayAgentSpec) -> Result<RateLimitTables, FromK8sCo
                     "{RATE_LIMITS} on peering {peering}: {detail}"
                 ))
             };
-            let policy = parse(value).map_err(invalid)?;
+            let policy: Policy = parse_versioned(value).map_err(invalid)?;
             let vpcs = config
                 .peering
                 .as_ref()
@@ -75,19 +76,6 @@ pub fn rate_limits(spec: &GatewayAgentSpec) -> Result<RateLimitTables, FromK8sCo
         }
     }
     Ok(tables)
-}
-
-fn parse(value: &str) -> Result<Policy, String> {
-    #[derive(Deserialize)]
-    struct Versioned {
-        version: u32,
-    }
-    let Versioned { version } =
-        serde_json::from_str(value).map_err(|e| format!("not versioned JSON: {e}"))?;
-    if version != 0 {
-        return Err(format!("unknown version {version}"));
-    }
-    serde_json::from_str(value).map_err(|e| format!("version 0: {e}"))
 }
 
 #[derive(Deserialize)]

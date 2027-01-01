@@ -20,6 +20,7 @@ members = [
     "errno",
     "fixed-size",
     "flow-entry",
+    "flow-export",
     "flow-filter",
     "hardware",
     "id",
@@ -50,6 +51,7 @@ members = [
     "rate-limit",
     "rekon",
     "routing",
+    "sflow",
     "stats",
     "syn-proxy",
     "sysfs",
@@ -103,6 +105,7 @@ dplane-rpc = { git = "https://github.com/githedgehog/dplane-rpc.git", rev = "45e
 errno = { path = "./errno", package = "dataplane-errno", features = [] }
 fixed-size = { path = "./fixed-size", package = "dataplane-fixed-size", features = [] }
 flow-entry = { path = "./flow-entry", package = "dataplane-flow-entry", features = [] }
+flow-export = { path = "./flow-export", package = "dataplane-flow-export", features = [] }
 flow-filter = { path = "./flow-filter", package = "dataplane-flow-filter", features = [] }
 hardware = { path = "./hardware", package = "dataplane-hardware", features = [] }
 id = { path = "./id", package = "dataplane-id", features = [] }
@@ -130,6 +133,7 @@ policer = { path = "./policer", package = "dataplane-policer", features = [] }
 rate-limit = { path = "./rate-limit", package = "dataplane-rate-limit", features = [] }
 rekon = { path = "./rekon", package = "dataplane-rekon", features = [] }
 routing = { path = "./routing", package = "dataplane-routing", features = [] }
+sflow = { path = "./sflow", package = "dataplane-sflow", features = [] }
 stats = { path = "./stats", package = "dataplane-stats", features = [] }
 syn-proxy = { path = "./syn-proxy", package = "dataplane-syn-proxy", features = [] }
 sysfs = { path = "./sysfs", package = "dataplane-sysfs", features = [] }
@@ -169,6 +173,7 @@ criterion = { version = "0.8.2", default-features = false, features = [
   "html_reports",
   "plotters",
 ] }
+crossbeam-utils = { version = "0.8.23", default-features = false, features = [] }
 # shuttle-dashmap is dashmap itself unless its "shuttle" feature is on, in which case it swaps in a
 # model-checkable RwLock<HashMap>.
 dashmap = { version = "6.2.1", default-features = false, features = [] }
@@ -240,6 +245,7 @@ serde = { version = "1.0.230", default-features = false, features = [] }
 serde_json = { version = "1.0.157", default-features = false, features = [] }
 serde_yaml_ng = { version = "0.10.0", default-features = false, features = [] }
 serial_test = { version = "4.0.1", default-features = false, features = [] }
+sflow-parser = { version = "0.7.0", default-features = false, features = [] }
 sha2 = { version = "0.11.3", default-features = false, features = [] }
 shuttle = { version = "0.9.12", default-features = false, features = [] }
 siphasher = { version = "1.0.6", default-features = false, features = [] }
@@ -438,6 +444,11 @@ package = "dataplane-flow-entry"
 miri = true
 wasm = false # miss
 
+[workspace.metadata.package.flow-export]
+package = "dataplane-flow-export"
+miri = true
+wasm = false # needs pipeline
+
 [workspace.metadata.package.flow-filter]
 package = "dataplane-flow-filter"
 miri = false # hopeless + pointless
@@ -557,6 +568,11 @@ wasm = false # DPDK is unavailable on wasm32
 package = "dataplane-routing"
 miri = true
 wasm = false # split
+
+[workspace.metadata.package.sflow]
+package = "dataplane-sflow"
+miri = true
+wasm = true
 
 [workspace.metadata.package.stats]
 package = "dataplane-stats"

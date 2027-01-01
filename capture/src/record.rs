@@ -12,7 +12,6 @@ use net::buffer::PacketBufferMut;
 use net::headers::{TryHeaders, TryVxlan};
 use net::interface::InterfaceIndex;
 use net::packet::{DoneReason, Packet, VpcDiscriminant};
-use net::parse::DeParse;
 use net::vxlan::{Vni, Vxlan};
 use std::fmt::{Display, Formatter};
 
@@ -83,21 +82,7 @@ impl CaptureRecord {
     ) -> Self {
         let meta = packet.meta();
         let headers = packet.headers();
-        let payload = packet.payload().as_ref();
-        let header_len = usize::from(headers.size().get());
-        let original_len = header_len + payload.len();
-        let keep = data.snaplen().map_or(original_len, |snaplen| {
-            original_len.min(snaplen.get() as usize)
-        });
-        let bytes = data.bytes_mut();
-        bytes.clear();
-        bytes.resize(header_len, 0);
-        if headers.deparse(bytes).is_ok() {
-            bytes.extend_from_slice(&payload[..keep.saturating_sub(header_len)]);
-            bytes.truncate(keep);
-        } else {
-            bytes.clear();
-        }
+        let original_len = data.copy_packet(packet, None);
         CaptureRecord {
             direction,
             timestamp: timestamp
